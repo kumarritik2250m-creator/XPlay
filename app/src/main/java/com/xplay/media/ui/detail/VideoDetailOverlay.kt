@@ -1,10 +1,11 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package com.xplay.media.ui.detail
 
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
-import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -135,7 +136,7 @@ private enum class DetailSheetTab(val label: String) {
  * velocity-aware drag/spring into the Swipe-Up Blurred Mini-Player Detail Sheet
  * (design_refs/02_swipe_blur_sheet.png & 03_horizontal_row.png).
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VideoDetailOverlay(
     initialVideo: VideoItem,
@@ -629,7 +630,6 @@ fun VideoDetailOverlay(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReelMetadataFooter(
     video: VideoItem,
@@ -730,7 +730,7 @@ private fun ReelMetadataFooter(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun ExpandedMiniPlayerHeader(
     video: VideoItem,
