@@ -9,6 +9,7 @@ import coil.memory.MemoryCache
 import com.xplay.media.data.db.XPlayDatabase
 import com.xplay.media.data.mediastore.MediaStoreScanner
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.playback.AudioPlaybackController
 
 class XPlayApp : Application(), ImageLoaderFactory {
 
@@ -20,6 +21,9 @@ class XPlayApp : Application(), ImageLoaderFactory {
             database = database,
             scanner = mediaStoreScanner,
         )
+    }
+    val audioController: AudioPlaybackController by lazy {
+        AudioPlaybackController(this)
     }
 
     override fun newImageLoader(): ImageLoader =

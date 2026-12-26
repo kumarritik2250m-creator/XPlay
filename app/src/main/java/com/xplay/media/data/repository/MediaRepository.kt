@@ -367,6 +367,39 @@ class MediaRepository(
         database.playlistDao().removeItemFromPlaylist(playlistId, mediaKey)
     }
 
+    val userPrefs: Flow<UserPrefsEntity?> =
+        database.userPrefsDao().observePrefs()
+
+    suspend fun setAutoResumeEnabled(enabled: Boolean) {
+        ensureDefaultPrefs()
+        database.userPrefsDao().setAutoResume(enabled, System.currentTimeMillis())
+    }
+
+    suspend fun setDefaultPlaybackSpeed(speed: Float) {
+        ensureDefaultPrefs()
+        database.userPrefsDao().setDefaultSpeed(speed, System.currentTimeMillis())
+    }
+
+    suspend fun setAutoEnterPip(enabled: Boolean) {
+        ensureDefaultPrefs()
+        database.userPrefsDao().setAutoEnterPip(enabled, System.currentTimeMillis())
+    }
+
+    suspend fun setPreferHardwareDecoding(preferHardware: Boolean) {
+        ensureDefaultPrefs()
+        database.userPrefsDao().setPreferHardwareDecoding(preferHardware, System.currentTimeMillis())
+    }
+
+    suspend fun setSubtitleStyle(fontSizeSp: Float, colorHex: String) {
+        ensureDefaultPrefs()
+        database.userPrefsDao().setSubtitleStyle(fontSizeSp, colorHex, System.currentTimeMillis())
+    }
+
+    suspend fun setSleepTimerDefaultMinutes(minutes: Int) {
+        ensureDefaultPrefs()
+        database.userPrefsDao().setSleepTimerDefault(minutes, System.currentTimeMillis())
+    }
+
     private suspend fun ensureDefaultPrefs() {
         val dao = database.userPrefsDao()
         if (dao.getPrefs() == null) {

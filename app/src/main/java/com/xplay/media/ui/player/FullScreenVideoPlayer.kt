@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.net.Uri
+import android.util.TypedValue
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -50,8 +51,10 @@ import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Speed
@@ -106,10 +109,12 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.xplay.media.data.db.UserPrefsEntity
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
@@ -143,11 +148,29 @@ private enum class ActiveOsd {
     SEEK,
 }
 
+enum class PipCommand {
+    PLAY_PAUSE,
+    REWIND_10,
+    FORWARD_10,
+}
+
+data class PipCommandEvent(
+    val command: PipCommand,
+    val id: Long,
+)
+
 @OptIn(UnstableApi::class)
 @Composable
 fun FullScreenVideoPlayer(
     video: VideoItem,
     repository: MediaRepository,
+    userPrefs: UserPrefsEntity,
+    isInPipMode: Boolean,
+    enterPipOnLaunch: Boolean,
+    pipCommandEvent: PipCommandEvent?,
+    onPipStateChanged: (isPlaying: Boolean, width: Int, height: Int) -> Unit,
+    onEnterPip: (width: Int, height: Int, isPlaying: Boolean) -> Unit,
+    onPlayAsAudio: (positionMs: Long) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -163,23 +186,32 @@ fun FullScreenVideoPlayer(
     }
     val ffmpegAvailable = remember { XPlayRenderersFactory.isFfmpegAudioAvailable() }
 
+    // Video dimensions for accurate PiP aspect-ratio Rational
+    var videoWidth by remember { mutableIntStateOf(video.width.coerceAtLeast(0)) }
+    var videoHeight by remember { mutableIntStateOf(video.height.coerceAtLeast(0)) }
+    var launchedPipAlready by remember { mutableStateOf(false) }
+
     // Playback state
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
-    var positionMs by remember { mutableLongStateOf(video.progressMs.takeIf { video.isResumable } ?: 0L) }
+    var positionMs by remember {
+        mutableLongStateOf(
+            if (userPrefs.autoResumeEnabled && video.isResumable) video.progressMs else 0L,
+        )
+    }
     var durationMs by remember { mutableLongStateOf(video.durationMs.coerceAtLeast(0L)) }
     var isSliderDragging by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableLongStateOf(0L) }
 
     // Controls & chrome state
-    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsVisible by remember { mutableStateOf(!enterPipOnLaunch) }
     var isLocked by remember { mutableStateOf(false) }
     var lockHintVisible by remember { mutableStateOf(false) }
     var lastInteractionTick by remember { mutableIntStateOf(0) }
     var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
     var orientationMode by remember { mutableStateOf(PlayerOrientationMode.AUTO) }
-    var currentSpeed by remember { mutableFloatStateOf(1.0f) }
+    var currentSpeed by remember { mutableFloatStateOf(userPrefs.defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)) }
     var isSpeedBoostActive by remember { mutableStateOf(false) }
 
     // Sheets
@@ -215,10 +247,38 @@ fun FullScreenVideoPlayer(
     var statusBannerText by remember { mutableStateOf<String?>(null) }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context, XPlayRenderersFactory.create(context))
+        ExoPlayer.Builder(
+            context,
+            XPlayRenderersFactory.create(context, preferHardware = userPrefs.preferHardwareDecoding),
+        )
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
             .build()
+    }
+
+    // Handle RemoteAction commands from PiP floating window
+    LaunchedEffect(pipCommandEvent?.id) {
+        val cmd = pipCommandEvent?.command ?: return@LaunchedEffect
+        when (cmd) {
+            PipCommand.PLAY_PAUSE -> {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+            }
+            PipCommand.REWIND_10 -> {
+                val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                exoPlayer.seekTo(target)
+                positionMs = target
+            }
+            PipCommand.FORWARD_10 -> {
+                val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L))
+                exoPlayer.seekTo(target)
+                positionMs = target
+            }
+        }
+    }
+
+    // Keep Activity PiP params updated whenever play state or video aspect ratio changes
+    LaunchedEffect(isPlaying, videoWidth, videoHeight) {
+        onPipStateChanged(isPlaying, videoWidth, videoHeight)
     }
 
     fun persistProgress(pos: Long, dur: Long) {
@@ -240,16 +300,20 @@ fun FullScreenVideoPlayer(
         statusBannerText = text
     }
 
-    // Load real local video + auto-resume position
+    // Load real local video + auto-resume position (honoring Settings autoResumeEnabled)
     LaunchedEffect(video.contentUri) {
-        val resumeMs = if (video.isResumable && video.progressMs > 1_500L) video.progressMs else 0L
+        val resumeMs = if (userPrefs.autoResumeEnabled && video.isResumable && video.progressMs > 1_500L) {
+            video.progressMs
+        } else {
+            0L
+        }
         val mediaItem = MediaItem.Builder()
             .setUri(Uri.parse(video.contentUri))
             .build()
         exoPlayer.setMediaItem(mediaItem, resumeMs)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
-        if (resumeMs > 0L) {
+        if (resumeMs > 0L && !enterPipOnLaunch) {
             showTransientBanner("Resumed at ${MediaFormatters.formatTimestamp(resumeMs)}")
         }
     }
@@ -330,10 +394,23 @@ fun FullScreenVideoPlayer(
                 }
             }
 
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    videoWidth = size.width
+                    videoHeight = size.height
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY && exoPlayer.duration > 0L) {
-                    durationMs = exoPlayer.duration
+                if (playbackState == Player.STATE_READY) {
+                    if (exoPlayer.duration > 0L) {
+                        durationMs = exoPlayer.duration
+                    }
+                    if (enterPipOnLaunch && !launchedPipAlready) {
+                        launchedPipAlready = true
+                        onEnterPip(videoWidth, videoHeight, exoPlayer.isPlaying)
+                    }
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     persistProgress(exoPlayer.duration, exoPlayer.duration)
@@ -354,7 +431,14 @@ fun FullScreenVideoPlayer(
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                Lifecycle.Event.ON_PAUSE -> {
+                    persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
+                    val inPipNow = isInPipMode || (activity?.isInPictureInPictureMode == true)
+                    if (!inPipNow) {
+                        exoPlayer.pause()
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
                     persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
                     exoPlayer.pause()
                 }
@@ -503,6 +587,11 @@ fun FullScreenVideoPlayer(
                 Modifier.fillMaxSize()
             }
 
+            val subtitleTextColor = remember(userPrefs.subtitleColorHex) {
+                runCatching { AndroidColor.parseColor(userPrefs.subtitleColorHex) }
+                    .getOrDefault(AndroidColor.WHITE)
+            }
+
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -510,9 +599,13 @@ fun FullScreenVideoPlayer(
                         keepScreenOn = true
                         resizeMode = aspectMode.resizeMode
                         player = exoPlayer
+                        subtitleView?.setFixedTextSize(
+                            TypedValue.COMPLEX_UNIT_SP,
+                            userPrefs.subtitleFontSizeSp,
+                        )
                         subtitleView?.setStyle(
                             CaptionStyleCompat(
-                                AndroidColor.WHITE,
+                                subtitleTextColor,
                                 AndroidColor.TRANSPARENT,
                                 AndroidColor.TRANSPARENT,
                                 CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
@@ -531,6 +624,20 @@ fun FullScreenVideoPlayer(
                     if (view.resizeMode != aspectMode.resizeMode) {
                         view.resizeMode = aspectMode.resizeMode
                     }
+                    view.subtitleView?.setFixedTextSize(
+                        TypedValue.COMPLEX_UNIT_SP,
+                        userPrefs.subtitleFontSizeSp,
+                    )
+                    view.subtitleView?.setStyle(
+                        CaptionStyleCompat(
+                            subtitleTextColor,
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                            AndroidColor.BLACK,
+                            null,
+                        ),
+                    )
                 },
                 modifier = viewModifier,
             )
@@ -1002,9 +1109,9 @@ fun FullScreenVideoPlayer(
             }
         }
 
-        // Full Dark Frosted-Glass Chrome Overlay
+        // Full Dark Frosted-Glass Chrome Overlay (hidden cleanly in PiP window)
         AnimatedVisibility(
-            visible = controlsVisible && !isLocked,
+            visible = controlsVisible && !isLocked && !isInPipMode,
             enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
             exit = fadeOut(tween(220, easing = XPlayEaseOutStrong)),
             modifier = Modifier.fillMaxSize(),
@@ -1056,6 +1163,15 @@ fun FullScreenVideoPlayer(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    GlassCircleButton(
+                        icon = Icons.Outlined.PictureInPictureAlt,
+                        contentDescription = "Enter Picture-in-Picture",
+                        onClick = {
+                            onEnterPip(videoWidth, videoHeight, exoPlayer.isPlaying)
+                        },
+                        visualSize = 40.dp,
+                        iconSize = 19.dp,
+                    )
                     GlassCircleButton(
                         icon = Icons.Outlined.ScreenRotation,
                         contentDescription = "Orientation: ${orientationMode.label}",
@@ -1217,7 +1333,8 @@ fun FullScreenVideoPlayer(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1247,6 +1364,15 @@ fun FullScreenVideoPlayer(
                             onClick = {
                                 showTrackSheet = true
                                 lastInteractionTick++
+                            },
+                        )
+                        ControlPillButton(
+                            icon = Icons.Outlined.Headphones,
+                            label = "Audio",
+                            onClick = {
+                                val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                persistProgress(currentPos, exoPlayer.duration)
+                                onPlayAsAudio(currentPos)
                             },
                         )
                         Spacer(modifier = Modifier.weight(1f))

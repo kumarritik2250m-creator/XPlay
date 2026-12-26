@@ -125,4 +125,16 @@ interface UserPrefsDao {
 
     @Query("UPDATE user_prefs SET autoResumeEnabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = 1")
     suspend fun setAutoResume(enabled: Boolean, updatedAtMs: Long)
+
+    @Query("UPDATE user_prefs SET autoEnterPip = :enabled, updatedAtMs = :updatedAtMs WHERE id = 1")
+    suspend fun setAutoEnterPip(enabled: Boolean, updatedAtMs: Long)
+
+    @Query("UPDATE user_prefs SET preferHardwareDecoding = :preferHardware, updatedAtMs = :updatedAtMs WHERE id = 1")
+    suspend fun setPreferHardwareDecoding(preferHardware: Boolean, updatedAtMs: Long)
+
+    @Query("UPDATE user_prefs SET subtitleFontSizeSp = :fontSizeSp, subtitleColorHex = :colorHex, updatedAtMs = :updatedAtMs WHERE id = 1")
+    suspend fun setSubtitleStyle(fontSizeSp: Float, colorHex: String, updatedAtMs: Long)
+
+    @Query("UPDATE user_prefs SET sleepTimerDefaultMinutes = :minutes, updatedAtMs = :updatedAtMs WHERE id = 1")
+    suspend fun setSleepTimerDefault(minutes: Int, updatedAtMs: Long)
 }
