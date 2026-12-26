@@ -10,66 +10,60 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.xplay.media.data.model.MediaScanState
+import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.permission.MediaPermissionHelper
-import com.xplay.media.ui.theme.AccentRed
+import com.xplay.media.ui.components.AddToPlaylistSheet
+import com.xplay.media.ui.components.FloatingNavCapsule
+import com.xplay.media.ui.components.QuickMenuSheet
+import com.xplay.media.ui.components.XPlayDestination
+import com.xplay.media.ui.components.XPlayEaseOutStrong
+import com.xplay.media.ui.detail.VideoDetailOverlay
+import com.xplay.media.ui.home.HomeScreen
+import com.xplay.media.ui.placeholders.MusicPlaceholderScreen
+import com.xplay.media.ui.placeholders.SettingsPlaceholderScreen
+import com.xplay.media.ui.placeholders.VaultPlaceholderScreen
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.CanvasHome
-import com.xplay.media.ui.theme.DividerSubtle
-import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.PrimaryWhite
-import com.xplay.media.ui.theme.SurfaceGlass
-import com.xplay.media.ui.theme.TextMuted
-import com.xplay.media.ui.theme.TextSecondary
+import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.XPlayTheme
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.launch
 
 /**
- * Milestone 1 minimal obsidian verification shell.
- * Full Home Screen & Video Detail UI will be implemented in Milestone 2.
+ * XPlay root activity hosting the Milestone 2 obsidian shell:
+ * Home Screen (00_home_screen.png), floating bottom navigation capsule,
+ * and Video Preview / Swipe-Up Blurred Mini-Player Detail Sheet (01-03).
  */
 class MainActivity : ComponentActivity() {
 
@@ -84,27 +78,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             XPlayTheme {
-                val scanState by repository.state.collectAsStateWithLifecycle()
-                var permissionRequested by remember { mutableStateOf(false) }
-
-                val permissionLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.RequestMultiplePermissions(),
-                ) {
-                    repository.refreshPermissionStatus(triggerScanIfGranted = true)
-                }
-
-                LaunchedEffect(Unit) {
-                    if (!scanState.hasAllPermissions && !permissionRequested) {
-                        permissionRequested = true
-                        permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                    }
-                }
-
-                Milestone1VerificationScreen(
-                    state = scanState,
-                    onRequestPermission = {
-                        permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                    },
+                XPlayRootShell(
+                    repository = repository,
                     onOpenAppSettings = {
                         startActivity(
                             Intent(
@@ -113,7 +88,6 @@ class MainActivity : ComponentActivity() {
                             ),
                         )
                     },
-                    onRescan = { repository.rescan() },
                 )
             }
         }
@@ -121,271 +95,211 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Catch permission changes made in system Settings.
+        // Reflect permission changes granted in system Settings.
         repository.refreshPermissionStatus(triggerScanIfGranted = true)
     }
 }
 
 @Composable
-private fun Milestone1VerificationScreen(
-    state: MediaScanState,
-    onRequestPermission: () -> Unit,
+private fun XPlayRootShell(
+    repository: com.xplay.media.data.repository.MediaRepository,
     onOpenAppSettings: () -> Unit,
-    onRescan: () -> Unit,
 ) {
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val scanState by repository.state.collectAsStateWithLifecycle()
+    val playlists by repository.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    LazyColumn(
+    var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
+    var activeDetailVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var quickMenuVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var permissionRequested by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        repository.refreshPermissionStatus(triggerScanIfGranted = true)
+    }
+
+    LaunchedEffect(Unit) {
+        if (!scanState.hasAllPermissions && !permissionRequested) {
+            permissionRequested = true
+            permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+        }
+    }
+
+    fun showInfo(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CanvasHome)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(CanvasHome),
     ) {
-        // Brand wordmark matching XPlay•
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "XPlay",
-                    color = PrimaryWhite,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-0.5).sp,
-                )
-                Box(
-                    modifier = Modifier
-                        .offset(x = 2.dp, y = (-8).dp)
-                        .size(6.dp)
-                        .background(AccentRed, CircleShape),
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = "M1 DATA CHECK",
-                    color = AccentRed,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                )
+        // Primary tab content behind the floating bottom navigation capsule
+        AnimatedContent(
+            targetState = selectedDestination,
+            transitionSpec = {
+                fadeIn(tween(200, easing = XPlayEaseOutStrong)) togetherWith
+                    fadeOut(tween(130, easing = XPlayEaseOutStrong))
+            },
+            label = "rootDestination",
+        ) { destination ->
+            when (destination) {
+                XPlayDestination.VIDEOS -> {
+                    HomeScreen(
+                        scanState = scanState,
+                        playlists = playlists,
+                        onRequestPermission = {
+                            permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+                        },
+                        onOpenSettingsForPermission = onOpenAppSettings,
+                        onRescan = { repository.rescan() },
+                        onOpenVideoDetail = { video -> activeDetailVideo = video },
+                        onQuickMenu = { video -> quickMenuVideo = video },
+                        onHeroPlayClick = { video -> activeDetailVideo = video },
+                        onHeroAudioClick = {
+                            showInfo("Background Audio service arrives in Milestone 4.")
+                        },
+                        onHeroPipClick = {
+                            showInfo("Floating PiP window arrives in Milestone 4.")
+                        },
+                        onCreatePlaylist = { name ->
+                            scope.launch {
+                                repository.createPlaylist(name)
+                                showInfo("Created playlist \"$name\".")
+                            }
+                        },
+                        onDeletePlaylist = { playlist ->
+                            scope.launch {
+                                repository.deletePlaylist(playlist)
+                                showInfo("Deleted playlist \"${playlist.name}\".")
+                            }
+                        },
+                    )
+                }
+
+                XPlayDestination.MUSIC -> MusicPlaceholderScreen(scanState = scanState)
+                XPlayDestination.VAULT -> VaultPlaceholderScreen()
+                XPlayDestination.SETTINGS -> SettingsPlaceholderScreen(scanState = scanState)
             }
         }
 
-        item {
-            Text(
-                text = "Local MediaStore Scanner & Room DB",
-                color = TextSecondary,
-                fontSize = 14.sp,
+        // Floating frosted-glass bottom navigation capsule (hidden inside Video Detail overlay)
+        AnimatedVisibility(
+            visible = activeDetailVideo == null,
+            enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)) +
+                scaleIn(initialScale = 0.95f, animationSpec = tween(220, easing = XPlayEaseOutStrong)),
+            exit = fadeOut(tween(120, easing = XPlayEaseOutStrong)) +
+                scaleOut(targetScale = 0.95f, animationSpec = tween(140, easing = XPlayEaseOutStrong)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            FloatingNavCapsule(
+                selectedDestination = selectedDestination,
+                onSelect = { selectedDestination = it },
             )
         }
 
-        // Single consolidated dark glass status card
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SurfaceGlass, RoundedCornerShape(16.dp))
-                    .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+        // Full-screen Video Preview Reel -> Swipe-Up Blurred Mini-Player Detail Sheet
+        AnimatedVisibility(
+            visible = activeDetailVideo != null,
+            enter = fadeIn(tween(220, easing = XPlayEaseOutStrong)) +
+                scaleIn(initialScale = 0.96f, animationSpec = tween(260, easing = XPlayEaseOutStrong)),
+            exit = fadeOut(tween(180, easing = XPlayEaseOutStrong)) +
+                scaleOut(targetScale = 0.96f, animationSpec = tween(180, easing = XPlayEaseOutStrong)),
+        ) {
+            activeDetailVideo?.let { video ->
+                VideoDetailOverlay(
+                    initialVideo = video,
+                    allVideos = scanState.videos,
+                    allAudio = scanState.audioTracks,
+                    folders = scanState.videoFolders,
+                    onDismiss = { activeDetailVideo = null },
+                    onPlayVideo = { target ->
+                        showInfo("Full-screen gesture player for \"${target.title}\" arrives in Milestone 3.")
+                    },
+                    onExtractMp3 = {
+                        showInfo("One-tap MP4-to-MP3 extraction arrives in Milestone 5.")
+                    },
+                    onMoveToVault = {
+                        showInfo("PIN-locked Private Vault arrives in Milestone 5.")
+                    },
+                    onQuickMenu = { item -> quickMenuVideo = item },
+                )
+            }
+        }
+
+        // Dark obsidian snackbar positioned cleanly above the floating dock
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = if (activeDetailVideo == null) 88.dp else 20.dp),
+        ) { data ->
+            Snackbar(
+                containerColor = SurfaceGlassSheet,
+                contentColor = PrimaryWhite,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.border(1.dp, BorderGlass, RoundedCornerShape(14.dp)),
             ) {
-                StatusRow(
-                    label = "Permission",
-                    value = when {
-                        state.hasAllPermissions -> "Granted (Video + Audio)"
-                        state.hasVideoPermission -> "Video only"
-                        state.hasAudioPermission -> "Audio only"
-                        else -> "Required"
-                    },
-                    valueColor = if (state.hasAnyPermission) PrimaryWhite else AccentRed,
-                )
-
-                HorizontalDivider(color = DividerSubtle)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    MetricBlock(label = "Videos", value = state.videos.size.toString())
-                    MetricBlock(label = "Folders", value = state.videoFolders.size.toString())
-                    MetricBlock(label = "Audio", value = state.audioTracks.size.toString())
-                }
-
-                HorizontalDivider(color = DividerSubtle)
-
-                StatusRow(
-                    label = "Room DB Sync",
-                    value = when {
-                        state.isScanning -> "Scanning…"
-                        state.isDbSynced && state.lastScannedAtMs > 0L ->
-                            "Synced ${timeFormatter.format(Date(state.lastScannedAtMs))}"
-                        else -> "Waiting"
-                    },
-                )
-
-                state.errorMessage?.let { error ->
-                    Text(
-                        text = error,
-                        color = AccentRed,
-                        fontSize = 12.sp,
-                    )
-                }
-
-                if (!state.hasAllPermissions) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(
-                            onClick = onRequestPermission,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PrimaryWhite,
-                                contentColor = OnPrimaryBlack,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                        ) {
-                            Text(
-                                text = "Allow Media Access",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                            )
-                        }
-                        TextButton(onClick = onOpenAppSettings) {
-                            Text(
-                                text = "Settings",
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                            )
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = onRescan,
-                        enabled = !state.isScanning,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryWhite,
-                            contentColor = OnPrimaryBlack,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        if (state.isScanning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = OnPrimaryBlack,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                        }
-                        Text(
-                            text = if (state.isScanning) "Scanning MediaStore…" else "Rescan MediaStore",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Real scanned folders preview list
-        if (state.hasVideoPermission) {
-            item {
                 Text(
-                    text = "Scanned Folders",
-                    color = PrimaryWhite,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = data.visuals.message,
+                    fontSize = 13.sp,
                 )
             }
+        }
 
-            if (state.videoFolders.isEmpty() && !state.isScanning) {
-                item {
-                    Text(
-                        text = "No local videos found on this device. Zero mock media loaded.",
-                        color = TextMuted,
-                        fontSize = 13.sp,
-                    )
-                }
-            } else {
-                items(
-                    items = state.videoFolders,
-                    key = { it.bucketId },
-                ) { folder ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(SurfaceGlass, RoundedCornerShape(12.dp))
-                            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = folder.bucketName,
-                                color = PrimaryWhite,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = folder.formattedSummary,
-                                color = TextMuted,
-                                fontSize = 12.sp,
-                            )
+        // Home card "..." Quick Menu Bottom Sheet
+        quickMenuVideo?.let { video ->
+            QuickMenuSheet(
+                video = video,
+                onDismiss = { quickMenuVideo = null },
+                onExtractMp3 = {
+                    showInfo("One-tap MP4-to-MP3 extraction arrives in Milestone 5.")
+                },
+                onMoveToVault = {
+                    showInfo("PIN-locked Private Vault arrives in Milestone 5.")
+                },
+                onAddToPlaylist = {
+                    playlistTargetVideo = video
+                },
+                onShowInfo = {
+                    activeDetailVideo = video
+                },
+            )
+        }
+
+        // Real Room Playlist picker & creator sheet
+        playlistTargetVideo?.let { video ->
+            AddToPlaylistSheet(
+                video = video,
+                playlists = playlists,
+                onDismiss = { playlistTargetVideo = null },
+                onCreateAndAdd = { name ->
+                    scope.launch {
+                        val id = repository.createPlaylist(name)
+                        if (id > 0L) {
+                            repository.addVideoToPlaylist(id, video)
+                            showInfo("Added to \"$name\".")
                         }
                     }
-                }
-            }
+                },
+                onAddToExisting = { playlistId ->
+                    scope.launch {
+                        repository.addVideoToPlaylist(playlistId, video)
+                        val name = playlists.firstOrNull { it.playlist.id == playlistId }?.playlist?.name
+                            ?: "playlist"
+                        showInfo("Added to \"$name\".")
+                    }
+                },
+            )
         }
-    }
-}
-
-@Composable
-private fun StatusRow(
-    label: String,
-    value: String,
-    valueColor: Color = TextSecondary,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = TextMuted,
-            fontSize = 13.sp,
-        )
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
-private fun MetricBlock(label: String, value: String) {
-    Column {
-        Text(
-            text = value,
-            color = PrimaryWhite,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = label,
-            color = TextMuted,
-            fontSize = 12.sp,
-        )
     }
 }

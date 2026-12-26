@@ -1,8 +1,10 @@
 package com.xplay.media.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.TextStyle
 
 private val XPlayDarkColorScheme = darkColorScheme(
     primary = PrimaryWhite,
@@ -22,6 +24,14 @@ private val XPlayDarkColorScheme = darkColorScheme(
 fun XPlayTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = XPlayDarkColorScheme,
-        content = content,
-    )
+        typography = XPlayTypography,
+    ) {
+        ProvideTextStyle(
+            value = TextStyle(
+                fontFamily = InterFontFamily,
+                color = PrimaryWhite,
+            ),
+            content = content,
+        )
+    }
 }

@@ -1,11 +1,16 @@
 package com.xplay.media
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.VideoFrameDecoder
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.xplay.media.data.db.XPlayDatabase
 import com.xplay.media.data.mediastore.MediaStoreScanner
 import com.xplay.media.data.repository.MediaRepository
 
-class XPlayApp : Application() {
+class XPlayApp : Application(), ImageLoaderFactory {
 
     val database: XPlayDatabase by lazy { XPlayDatabase.getInstance(this) }
     val mediaStoreScanner: MediaStoreScanner by lazy { MediaStoreScanner(this) }
@@ -16,4 +21,23 @@ class XPlayApp : Application() {
             scanner = mediaStoreScanner,
         )
     }
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .components {
+                add(VideoFrameDecoder.Factory())
+            }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil_thumbnails"))
+                    .maxSizePercent(0.05)
+                    .build()
+            }
+            .crossfade(true)
+            .build()
 }

@@ -3,6 +3,9 @@ package com.xplay.media.data.repository
 import android.content.Context
 import com.xplay.media.data.db.MediaMetadataEntity
 import com.xplay.media.data.db.PlaybackProgressEntity
+import com.xplay.media.data.db.PlaylistEntity
+import com.xplay.media.data.db.PlaylistItemCrossRef
+import com.xplay.media.data.db.PlaylistWithItems
 import com.xplay.media.data.db.UserPrefsEntity
 import com.xplay.media.data.db.XPlayDatabase
 import com.xplay.media.data.mediastore.MediaStoreScanner
@@ -16,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -314,6 +318,53 @@ class MediaRepository(
                 updatedAtMs = nowMs,
             ),
         )
+    }
+
+    val playlists: Flow<List<PlaylistWithItems>> =
+        database.playlistDao().observePlaylistsWithItems()
+
+    suspend fun createPlaylist(
+        name: String,
+        mediaType: MediaKind = MediaKind.VIDEO,
+    ): Long {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return -1L
+        val nowMs = System.currentTimeMillis()
+        return database.playlistDao().insertPlaylist(
+            PlaylistEntity(
+                name = trimmed,
+                mediaType = mediaType.name,
+                createdAtMs = nowMs,
+                updatedAtMs = nowMs,
+            ),
+        )
+    }
+
+    suspend fun renamePlaylist(playlistId: Long, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        database.playlistDao().renamePlaylist(playlistId, trimmed, System.currentTimeMillis())
+    }
+
+    suspend fun deletePlaylist(playlist: PlaylistEntity) {
+        database.playlistDao().deletePlaylist(playlist)
+    }
+
+    suspend fun addVideoToPlaylist(playlistId: Long, video: VideoItem) {
+        val dao = database.playlistDao()
+        val nextIndex = dao.nextPositionIndex(playlistId)
+        dao.addItemToPlaylist(
+            PlaylistItemCrossRef(
+                playlistId = playlistId,
+                mediaKey = video.mediaKey,
+                positionIndex = nextIndex,
+                addedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun removeItemFromPlaylist(playlistId: Long, mediaKey: String) {
+        database.playlistDao().removeItemFromPlaylist(playlistId, mediaKey)
     }
 
     private suspend fun ensureDefaultPrefs() {
