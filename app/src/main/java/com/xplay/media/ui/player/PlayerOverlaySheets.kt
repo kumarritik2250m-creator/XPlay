@@ -1,0 +1,363 @@
+package com.xplay.media.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xplay.media.ui.components.pressScale
+import com.xplay.media.ui.theme.AccentRed
+import com.xplay.media.ui.theme.BorderGlass
+import com.xplay.media.ui.theme.BorderGlassBadge
+import com.xplay.media.ui.theme.BorderGlassControl
+import com.xplay.media.ui.theme.DividerSubtle
+import com.xplay.media.ui.theme.OnPrimaryBlack
+import com.xplay.media.ui.theme.PrimaryWhite
+import com.xplay.media.ui.theme.SurfaceGlassControl
+import com.xplay.media.ui.theme.SurfaceGlassSheet
+import com.xplay.media.ui.theme.SurfaceGlassSubtle
+import com.xplay.media.ui.theme.TextMuted
+import com.xplay.media.ui.theme.TextSecondary
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SpeedSelectorSheet(
+    currentSpeed: Float,
+    onSelectSpeed: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SurfaceGlassSheet,
+        contentColor = PrimaryWhite,
+        dragHandle = { SheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Playback Speed",
+                    color = PrimaryWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Hold screen for 2.0×",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                PLAYBACK_SPEEDS.forEach { speed ->
+                    val isSelected = kotlin.math.abs(speed - currentSpeed) < 0.01f
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .pressScale(interaction, pressedScale = 0.94f)
+                            .clip(CircleShape)
+                            .background(if (isSelected) PrimaryWhite else SurfaceGlassControl)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) PrimaryWhite else BorderGlassControl,
+                                shape = CircleShape,
+                            )
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = {
+                                    onSelectSpeed(speed)
+                                    onDismiss()
+                                },
+                            )
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = formatSpeedLabel(speed),
+                            color = if (isSelected) OnPrimaryBlack else PrimaryWhite,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackSelectorSheet(
+    audioTracks: List<TrackOption>,
+    subtitleTracks: List<TrackOption>,
+    ffmpegAvailable: Boolean,
+    onSelectAudio: (TrackOption) -> Unit,
+    onSelectSubtitle: (TrackOption) -> Unit,
+    onImportExternalSubtitle: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SurfaceGlassSheet,
+        contentColor = PrimaryWhite,
+        dragHandle = { SheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Audio & Subtitles",
+                    color = PrimaryWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (ffmpegAvailable) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(SurfaceGlassControl)
+                            .border(1.dp, BorderGlassControl, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "FFmpeg Audio",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            // Audio Tracks Section
+            Text(
+                text = "Audio Track",
+                color = AccentRed,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (audioTracks.isEmpty()) {
+                Text(
+                    text = "No embedded audio tracks detected.",
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    audioTracks.forEach { option ->
+                        TrackOptionRow(
+                            option = option,
+                            onClick = {
+                                onSelectAudio(option)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = DividerSubtle)
+
+            // Subtitle Tracks Section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Subtitles,
+                        contentDescription = null,
+                        tint = AccentRed,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Subtitles",
+                        color = AccentRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                subtitleTracks.forEach { option ->
+                    TrackOptionRow(
+                        option = option,
+                        onClick = {
+                            onSelectSubtitle(option)
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    onDismiss()
+                    onImportExternalSubtitle()
+                },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryWhite,
+                    contentColor = OnPrimaryBlack,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.UploadFile,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Load External Subtitle (.srt / .vtt / .ass)",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackOptionRow(
+    option: TrackOption,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .pressScale(interaction, pressedScale = 0.985f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (option.isSelected) SurfaceGlassControl else SurfaceGlassSubtle)
+            .border(
+                width = 1.dp,
+                color = if (option.isSelected) PrimaryWhite.copy(alpha = 0.35f) else BorderGlass,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = option.label,
+                color = PrimaryWhite,
+                fontSize = 14.sp,
+                fontWeight = if (option.isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (option.detail.isNotBlank()) {
+                Text(
+                    text = option.detail,
+                    color = TextMuted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (option.isSelected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Selected",
+                tint = AccentRed,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SheetDragHandle() {
+    Box(
+        modifier = Modifier
+            .padding(vertical = 10.dp)
+            .size(width = 36.dp, height = 4.dp)
+            .clip(CircleShape)
+            .background(BorderGlassBadge),
+    )
+}

@@ -53,6 +53,7 @@ import com.xplay.media.ui.home.HomeScreen
 import com.xplay.media.ui.placeholders.MusicPlaceholderScreen
 import com.xplay.media.ui.placeholders.SettingsPlaceholderScreen
 import com.xplay.media.ui.placeholders.VaultPlaceholderScreen
+import com.xplay.media.ui.player.FullScreenVideoPlayer
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.CanvasHome
 import com.xplay.media.ui.theme.PrimaryWhite
@@ -112,6 +113,7 @@ private fun XPlayRootShell(
 
     var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
     var activeDetailVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var activePlayerVideo by remember { mutableStateOf<VideoItem?>(null) }
     var quickMenuVideo by remember { mutableStateOf<VideoItem?>(null) }
     var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
     var permissionRequested by remember { mutableStateOf(false) }
@@ -162,7 +164,7 @@ private fun XPlayRootShell(
                         onRescan = { repository.rescan() },
                         onOpenVideoDetail = { video -> activeDetailVideo = video },
                         onQuickMenu = { video -> quickMenuVideo = video },
-                        onHeroPlayClick = { video -> activeDetailVideo = video },
+                        onHeroPlayClick = { video -> activePlayerVideo = video },
                         onHeroAudioClick = {
                             showInfo("Background Audio service arrives in Milestone 4.")
                         },
@@ -190,9 +192,9 @@ private fun XPlayRootShell(
             }
         }
 
-        // Floating frosted-glass bottom navigation capsule (hidden inside Video Detail overlay)
+        // Floating frosted-glass bottom navigation capsule (hidden inside Video Detail / Player)
         AnimatedVisibility(
-            visible = activeDetailVideo == null,
+            visible = activeDetailVideo == null && activePlayerVideo == null,
             enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)) +
                 scaleIn(initialScale = 0.95f, animationSpec = tween(220, easing = XPlayEaseOutStrong)),
             exit = fadeOut(tween(120, easing = XPlayEaseOutStrong)) +
@@ -206,23 +208,23 @@ private fun XPlayRootShell(
         }
 
         // Full-screen Video Preview Reel -> Swipe-Up Blurred Mini-Player Detail Sheet
+        // Automatically hidden while FullScreenVideoPlayer runs so hardware decoders never collide.
         AnimatedVisibility(
-            visible = activeDetailVideo != null,
+            visible = activeDetailVideo != null && activePlayerVideo == null,
             enter = fadeIn(tween(220, easing = XPlayEaseOutStrong)) +
                 scaleIn(initialScale = 0.96f, animationSpec = tween(260, easing = XPlayEaseOutStrong)),
             exit = fadeOut(tween(180, easing = XPlayEaseOutStrong)) +
                 scaleOut(targetScale = 0.96f, animationSpec = tween(180, easing = XPlayEaseOutStrong)),
         ) {
             activeDetailVideo?.let { video ->
+                val freshVideo = scanState.videos.firstOrNull { it.mediaKey == video.mediaKey } ?: video
                 VideoDetailOverlay(
-                    initialVideo = video,
+                    initialVideo = freshVideo,
                     allVideos = scanState.videos,
                     allAudio = scanState.audioTracks,
                     folders = scanState.videoFolders,
                     onDismiss = { activeDetailVideo = null },
-                    onPlayVideo = { target ->
-                        showInfo("Full-screen gesture player for \"${target.title}\" arrives in Milestone 3.")
-                    },
+                    onPlayVideo = { target -> activePlayerVideo = target },
                     onExtractMp3 = {
                         showInfo("One-tap MP4-to-MP3 extraction arrives in Milestone 5.")
                     },
@@ -234,6 +236,22 @@ private fun XPlayRootShell(
             }
         }
 
+        // Milestone 3: Full-Screen PLAYit Gesture Video Player
+        AnimatedVisibility(
+            visible = activePlayerVideo != null,
+            enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
+            exit = fadeOut(tween(160, easing = XPlayEaseOutStrong)),
+        ) {
+            activePlayerVideo?.let { video ->
+                val freshVideo = scanState.videos.firstOrNull { it.mediaKey == video.mediaKey } ?: video
+                FullScreenVideoPlayer(
+                    video = freshVideo,
+                    repository = repository,
+                    onDismiss = { activePlayerVideo = null },
+                )
+            }
+        }
+
         // Dark obsidian snackbar positioned cleanly above the floating dock
         SnackbarHost(
             hostState = snackbarHostState,
@@ -241,7 +259,7 @@ private fun XPlayRootShell(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = if (activeDetailVideo == null) 88.dp else 20.dp),
+                .padding(bottom = if (activeDetailVideo == null && activePlayerVideo == null) 88.dp else 20.dp),
         ) { data ->
             Snackbar(
                 containerColor = SurfaceGlassSheet,
