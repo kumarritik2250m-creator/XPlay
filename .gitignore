@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+
+# Local config
+local.properties
+
+# Android Studio / IntelliJ
+*.iml
+.idea/
+.DS_Store
+
+# Keystores
+*.jks
+*.keystore
+
+# Keep gradle wrapper jar tracked!
+!gradle/wrapper/gradle-wrapper.jar
+
+# Generated APKs outside build artifacts
+*.apk
+*.aab

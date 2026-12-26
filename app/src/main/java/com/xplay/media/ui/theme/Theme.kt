@@ -1,0 +1,27 @@
+package com.xplay.media.ui.theme
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+
+private val XPlayDarkColorScheme = darkColorScheme(
+    primary = PrimaryWhite,
+    onPrimary = OnPrimaryBlack,
+    secondary = AccentRed,
+    onSecondary = PrimaryWhite,
+    background = CanvasHome,
+    onBackground = PrimaryWhite,
+    surface = CanvasDetail,
+    onSurface = PrimaryWhite,
+    surfaceVariant = SurfaceGlass,
+    onSurfaceVariant = TextSecondary,
+    outline = BorderGlass,
+)
+
+@Composable
+fun XPlayTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = XPlayDarkColorScheme,
+        content = content,
+    )
+}

@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp white Play mark -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M43,36 L71,54 L43,72 Z" />
+    <!-- Signature #E50914 XPlay dot -->
+    <path
+        android:fillColor="#FFE50914"
+        android:pathData="M73,34m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+</vector>

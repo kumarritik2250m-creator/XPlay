@@ -1,0 +1,46 @@
+package com.xplay.media.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Database(
+    entities = [
+        MediaMetadataEntity::class,
+        PlaybackProgressEntity::class,
+        PlaylistEntity::class,
+        PlaylistItemCrossRef::class,
+        VaultItemEntity::class,
+        UserPrefsEntity::class,
+    ],
+    version = 1,
+    exportSchema = false,
+)
+abstract class XPlayDatabase : RoomDatabase() {
+
+    abstract fun mediaMetadataDao(): MediaMetadataDao
+    abstract fun playbackProgressDao(): PlaybackProgressDao
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun vaultDao(): VaultDao
+    abstract fun userPrefsDao(): UserPrefsDao
+
+    companion object {
+        private const val DB_NAME = "xplay.db"
+
+        @Volatile
+        private var instance: XPlayDatabase? = null
+
+        fun getInstance(context: Context): XPlayDatabase =
+            instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    XPlayDatabase::class.java,
+                    DB_NAME,
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { instance = it }
+            }
+    }
+}
