@@ -1,6 +1,6 @@
 # XPlay — Product, Design & Architecture Specification
 
-> **Status:** Setup complete — awaiting approval before Milestone 1 implementation.  
+> **Status:** Updated with finalized Home Screen (`00_home_screen.png`) — awaiting approval before Milestone 1 implementation.  
 > **Repository:** `kumarritik2250m-creator/XPlay`  
 > **Rule:** ZERO mock, dummy, sample, or hardcoded videos/audio files anywhere in the app. Every item displayed in XPlay comes strictly from the device's real `MediaStore` or the user's encrypted Private Vault.
 
@@ -24,156 +24,204 @@ Stored locally under `.agent/skills/` for consistent craft during implementation
 - **Language:** Kotlin (Coroutines + Flow)
 - **UI Framework:** Jetpack Compose + Material 3 (custom obsidian dark theme overriding surface/accent tokens; edge-to-edge WindowInsets, predictive Back support, `>= 48×48 dp` touch targets)
 - **Media Engine:** AndroidX Media3 (ExoPlayer + `MediaSessionService` + `MediaController` + Transformer/Muxer for local audio extraction where supported)
-- **Local Persistence:** Room DB (playback resume positions, duration/watch-progress ratios, folder metadata cache, play counts, Music playlists, Sleep Timer prefs, Vault index)
-- **Image/Thumbnail Loading:** Coil (`coil-compose` + `coil-video`) for real local video frame extraction and album art
+- **Local Persistence:** Room DB (playback resume positions, duration/watch-progress ratios, folder metadata cache, play counts, playlists, Music playlists, Sleep Timer prefs, Vault index)
+- **Image/Thumbnail Loading:** Coil (`coil-compose` + `coil-video`) for real local video frame extraction, 2×2 folder mosaics, and album art
 - **Security (Vault):** Encrypted local storage inside app-private directory + Android Keystore-backed key & salted SHA-256/PBKDF2 PIN hash (plus optional BiometricPrompt later)
 - **CI/CD:** GitHub Actions (`.github/workflows/build-debug-apk.yml`) compiling and uploading `XPlay-debug.apk` on every push
 
 ---
 
-## 3. Reference Screenshot Analysis (`design_refs/`)
+## 3. Reference Screenshot Architecture (`design_refs/`)
 
-All three user-provided screenshots are archived in `design_refs/` and define XPlay's visual contract:
+All four user-provided screenshots are archived in `design_refs/`. They split strictly into **two distinct surfaces**:
 
-| File | Original Frame Analysis | Role in XPlay |
+1. **Home Screen (Primary App Entry / `Videos` tab):** `00_home_screen.png`
+2. **Video Preview & Swipe-Up Mini-Player Detail Sheet Flow:** `01_hero_reel.png`, `02_swipe_blur_sheet.png`, `03_horizontal_row.png`
+
+| File | Original Frame Analysis | Strict Role in XPlay |
 | :--- | :--- | :--- |
-| [`design_refs/01_hero_reel.png`](design_refs/01_hero_reel.png) | Full-bleed dark obsidian card with upper ~58% edge-to-edge cinematic preview frame, smooth dark bottom gradient scrim melting into `#0A0A0C`, red eyebrow (`Netflix series`), bold white title, compact translucent metadata pills (`TV MA`, `HD`, `CC Subtitles`, `Audio description`), 2-line muted summary, wide pure white `#FFFFFF` `Play  S7 Episode 1` pill button with black icon/text, and 2 circular translucent glass icon buttons (download, `+`) in the thumb zone. | **Primary Home / Hero Reel state** (full-screen vertical discovery & quick-resume view for the user's real latest/continue-watching local videos). |
-| [`design_refs/02_swipe_blur_sheet.png`](design_refs/02_swipe_blur_sheet.png) | Refined swipe-up detail sheet with dynamic blurred backdrop derived from the playing media frame, top-left circular `X` close button, top-right circular Share button, top-left rounded mini-player thumbnail with bottom white progress bar, animated red equalizer + `Trailer playing` status label, title + pills, wide white `Play` pill + 2 circular glass buttons, **ONE consolidated dark glass metadata card** (`1px rgba(255,255,255,0.12)` border) containing description + 2-column metadata grid (`Starring` / `Created by`), **3 red-underline tabs** (`Episodes`, `More Like This`, `Trailers & More`), left section title + **right-side dropdown pill** (`Season 7 v`), and **horizontal swipeable 16:9 cards** with rounded corners, top-right circular icon, `#E50914` bottom watch-progress bars, title, and muted subtitle. | **Canonical Expanded Sheet state** (layout blueprint for the Swipe-Up Blurred Mini-Player Sheet, Glass Card, 3 tabs `Videos` / `Music` / `Vault`, folder dropdown pill, and horizontal 16:9 carousel). |
-| [`design_refs/03_horizontal_row.png`](design_refs/03_horizontal_row.png) | Earlier/zoomed mid-scroll comparison frame showing the same upper blurred backdrop, mini-player, white `Play` pill, 2 circular glass buttons, single consolidated glass card, and 3 red-underline tabs above a compact dropdown (`Season 7 v`), info button, and vertical episode row with centered play icon overlay. | **Secondary reference** confirming sticky tab/dropdown density, glass card border contrast, and single-row media metadata hierarchy. XPlay intentionally implements the **refined horizontal 16:9 carousel + right-side dropdown pill** from `02_swipe_blur_sheet.png` rather than the simple vertical list row. |
+| [`design_refs/00_home_screen.png`](design_refs/00_home_screen.png) | Dark `#09090B` Home Screen: top-left crisp white `XPlay` wordmark with tiny raised `#E50914` dot, top-right two circular frosted-glass buttons (Search + Folder Rescan); ~44% height full-bleed last-watched hero preview fading into `#09090B`, red `Continue watching` label, bold white title, compact glass badges (`4K`, `MKV`, `Dual Audio`, `CC Subtitles`), single muted metadata line (`Folder · Size · Time left`), wide white pill button (play triangle + stacked bold `Resume` over timestamp) + 2 circular glass buttons (Headphones, PiP); tabs row (`Recent` active white + `2.dp` `#E50914` underline, `Folders`, `Playlists`) + right-aligned `All Folders ⌄` glass dropdown pill; horizontal 16:9 video cards with top-right circular `...` quick-menu button & inset red watch-progress bars; `Folders` + `See all` row with frosted-glass cards showing a rounded 2×2 mini thumbnail mosaic on left and folder name + `X videos · Y GB` on right; floating frosted-glass bottom navigation capsule (`Videos` with `#E50914` active dot, `Music`, `Vault`, `Settings`). *(Note: ignore the tiny AI-generator diamond watermark in the bottom-right corner of the mockup image.)* | **Finalized Home Screen contract** (`Videos` destination root). |
+| [`design_refs/01_hero_reel.png`](design_refs/01_hero_reel.png) | Full-bleed dark obsidian `#0A0A0C` preview card with upper ~58% edge-to-edge cinematic preview frame, smooth dark bottom gradient scrim, red eyebrow, bold white title, compact translucent metadata pills, 2-line muted summary, wide pure white `#FFFFFF` Play/Resume pill button, and 2 circular translucent glass icon buttons in the thumb zone. | **Video Preview Reel state** (strictly inside the Video Detail flow — full-screen vertical preview before swiping up or launching playback). |
+| [`design_refs/02_swipe_blur_sheet.png`](design_refs/02_swipe_blur_sheet.png) | Refined swipe-up detail sheet with dynamic blurred backdrop derived from the playing media frame, top-left circular `X` close button, top-right circular Share button, top-left rounded mini-player thumbnail with bottom white progress bar, animated red equalizer + status label, title + pills, wide white `Play` pill + 2 circular glass buttons, **ONE consolidated dark glass metadata card** (`1px rgba(255,255,255,0.12)` border) containing description + 2-column metadata grid, **3 red-underline tabs**, left section title + **right-side dropdown pill**, and **horizontal swipeable 16:9 cards** with `#E50914` bottom watch-progress bars. | **Canonical Swipe-Up Mini-Player Detail Sheet** (strictly inside the Video Detail flow). |
+| [`design_refs/03_horizontal_row.png`](design_refs/03_horizontal_row.png) | Mid-scroll / earlier comparison frame confirming sticky tab/dropdown density, glass card border contrast, and single-row media metadata hierarchy. | **Secondary Video Detail reference** (XPlay keeps the refined horizontal 16:9 carousel + right-side dropdown from `02_swipe_blur_sheet.png`). |
 
 ---
 
-## 4. Strict Visual Tokens
+## 4. Home Screen Specification (`00_home_screen.png`)
 
-### 4.1 Color Tokens
+The Home Screen is the primary landing screen when `Videos` is selected in the floating bottom navigation capsule.
+
+### 4.1 Vertical Layout Anatomy
+
+1. **Top Bar Overlay (edge-to-edge, respects `statusBarsPadding()`):**
+   - **Left:** Bold crisp white **`XPlay`** wordmark (`22–24.sp`, ExtraBold, tight tracking) immediately followed by a tiny raised **`#E50914` dot** (`~6.dp` diameter).
+   - **Right:** Two circular frosted-glass icon buttons (`40–42.dp` visual circle inside `48×48.dp` touch target, `rgba(255,255,255,0.10)` fill, `1px rgba(255,255,255,0.16)` border):
+     - **Search** (`Search` thin-stroke icon) — opens instant local filename/folder search overlay.
+     - **Folder Rescan** (`Folder` thin-stroke icon) — triggers a real `MediaStore` rescan with subtle rotation/progress feedback.
+2. **Hero Section (~44% of screen height):**
+   - Full-bleed preview image/frame of the **last-watched local video** (or most recently modified local video if none have been watched yet) using `ContentScale.Crop`, fading seamlessly via a multi-stop vertical gradient scrim into `#09090B`.
+   - **Eyebrow:** `#E50914` SemiBold label: `Continue watching` (when `lastPositionMs > 0` and `< 95%`), else `Recently added`.
+   - **Title:** Bold white title (`28–30.sp`, tight `-0.5.sp` letter spacing, max 1–2 lines with ellipsis).
+   - **Metadata Badges Row:** Compact outlined glass chips (`6.dp` radius, `rgba(255,255,255,0.08)` fill, `1px rgba(255,255,255,0.18)` border, `11.sp`): e.g. `4K` / `1080p` / `HD`, `MKV` / `MP4`, `Dual Audio` (if multi-audio detected), `CC Subtitles` (if subtitle track detected).
+   - **Single Muted Metadata Line:** `#A1A1AA` (`13.sp`): `Folder · Size · Time left` (e.g., `Movies · 4.8 GB · 1h 27m left` or duration if unwatched).
+   - **Hero Action Row:**
+     - **Wide pure white `#FFFFFF` pill button** (`CircleShape`, `52.dp` height): solid `#0A0A0C` play triangle on the left + **stacked two-line label**: bold `#0A0A0C` **`Resume`** (or **`Play`**) on top, muted `#52525B` timestamp (`42:15` or duration) directly beneath.
+     - **2 circular frosted-glass buttons** (`48.dp` touch target, `~46.dp` visual, `rgba(255,255,255,0.10)` fill, `1px rgba(255,255,255,0.16)` border):
+       - **Headphones icon:** Launches **Background Audio** playback directly via `MediaSessionService`.
+       - **PiP icon:** Launches playback directly into a **Picture-in-Picture Floating Window**.
+   - Tapping the hero artwork or title area opens the **Video Preview / Swipe-Up Detail Sheet** (`01_hero_reel.png` → `02_swipe_blur_sheet.png`). Tapping the white `Resume`/`Play` pill launches playback immediately.
+3. **Tabs & Filter Pill Row:**
+   - **Left:** 3 horizontal tabs — **`Recent`** (default active `#FFFFFF` + **`2.dp` `#E50914` rounded underline**), **`Folders`**, **`Playlists`** (`#8E8E93` inactive).
+   - **Right:** Compact frosted-glass dropdown pill **`All Folders ⌄`** (`999.dp` capsule, `rgba(255,255,255,0.06)` fill, `1px rgba(255,255,255,0.16)` border). Filters the horizontal carousel by real `BUCKET_DISPLAY_NAME` folder.
+4. **Horizontal 16:9 Video Carousel (`LazyRow`):**
+   - Strictly `16:9` rounded cards (`12.dp` radius, width sized so ~`2.15–2.3` cards fit across standard phone width with clear peeking).
+   - **Top-right circular frosted-glass `...` quick-menu button** inside each card (`rgba(20,20,24,0.58)` fill, `rgba(255,255,255,0.18)` hairline ring). Opens a dark glass action sheet with:
+     - **MP4-to-MP3** (extract audio to `Music/XPlay/`)
+     - **Move to Vault** (encrypt & lock inside Private Vault)
+     - **Add to Playlist** (save to local Room playlist)
+     - **Info** (opens the Video Detail / Swipe-Up Mini-Player Sheet showing real metadata)
+   - **Inset red watch-progress bar** (`3.dp` height, rounded ends, horizontal & bottom inset inside the thumbnail frame — translucent `rgba(255,255,255,0.22)` track + `#E50914` active fill driven by Room `lastPositionMs / durationMs`).
+   - Below thumbnail: 1-line bold white title (`ellipsis`) + 1-line muted subtitle (`Size · Duration`, e.g., `4.2 GB · 2h 18m`).
+   - Tapping a card opens the **Video Preview / Swipe-Up Detail Sheet** (`01`–`02`), or plays directly per user preference (default: tap card → opens Preview/Detail sheet or quick-play button).
+5. **Folders Row:**
+   - Header row: bold white **`Folders`** (`18.sp`) left + muted **`See all`** (`13.sp`) right (switches to the `Folders` tab).
+   - Horizontal `LazyRow` of frosted-glass folder cards (`14.dp` radius, `rgba(255,255,255,0.05)` fill, `1px rgba(255,255,255,0.12)` border):
+     - **Left:** Rounded **2×2 mini thumbnail mosaic** (`~56×56.dp`, `10.dp` outer clip, `2.dp` inner gap) populated with up to 4 real local thumbnails from that folder (gracefully adapting when a folder has 1–3 videos).
+     - **Right:** Bold white folder name (`maxLines = 1`) + muted **`X videos · Y GB`**.
+6. **Floating Bottom Navigation Capsule:**
+   - Centered pill dock floating above the system gesture bar (`navigationBarsPadding()` + ~`10–12.dp` lift), `RoundedCornerShape(36.dp)` / full capsule, translucent frosted dark glass (`rgba(22,22,26,0.78)` + blur on API 31+, clean high-opacity dark glass fallback on API 26–30) with subtle `1px rgba(255,255,255,0.12)` border.
+   - **4 thin-stroke destinations:**
+     - **`Videos`** (active state: crisp white icon/label + small **`#E50914` dot** centered underneath `Videos`)
+     - **`Music`** (thin-stroke music note)
+     - **`Vault`** (thin-stroke padlock)
+     - **`Settings`** (thin-stroke gear)
+   - **Scroll Clearance:** Home screen vertical scroll container MUST include **`110.dp` bottom content padding** (`contentPadding` / bottom `Spacer(Modifier.height(110.dp))` + gesture inset) so the Folders row and bottom-most items always scroll cleanly above the floating dock.
+
+---
+
+## 5. Video Preview & Swipe-Up Detail Sheet Flow (`01`–`03`)
+
+These three screenshots govern **exclusively** the Video Detail flow launched from Home:
+
+- **Initial Preview State (`01_hero_reel.png`):** Full-bleed `#0A0A0C` canvas, upper ~58% live muted Media3 preview frame, deep gradient bottom scrim, `#E50914` eyebrow, bold title, compact translucent metadata pills, 2-line real metadata summary, wide white `Play` / `Resume` pill + 2 circular glass buttons in the thumb zone. Swipe up anywhere on the preview to morph continuously into the blurred detail sheet.
+- **Expanded Swipe-Up Blurred Sheet (`02_swipe_blur_sheet.png`):**
+  - Dynamic blurred backdrop from the active video frame (`Modifier.blur(36.dp)` on API 31+, downscaled bitmap blur fallback on API 26–30) + dark vignette fading into `#0A0A0C`.
+  - Top bar: top-left circular glass Close (`X`) button + top-right circular glass Share button (`ACTION_SEND`).
+  - Header row: top-left rounded mini-player (`~96×116.dp`, `12.dp` radius) with slim white bottom progress bar + animated 3-bar `#E50914` equalizer status label + bold title + metadata badges.
+  - Full-width white `Play` / `Resume` pill + 2 circular glass buttons (Extract Audio/MP3 + Move to Vault).
+  - **EXACTLY ONE Consolidated Dark Glass Metadata Card** (`16.dp` radius, `rgba(20,20,24,0.64)` fill, **`1px rgba(255,255,255,0.12)`** border): real technical summary above a 2-column grid (**`Details`**: Resolution / Format / File Size; **`Audio & Folder`**: Folder / Audio & Subtitle tracks / Last Played).
+  - **3 Red-Underline Tabs** (`Videos` | `Music` | `Vault`) + left section title & **right-side folder dropdown pill**.
+  - **Horizontal Swipeable 16:9 Cards (`LazyRow`)** with `#E50914` bottom watch-progress bars (keeping `02_swipe_blur_sheet.png`'s refined carousel over `03_horizontal_row.png`'s earlier simple vertical row).
+
+---
+
+## 6. Strict Visual Tokens
+
+### 6.1 Color Tokens
 
 | Token | Value | Usage |
 | :--- | :--- | :--- |
-| `CanvasObsidian` | `#0A0A0C` | Primary app background, bottom scrim destination, tab sheet floor. |
-| `SurfaceGlass` | `rgba(20, 20, 24, 0.64)` | Consolidated metadata card fill over blurred backdrop. |
-| `SurfaceGlassControl` | `rgba(255, 255, 255, 0.12)` | Circular translucent glass buttons (`X`, Share, thumb-zone actions), pill dropdowns, metadata chips. |
-| `BorderGlass` | `1px solid rgba(255, 255, 255, 0.12)` | **Required** hairline border on the ONE consolidated metadata glass card and subtle control rings. |
-| `DividerSubtle` | `rgba(255, 255, 255, 0.08)` | Thin horizontal rule beneath the 3-tab bar. |
-| `AccentRed` | `#E50914` | Hero eyebrow label, equalizer bars, active tab underline, 16:9 card watch-progress bar fill. |
-| `PrimaryWhite` | `#FFFFFF` | Wide Play/Resume pill fill, primary titles, active tab text, mini-player progress bar fill, primary icons. |
-| `OnPrimaryBlack` | `#0A0A0C` | Play/Resume pill label & play icon text. |
-| `TextSecondary` | `#B3B3B8` | Short summaries, metadata pill labels, secondary Play pill hint. |
-| `TextMuted` | `#8E8E93` | Inactive tab labels, card durations/metadata, column headers inside glass card. |
-| `ProgressTrack` | `rgba(255, 255, 255, 0.20)` | Unfilled track beneath `#E50914` progress bars and white mini-player progress bar. |
+| `CanvasHome` | `#09090B` | Home Screen background & hero bottom fade destination (`00_home_screen.png`). |
+| `CanvasDetail` | `#0A0A0C` | Video Preview Reel, Swipe-Up Detail Sheet floor, and modal backdrops (`01`–`03`). |
+| `SurfaceGlass` | `rgba(20, 20, 24, 0.64)` | Consolidated metadata card fill over blurred backdrop & floating dock base. |
+| `SurfaceGlassSubtle` | `rgba(255, 255, 255, 0.05)` | Frosted-glass Folder mosaic cards on Home Screen. |
+| `SurfaceGlassControl` | `rgba(255, 255, 255, 0.10–0.12)` | Circular translucent glass buttons, `All Folders` pill, hero metadata chips, `...` button. |
+| `BorderGlass` | `1px solid rgba(255, 255, 255, 0.12)` | Consolidated metadata card, folder cards, floating bottom capsule. |
+| `BorderGlassControl` | `1px solid rgba(255, 255, 255, 0.16)` | Top-bar circles, hero action circles, hero metadata badges, dropdown pill. |
+| `DividerSubtle` | `rgba(255, 255, 255, 0.08)` | Subtle baseline divider beneath tab bars. |
+| `AccentRed` | `#E50914` | `XPlay•` dot, `Continue watching` label, equalizer bars, `2.dp` active tab underline, watch-progress bars, active `Videos` dock dot. |
+| `PrimaryWhite` | `#FFFFFF` | Wordmark, Play/Resume pill fill, titles, active tab label/icon, mini-player progress fill. |
+| `OnPrimaryBlack` | `#0A0A0C` | Play/Resume pill icon & primary label text. |
+| `TextSecondary` | `#B3B3B8` | Summaries, badge text, pill secondary hints. |
+| `TextMuted` | `#8E8E93` | Inactive tabs, `Folder · Size · Time left`, `See all`, card subtitles, inactive dock labels. |
+| `ProgressTrack` | `rgba(255, 255, 255, 0.22)` | Unfilled track beneath `#E50914` and `#FFFFFF` progress bars. |
 
-### 4.2 Scrim & Blur Rules
+### 6.2 Corner Radii & Elevation
 
-- **Hero Bottom Scrim:** Multi-stop vertical gradient over the bottom 45–55% of the full-bleed preview: `Color.Transparent (0%)` → `rgba(10,10,12,0.52) (45%)` → `rgba(10,10,12,0.92) (82%)` → `#0A0A0C (100%)`.
-- **Swipe-Up Blurred Backdrop:** Render the active video's real thumbnail/frame behind the top half of the sheet with `RenderEffect` / Compose `Modifier.blur(radius = 36.dp)` (plus graceful downscaled bitmap blur fallback on Android 8–11 / API 26–30 where `Modifier.blur` is unsupported) and a vertical dark vignette fading seamlessly into solid `#0A0A0C`.
+- Floating bottom nav capsule, Play/Resume pills, dropdown pills: `RoundedCornerShape(999.dp)` (capsule).
+- Circular glass buttons (`Search`, `Rescan`, `Headphones`, `PiP`, `X`, `Share`, `...`): `CircleShape` (`>= 48.dp` touch target).
+- Consolidated glass metadata card: `RoundedCornerShape(16.dp)`.
+- Folder 2×2 mosaic cards: `RoundedCornerShape(14.dp)` (mosaic inner clip `10.dp`, `2.dp` gap).
+- Top-left mini-player & 16:9 video cards: `RoundedCornerShape(12.dp)`.
+- Hero metadata badges: `RoundedCornerShape(6.dp)`.
 
-### 4.3 Geometry, Spacing & Typography
+### 6.3 Motion & Interaction Language (`emil-design-eng`)
 
-- **Corner Radii:**
-  - Play/Resume pill & folder dropdown pill: `RoundedCornerShape(999.dp)` (full capsule).
-  - Circular glass buttons: `CircleShape`, `44.dp` visual diameter (minimum `48.dp` clickable touch target).
-  - Consolidated glass metadata card: `RoundedCornerShape(16.dp)`.
-  - Top-left mini-player preview: `RoundedCornerShape(12.dp)` (portrait/4:5 ~`96×116.dp`, slim white progress bar inset along bottom edge).
-  - Horizontal 16:9 media cards: `RoundedCornerShape(12.dp)` with flush `3.dp` `#E50914` bottom progress bar.
-  - Metadata badge pills: `RoundedCornerShape(6.dp)`.
-- **Glass Card Rule:** **EXACTLY ONE** consolidated dark glass metadata card per expanded sheet — never scatter metadata into multiple stacked boxed cards.
-  - Upper block: real local summary line (filename, folder, duration, codec/container facts — zero fabricated text).
-  - Lower 2-column grid: **Left (`Details`)**: Resolution / Format / File Size; **Right (`Audio & Folder`)**: Folder name / Audio & Subtitle tracks / Last Played.
-- **Tab Bar Contract:**
-  - Exactly **3 tabs**: `Videos` | `Music` | `Vault`.
-  - Active tab uses crisp `#FFFFFF` SemiBold label + `2.5.dp` `#E50914` rounded underline indicator directly beneath the text.
-  - Below tab bar: left-aligned bold section title + right-aligned capsule folder dropdown pill (e.g., `All Folders v`, `Camera v`, `Downloads v`).
-- **Horizontal Card Row (`LazyRow`):**
-  - Strict `16:9` aspect ratio (`~168.dp` width so 2 cards + a clear peek of card 3 are visible on standard phone widths).
-  - Top-right translucent quick-action circle icon overlay (e.g., Video-to-MP3 / options / Vault lock icon).
-  - Bottom-edge `#E50914` progress bar bound to live Room DB playback progress (`lastPositionMs / durationMs`).
-  - Below thumbnail: 1-line white title (`ellipsis`) + 1-line muted subtitle (`duration • resolution` or `artist • duration`).
-- **Typography (System Roboto via Compose `sp` scale):**
-  - Hero Title: `30.sp`, Bold, tight `-0.5.sp` letter spacing.
-  - Sheet Title: `22.sp`, Bold.
-  - Eyebrow / Equalizer Status: `12.sp`, SemiBold.
-  - Section Header: `18.sp`, Bold.
-  - Play Pill Label: `15.sp`, Bold (`#0A0A0C`) + optional `14.sp` Medium (`#6E6E73`).
-  - Tabs / Card Title: `14.sp`, SemiBold/Medium.
-  - Badges / Subtitles: `11–12.sp`, Medium/Regular.
-
-### 4.4 Motion & Interaction Language (`emil-design-eng`)
-
-- **Hero ↔ Swipe-Up Sheet:** Shared-element-inspired continuous drag/spring transition (`spring(dampingRatio = 0.85f, stiffness = 360f)`): dragging up smoothly scales/docks the hero preview into the top-left rounded mini-player, crossfades in the blurred backdrop, fades out the hero scrim text, and settles the Play pill + glass card + tabs into place. Velocity-aware snap open/close + predictive Back support.
-- **Press States:** Subtle crisp scale-down (`0.96f` on Play pill and circular glass buttons, `0.98f` on 16:9 cards) with immediate tactile release.
-- **Tab Indicator:** Smooth spring slide & width morph of the `#E50914` underline across `Videos`, `Music`, and `Vault`.
-- **Equalizer Indicator:** Lightweight 3-bar `#E50914` animated level indicator running only while preview/audio is actively playing (respects system `ANIMATOR_DURATION_SCALE` / reduced motion).
-- **Interrupted Gestures:** Every sheet drag, seek drag, and tab switch is fully interruptible without jank or snapping back to zero.
+- **Hero → Swipe-Up Detail Sheet:** Continuous drag/spring transition (`spring(dampingRatio = 0.85f, stiffness = 360f)`) morphing the preview into the top-left rounded mini-player with blurred backdrop crossfade and velocity-aware snap + predictive Back.
+- **Home Floating Dock:** Stays calmly anchored while content scrolls underneath with `110.dp` bottom padding; switching tabs performs subtle icon crossfade and `#E50914` dot transition.
+- **Tab Underlines:** Smooth spring slide & width morph of the `2.dp` `#E50914` indicator across `Recent` / `Folders` / `Playlists` (Home) and `Videos` / `Music` / `Vault` (Detail Sheet).
+- **Press States:** Subtle scale-down (`0.96f` pills/circles, `0.98f` video/folder cards) with crisp tactile release.
+- **Equalizer Indicator:** Lightweight 3-bar `#E50914` animation running only while media is actively playing (honors system reduced-motion setting).
 
 ---
 
-## 5. Full PLAYit Feature Mapping
+## 7. Full PLAYit Feature Mapping
 
 | Feature | Implementation Detail | Real Data Source |
 | :--- | :--- | :--- |
-| **Real Local MediaStore Scan** | Runtime permission handling (`READ_MEDIA_VIDEO` + `READ_MEDIA_AUDIO` on API 33+, `READ_EXTERNAL_STORAGE` on API 26–32). `ContentResolver` queries sorted by `DATE_MODIFIED DESC`, grouping videos by `BUCKET_DISPLAY_NAME` (folder). Pull-to-refresh & `ContentObserver` sync. **Zero mock data.** | Device `MediaStore.Video` & `MediaStore.Audio` |
-| **Auto-Resume** | Periodic throttled position saves (and on pause/stop/exit) to Room DB. Hero Reel & cards reflect real resume timestamp (`Resume  04:12 left`) and `#E50914` progress bar. Marks watched when `>= 95%`. | Room `PlaybackProgressEntity` |
-| **Hero Reel + Swipe-Up Sheet** | Vertical pager over real local videos with muted inline Media3 preview (auto-paused when scrolled off-screen or sheet closed). Swipe up anywhere on the hero or tap metadata to reveal the blurred mini-player sheet. | `MediaStore` + Room + Media3 |
-| **Full-Screen Gesture Player** | Dedicated landscape/auto-rotate Media3 ExoPlayer surface: **left-side vertical drag** = brightness overlay, **right-side vertical drag** = volume overlay, **horizontal drag** = frame-accurate seek with preview timestamp delta, **double-tap left/right** = ±10s skip with ripple cue, **single-tap** = toggle chrome. | Media3 ExoPlayer |
-| **Playback Speed** | `0.5x`, `0.75x`, `1.0x`, `1.25x`, `1.5x`, `1.75x`, `2.0x` selector pill/sheet + press-and-hold `2.0x` boost. Persisted per-session or optionally per-video. | ExoPlayer `PlaybackParameters` |
-| **Zoom / Aspect Ratio** | Cycle / select `Fit`, `Fill` (Crop), `Stretch`, `16:9`, `4:3` plus pinch-to-zoom & pan inside `PlayerView` / Compose gesture layer. | Media3 `AspectRatioFrameLayout` / transform |
-| **Dual Audio & Subtitle Tracks** | Track picker sheet reading actual embedded `C.TRACK_TYPE_AUDIO` and `C.TRACK_TYPE_TEXT` tracks via Media3 `Tracks`. Supports loading external local `.srt` / `.vtt` / `.ass` subtitle files via SAF `ACTION_OPEN_DOCUMENT`. | Media3 `TrackSelectionOverride` |
-| **Screen Lock** | Lock toggle hides controls & disables seek/brightness/volume gestures until user taps the translucent floating unlock pill. | Player UI state |
-| **Picture-in-Picture (PiP)** | Native Android `enterPictureInPictureMode` with `Rational` matching video aspect ratio, `RemoteAction` play/pause/skip buttons, and automatic entry option on Home/App-switch when enabled. | Android PiP API + Media3 |
-| **Background Audio Service** | Foreground `MediaSessionService` (`FOREGROUND_SERVICE_MEDIA_PLAYBACK`) with persistent rich notification controls, lock-screen metadata/artwork, audio focus handling, headphone-disconnect pause, and seamless video→audio-only background mode. | AndroidX Media3 `MediaSessionService` |
-| **Music Tab & Sleep Timer** | Real local `MediaStore.Audio` library under the `Music` tab with folder/artist/album dropdown filter, horizontal cards/list, now-playing mini bar synced with `MediaSessionService`, and Sleep Timer presets (`15m`, `30m`, `45m`, `60m`, `End of track`, `Off`) with live countdown badge. | `MediaStore.Audio` + Room + `MediaSessionService` |
-| **One-Tap Video-to-MP3 Extraction** | Triggered from the circular thumb-zone action button or 16:9 card quick-action icon. Runs in a background coroutine/service with progress notification and saves real extracted audio into `Music/XPlay/`. Uses AndroidX Media3 Transformer / FFmpeg-free native `MediaExtractor` + `MediaMuxer` (outputs `.m4a`/AAC natively where MP3 encoder isn't built in, or LAME/FFmpeg encoder if bundled — exact codec choice locked cleanly during M5 so APK stays fast & reliable). | Real local video URI → device `Music/XPlay/` |
-| **PIN-Locked Private Vault** | Under the `Vault` tab: first-time 4–6 digit PIN setup (hashed with salt + Android Keystore protection). Files moved into the Vault are copied/encrypted into app-private storage (removed from public `MediaStore` visibility with user confirmation), invisible to other apps, viewable exclusively inside XPlay after PIN unlock, and restorable back to public storage anytime. Auto-locks on background/screen-off. | App-private encrypted storage + Room `VaultItemEntity` |
+| **Real Local MediaStore Scan** | Runtime permission handling (`READ_MEDIA_VIDEO` + `READ_MEDIA_AUDIO` on API 33+, `READ_EXTERNAL_STORAGE` on API 26–32). `ContentResolver` queries sorted by `DATE_MODIFIED DESC`, grouping videos by `BUCKET_DISPLAY_NAME`. Triggered automatically, via `ContentObserver`, and manually via top-right Folder Rescan icon. **Zero mock data.** | Device `MediaStore.Video` & `MediaStore.Audio` |
+| **Auto-Resume** | Periodic throttled position saves (and on pause/stop/exit) to Room DB. Home Hero displays real `Resume` + timestamp + `time left`; 16:9 cards display inset `#E50914` progress bars. Marks watched at `>= 95%`. | Room `PlaybackProgressEntity` |
+| **Search & Local Playlists** | Top-right Search icon filters real local videos/folders instantly; `Playlists` tab & `...` quick menu (`Add to Playlist`) manage real user-created playlists in Room DB. | Room `PlaylistEntity` + `MediaStore` |
+| **Full-Screen Gesture Player** | Dedicated landscape/auto-rotate Media3 ExoPlayer surface: **left vertical drag** = brightness, **right vertical drag** = volume, **horizontal drag** = seek with preview delta, **double-tap left/right** = ±10s skip, **single-tap** = toggle chrome. | Media3 ExoPlayer |
+| **Playback Speed** | `0.5x`–`2.0x` selector + press-and-hold `2.0x` boost. | ExoPlayer `PlaybackParameters` |
+| **Zoom / Aspect Ratio** | `Fit`, `Fill` (Crop), `Stretch`, `16:9`, `4:3` + pinch-to-zoom & pan. | Media3 / transform layer |
+| **Dual Audio & Subtitle Tracks** | Track picker reading embedded `C.TRACK_TYPE_AUDIO` & `C.TRACK_TYPE_TEXT` tracks + external `.srt`/`.vtt`/`.ass` import via SAF. | Media3 `TrackSelectionOverride` |
+| **Screen Lock** | Hides chrome & blocks accidental gestures until unlocked via floating pill. | Player UI state |
+| **Picture-in-Picture (PiP)** | Native Android PiP with aspect-ratio `Rational` and `RemoteAction` controls; launchable directly from the Home Hero PiP button or from inside the player. | Android PiP API + Media3 |
+| **Background Audio Service** | Foreground `MediaSessionService` (`FOREGROUND_SERVICE_MEDIA_PLAYBACK`) with rich notification controls, lock-screen metadata/art, audio focus, unplug pause, and direct launch from Home Hero Headphones button. | AndroidX Media3 `MediaSessionService` |
+| **Music Tab & Sleep Timer** | Accessible via the floating dock's `Music` destination. Real `MediaStore.Audio` library, artist/folder filter, synced mini-player, and Sleep Timer (`15m`, `30m`, `45m`, `60m`, `End of track`, `Off`) with live countdown badge. | `MediaStore.Audio` + Room + `MediaSessionService` |
+| **One-Tap Video-to-MP3 Extraction** | Triggered from the 16:9 card `...` quick menu (`MP4-to-MP3`) or Detail Sheet circular action button. Background extraction saves real audio into `Music/XPlay/` with progress notification and media scan registration (native `MediaExtractor`/`MediaMuxer` `.m4a`/AAC or bundled encoder). | Real local video URI → `Music/XPlay/` |
+| **PIN-Locked Private Vault** | Accessible via the floating dock's `Vault` destination or `...` → `Move to Vault`. 4–6 digit PIN (salted hash + Keystore), encrypted app-private file storage removed from public `MediaStore` visibility with confirmation, restorable anytime, auto-locks on background. | App-private encrypted storage + Room `VaultItemEntity` |
+| **Settings Tab** | Accessible via the floating dock's `Settings` destination: playback defaults (auto-resume, default speed, hardware/software decoding preference), PiP auto-enter toggle, Vault PIN management, rescan/cache clear, and app info. | DataStore / Room `UserPrefs` |
 
 ---
 
-## 6. Empty, Loading & Permission States
+## 8. Empty, Loading & Permission States
 
-Because XPlay prohibits mock/dummy content:
-- **Permission Needed State:** Dark obsidian full-screen card explaining why local storage media permission is needed, with a pure white `#FFFFFF` `Allow Access` pill button (and graceful Settings deep-link if permanently denied).
-- **Empty Library State:** Clean obsidian empty state with subtle icon, concise message (e.g., `"No local videos found on this device"`), and a `Refresh Scan` pill button.
-- **Vault Locked State:** Dark frosted PIN keypad modal over `#0A0A0C` with crisp haptic-feeling dots and subtle shake animation on wrong PIN.
-- **Corrupt / Unsupported File State:** Inline non-blocking error banner/snackbar offering `Open externally` or `Skip to next` without crashing.
+- **Permission Needed State:** Dark `#09090B` full-screen prompt explaining local media permission with a white `#FFFFFF` `Allow Access` pill (plus Settings deep-link if permanently denied).
+- **Empty Library State:** Obsidian empty state showing `"No local videos found on this device"` + `Refresh Scan` pill (never fake sample videos).
+- **Vault Locked State:** Dark frosted PIN keypad modal over `#09090B` with subtle shake on invalid PIN.
+- **Unsupported / Missing File State:** Non-blocking inline snackbar offering `Open externally` or `Remove from list`.
 
 ---
 
-## 7. 5-Milestone Implementation Plan
+## 9. 5-Milestone Implementation Plan
 
 ### Milestone 1 (M1) — Project Scaffold, CI Build, MediaStore Scanner & Room DB
-- Initialize native Android Gradle Kotlin DSL project (`app/`, version catalog `libs.versions.toml`, Kotlin, Jetpack Compose BOM, Material 3, Media3, Room, Coil).
-- Add `.github/workflows/build-debug-apk.yml` that builds the debug APK on every push and uploads `XPlay-debug.apk` as a workflow artifact.
-- Implement runtime media permission flow, real `MediaStore` Video & Audio scanners with folder grouping (`BUCKET_DISPLAY_NAME`), and `ContentObserver` auto-sync.
-- Implement Room DB schema & DAOs (`MediaMetadata`, `PlaybackProgress`, `VaultItem`, `UserPrefs`) with zero mock data.
-- **Exit Criteria:** Clean green GitHub Actions build producing `XPlay-debug.apk`; scanner reads real device folders & media into StateFlow.
+- Initialize native Android Gradle Kotlin DSL project (`app/`, `libs.versions.toml`, Kotlin, Jetpack Compose BOM, Material 3, Media3, Room, Coil).
+- Add `.github/workflows/build-debug-apk.yml` that builds and uploads `XPlay-debug.apk` on every push.
+- Implement runtime media permission flow, real `MediaStore` Video & Audio scanners with folder grouping (`BUCKET_DISPLAY_NAME`), size aggregation (`X videos · Y GB`), and `ContentObserver` + manual rescan support.
+- Implement Room DB schema & DAOs (`MediaMetadata`, `PlaybackProgress`, `Playlist`, `VaultItem`, `UserPrefs`) with zero mock data.
+- **Exit Criteria:** Green GitHub Actions build producing `XPlay-debug.apk`; scanner reads real device folders & media into `StateFlow`.
 
-### Milestone 2 (M2) — Exact Reference UI (Hero Reel → Swipe-Up Blurred Sheet → Horizontal Cards)
-- Implement strict visual tokens from Section 4 (`#0A0A0C`, `#E50914`, `#FFFFFF`, `1px rgba(255,255,255,0.12)` glass border).
-- Build Hero Reel screen matching `design_refs/01_hero_reel.png` (full-bleed muted Media3 preview, dark bottom scrim, red eyebrow, title, real metadata pills, summary, wide white Play/Resume pill, 2 circular glass buttons).
-- Build continuous drag/spring Swipe-Up Blurred Mini-Player Sheet matching `design_refs/02_swipe_blur_sheet.png` (dynamic blurred backdrop with API 26–30 fallback, top-left `X`, top-right Share, mini-player + white progress bar, animated equalizer status, Play pill, ONE consolidated glass metadata card, 3 red-underline tabs `Videos` | `Music` | `Vault`, right-side folder dropdown pill, horizontal 16:9 `LazyRow` cards with `#E50914` progress bars).
-- Apply `.agent/skills/emil-design-eng/SKILL.md` for gesture continuity, springs, and press feedback.
-- Run `.agent/skills/critique/SKILL.md` review pass comparing Compose implementation against all 3 reference screenshots.
-- **Exit Criteria:** Visual & interaction parity with `design_refs/`, zero mock data, green CI APK.
+### Milestone 2 (M2) — Exact Reference UI (Home Screen + Video Preview / Swipe-Up Detail Sheet)
+- Implement strict visual tokens (`#09090B`, `#0A0A0C`, `#E50914`, `#FFFFFF`, `1px rgba(255,255,255,0.12)` glass border).
+- Build **Home Screen** matching `design_refs/00_home_screen.png`: `XPlay•` top bar with Search + Rescan circles, ~44% hero with stacked `Resume`/timestamp pill + Headphones + PiP buttons, `Recent`/`Folders`/`Playlists` tabs + `All Folders ⌄` pill, horizontal 16:9 cards with `...` quick menu & inset red progress bars, `Folders` 2×2 mosaic card row, and floating bottom navigation capsule (`Videos`, `Music`, `Vault`, `Settings`) with `110.dp` bottom scroll padding.
+- Build **Video Preview & Swipe-Up Blurred Mini-Player Detail Sheet** matching `design_refs/01_hero_reel.png` and `02_swipe_blur_sheet.png` (continuous drag/spring transition, blurred backdrop with API 26–30 fallback, top-left `X` / top-right Share, mini-player + white progress bar, animated equalizer, ONE glass metadata card, 3 red-underline tabs, right-side dropdown pill, horizontal 16:9 cards).
+- Apply `emil-design-eng` motion polish and run a `critique` review comparing Compose screens against all 4 reference screenshots.
+- **Exit Criteria:** Visual & interaction parity with `design_refs/00`–`03`, zero mock data, green CI APK.
 
 ### Milestone 3 (M3) — Full-Screen PLAYit Gesture Video Player
 - Build full-screen Media3 ExoPlayer screen with auto-rotate/landscape toggle and edge-to-edge immersive mode.
-- Implement gesture zones: left vertical brightness, right vertical volume, horizontal seek with delta overlay, double-tap ±10s, pinch-to-zoom, single-tap chrome toggle.
-- Add playback speed (`0.5x–2.0x` + hold `2.0x`), aspect ratio/zoom modes (`Fit`/`Fill`/`Stretch`/`16:9`/`4:3`), dual audio & embedded/external `.srt`/`.vtt` subtitle track selector, screen lock button, and Room DB auto-resume persistence.
-- **Exit Criteria:** Smooth hardware-decoded playback of local videos with all gestures, tracks, lock, and resume verified.
+- Gesture controls: left vertical brightness, right vertical volume, horizontal seek with delta overlay, double-tap ±10s, pinch-to-zoom, single-tap chrome toggle.
+- Add speed (`0.5x–2.0x` + hold `2.0x`), aspect ratio/zoom modes, dual audio & embedded/external `.srt`/`.vtt` subtitles, screen lock, and Room DB auto-resume persistence.
+- **Exit Criteria:** Smooth hardware-decoded playback with all gestures, tracks, lock, and resume verified.
 
-### Milestone 4 (M4) — Floating PiP, Background Audio Service, Music Tab & Sleep Timer
-- Implement native Android Picture-in-Picture with aspect-ratio-matched `Rational` and `RemoteAction` controls.
-- Build foreground `MediaSessionService` with media notification controls, artwork, audio focus, Bluetooth/headphone unplug pause, and "Play as Audio" background toggle from video player.
-- Populate `Music` tab with real `MediaStore.Audio` library, folder/artist filter dropdown, synchronized mini-player state, and Sleep Timer (`15m`, `30m`, `45m`, `60m`, `End of track`, `Off`) with countdown UI.
-- **Exit Criteria:** Video transitions cleanly to PiP and background audio; Music tab plays real audio files and honors Sleep Timer.
+### Milestone 4 (M4) — Floating PiP, Background Audio Service, Music Tab, Settings & Sleep Timer
+- Wire native Android PiP (from player and directly from Home Hero PiP button) with `Rational` and `RemoteAction` controls.
+- Build foreground `MediaSessionService` with notification controls, lock-screen art, audio focus, unplug pause, and direct launch from Home Hero Headphones button.
+- Complete `Music` tab (real `MediaStore.Audio`, artist/folder filter, synced mini-player, Sleep Timer with countdown badge) and `Settings` tab.
+- **Exit Criteria:** Seamless PiP & background audio transitions; Music tab honors Sleep Timer; Settings persists cleanly.
 
 ### Milestone 5 (M5) — Video-to-MP3 Extractor, PIN Private Vault & Final Critique/Polish
-- Implement one-tap audio extraction from local videos into `Music/XPlay/` with progress notification & media scan registration.
-- Implement PIN-locked `Vault` tab (PIN setup/change/verify, encrypted app-private storage, hide/restore real files with clear confirmation, auto-lock on background).
-- Execute final `.agent/skills/critique/SKILL.md` and `.agent/skills/polish/SKILL.md` pass across every screen, state (empty, permission, loading, error, locked), touch target, contrast ratio, and animation curve.
-- **Exit Criteria:** Full feature set complete, zero mock data, polished UX, final green `XPlay-debug.apk` on GitHub Actions.
+- Wire `MP4-to-MP3` extraction from the Home card `...` quick menu and Detail Sheet action button into `Music/XPlay/` with progress notification & media scan registration.
+- Wire `Move to Vault` and PIN-locked `Vault` tab (PIN setup/verify/change, encrypted app-private storage, hide/restore real files with confirmation, auto-lock on background).
+- Run final `.agent/skills/critique/SKILL.md` and `.agent/skills/polish/SKILL.md` pass across every screen, state (empty, permission, loading, error, locked), touch target, contrast ratio, and animation curve.
+- **Exit Criteria:** Complete PLAYit feature set, zero mock data, polished UI matching `00`–`03`, final green `XPlay-debug.apk` on GitHub Actions.
 
 ---
 
-## 8. Folder Structure Preview (Starting M1)
+## 10. Folder Structure Preview (Starting M1)
 
 ```text
 XPlay/
@@ -184,19 +232,23 @@ XPlay/
 ├── .github/workflows/
 │   └── build-debug-apk.yml        # Added in M1
 ├── design_refs/
-│   ├── 01_hero_reel.png
-│   ├── 02_swipe_blur_sheet.png
-│   └── 03_horizontal_row.png
+│   ├── 00_home_screen.png         # Finalized Home Screen (Videos root)
+│   ├── 01_hero_reel.png           # Video Detail: Preview Reel
+│   ├── 02_swipe_blur_sheet.png    # Video Detail: Swipe-Up Blurred Sheet
+│   └── 03_horizontal_row.png      # Video Detail: Secondary Reference
 ├── SPEC.md
 └── app/                           # Created in M1
     └── src/main/java/.../xplay/
         ├── data/                  # MediaStore scanner, Room DB, Vault crypto
         ├── playback/              # Media3 player manager, MediaSessionService, Extractor
         ├── ui/
-        │   ├── theme/             # Strict visual tokens
-        │   ├── home/              # Hero Reel + Swipe-Up Blurred Sheet
+        │   ├── theme/             # Strict visual tokens (#09090B, #0A0A0C, #E50914)
+        │   ├── components/        # Floating nav capsule, glass cards, badges, quick menu
+        │   ├── home/              # Home Screen (00_home_screen.png) + Search + Folders/Playlists
+        │   ├── detail/            # Video Preview Reel + Swipe-Up Blurred Sheet (01–03)
         │   ├── player/            # Full-screen gesture player + PiP
         │   ├── music/             # Music tab + Sleep Timer
-        │   └── vault/             # PIN lock + Vault browser
+        │   ├── vault/             # PIN lock + Vault browser
+        │   └── settings/          # Settings tab
         └── MainActivity.kt
 ```
