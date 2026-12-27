@@ -35,6 +35,7 @@ data class AudioPlaybackUiState(
     val durationMs: Long = 0L,
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
+    val isShuffleEnabled: Boolean = false,
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
@@ -72,6 +73,10 @@ class AudioPlaybackController(private val appContext: Context) {
         }
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+            syncFromController()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             syncFromController()
         }
     }
@@ -202,6 +207,13 @@ class AudioPlaybackController(private val appContext: Context) {
         SleepTimerManager.start(option)
     }
 
+    fun toggleShuffle() {
+        ensureConnected { ctrl ->
+            ctrl.shuffleModeEnabled = !ctrl.shuffleModeEnabled
+            syncFromController()
+        }
+    }
+
     private fun startProgressPolling() {
         if (progressJob?.isActive == true) return
         progressJob = scope.launch {
@@ -221,7 +233,7 @@ class AudioPlaybackController(private val appContext: Context) {
         val ctrl = controller ?: return
         val item = ctrl.currentMediaItem
         if (item == null || ctrl.mediaItemCount == 0) {
-            _state.value = AudioPlaybackUiState()
+            _state.value = AudioPlaybackUiState(isShuffleEnabled = ctrl.shuffleModeEnabled)
             return
         }
         val meta = item.mediaMetadata
@@ -237,6 +249,7 @@ class AudioPlaybackController(private val appContext: Context) {
             durationMs = ctrl.duration.coerceAtLeast(0L),
             hasNext = ctrl.hasNextMediaItem(),
             hasPrevious = ctrl.hasPreviousMediaItem(),
+            isShuffleEnabled = ctrl.shuffleModeEnabled,
         )
     }
 }

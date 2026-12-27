@@ -1,15 +1,27 @@
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+
 package com.xplay.media.ui.music
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,16 +45,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -56,49 +76,81 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.xplay.media.data.model.AudioItem
+import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.playback.AudioPlaybackUiState
 import com.xplay.media.playback.SleepTimerOption
 import com.xplay.media.playback.SleepTimerState
 import com.xplay.media.ui.components.AnimatedEqualizerBars
+import com.xplay.media.ui.components.GlassBadge
 import com.xplay.media.ui.components.GlassCircleButton
+import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
 import com.xplay.media.ui.theme.AccentRed
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
+import com.xplay.media.ui.theme.BorderGlassMiniPlayer
 import com.xplay.media.ui.theme.CanvasHome
 import com.xplay.media.ui.theme.DividerSubtle
 import com.xplay.media.ui.theme.OnPrimaryBlack
+import com.xplay.media.ui.theme.OnWhiteMuted
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.ProgressTrack
 import com.xplay.media.ui.theme.SurfaceGlass
 import com.xplay.media.ui.theme.SurfaceGlassControl
-import com.xplay.media.ui.theme.SurfaceGlassDock
+import com.xplay.media.ui.theme.SurfaceGlassMiniPlayer
 import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.SurfaceGlassSubtle
+import com.xplay.media.ui.theme.SurfaceTrackActive
+import com.xplay.media.ui.theme.TextMetadata
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
 
+private enum class MusicSubTab(val label: String) {
+    TRACKS("Tracks"),
+    ARTISTS("Artists"),
+    ALBUMS("Albums"),
+}
+
+private data class ArtistGroup(
+    val name: String,
+    val tracks: List<AudioItem>,
+    val artworkAlbumId: Long,
+)
+
+private data class AlbumGroup(
+    val albumId: Long,
+    val name: String,
+    val artist: String,
+    val tracks: List<AudioItem>,
+)
+
 /**
- * Music tab built on XPlay's #09090B obsidian dark frosted-glass system.
- * Displays real local MediaStore.Audio tracks (ZERO mock items), search,
- * artist/folder filter dropdown, and Sleep Timer controls.
+ * Redesigned Music Tab strictly matching design_refs/04_music_screen.png.
+ * 100% real local MediaStore.Audio & MediaSessionService state — zero mock items.
  */
 @Composable
 fun MusicScreen(
@@ -106,367 +158,300 @@ fun MusicScreen(
     audioState: AudioPlaybackUiState,
     sleepTimerState: SleepTimerState,
     onRequestPermission: () -> Unit,
-    onRescan: () -> Unit,
     onPlayTrack: (AudioItem, List<AudioItem>) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onEqualizerClick: () -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var searchVisible by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf<String?>(null) } // null = All Audio
-    var filterExpanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var selectedTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) } // null = All Audio
+    var openedArtistName by remember { mutableStateOf<String?>(null) }
+    var openedAlbumKey by remember { mutableStateOf<String?>(null) }
+    var showSearchOverlay by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var quickMenuTrack by remember { mutableStateOf<AudioItem?>(null) }
+    var infoTrack by remember { mutableStateOf<AudioItem?>(null) }
 
-    val filterOptions = remember(scanState.audioTracks) {
-        val folders = scanState.audioTracks.map { it.bucketName }.distinct().sorted()
-        val artists = scanState.audioTracks
-            .map { it.artist }
-            .filter { it.isNotBlank() && it != "Unknown artist" }
-            .distinct()
-            .sorted()
-        (folders.map { "Folder: $it" to it } + artists.map { "Artist: $it" to it }).distinctBy { it.first }
+    val audioFolders = remember(scanState.audioTracks) {
+        scanState.audioTracks.map { it.bucketName }.distinct().sorted()
     }
 
-    val filteredTracks = remember(scanState.audioTracks, selectedFilter, searchQuery) {
-        val byFilter = when {
-            selectedFilter == null -> scanState.audioTracks
-            selectedFilter!!.startsWith("Folder: ") -> {
-                val target = selectedFilter!!.removePrefix("Folder: ")
-                scanState.audioTracks.filter { it.bucketName == target }
-            }
-            selectedFilter!!.startsWith("Artist: ") -> {
-                val target = selectedFilter!!.removePrefix("Artist: ")
-                scanState.audioTracks.filter { it.artist == target }
-            }
-            else -> scanState.audioTracks
-        }
-        val q = searchQuery.trim()
-        if (q.isEmpty()) byFilter
-        else byFilter.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.artist.contains(q, ignoreCase = true) ||
-                it.album.contains(q, ignoreCase = true) ||
-                it.bucketName.contains(q, ignoreCase = true)
+    val folderFilteredTracks = remember(scanState.audioTracks, selectedFolder) {
+        if (selectedFolder == null) {
+            scanState.audioTracks
+        } else {
+            scanState.audioTracks.filter { it.bucketName == selectedFolder }
         }
     }
 
-    // Reserve extra bottom clearance whenever the floating mini-player bar sits above the dock
-    val bottomClearance = if (audioState.hasActiveItem) 184.dp else 110.dp
+    val artistGroups = remember(folderFilteredTracks) {
+        folderFilteredTracks
+            .groupBy { it.artist }
+            .map { (artist, items) ->
+                ArtistGroup(
+                    name = artist,
+                    tracks = items,
+                    artworkAlbumId = items.firstOrNull { it.albumId > 0L }?.albumId ?: 0L,
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+    }
 
-    Column(
+    val albumGroups = remember(folderFilteredTracks) {
+        folderFilteredTracks
+            .groupBy { "${it.albumId}_${it.album}" }
+            .map { (_, items) ->
+                val first = items.first()
+                AlbumGroup(
+                    albumId = first.albumId,
+                    name = first.album,
+                    artist = first.artist,
+                    tracks = items,
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    // Featured track: currently playing/loaded local audio, or most recent real track
+    val activeTrack = remember(scanState.audioTracks, audioState.mediaId) {
+        scanState.audioTracks.firstOrNull { it.mediaKey == audioState.mediaId }
+    }
+    val featuredTrack = activeTrack ?: folderFilteredTracks.firstOrNull() ?: scanState.audioTracks.firstOrNull()
+    val isFeaturedActive = featuredTrack != null && audioState.mediaId == featuredTrack.mediaKey
+    val isFeaturedPlaying = isFeaturedActive && audioState.isPlaying
+
+    // Mandatory scroll clearance so bottom rows never hide behind mini-player or dock
+    val bottomClearance = if (audioState.hasActiveItem) 185.dp else 110.dp
+
+    BackHandler(enabled = !showSearchOverlay && (openedArtistName != null || openedAlbumKey != null)) {
+        openedArtistName = null
+        openedAlbumKey = null
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(CanvasHome)
-            .statusBarsPadding()
-            .imePadding(),
+            .background(CanvasHome),
     ) {
-        // Top bar matching Home Screen rhythm
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            XPlayWordmark()
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Sleep Timer button with live countdown badge
-            Box {
-                GlassCircleButton(
-                    icon = Icons.Outlined.Bedtime,
-                    contentDescription = "Sleep Timer",
-                    onClick = { showSleepTimerSheet = true },
-                    visualSize = 40.dp,
-                    iconSize = 19.dp,
-                    iconTint = if (sleepTimerState.isActive) AccentRed else PrimaryWhite,
-                )
-                if (sleepTimerState.isActive) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(AccentRed)
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    ) {
-                        Text(
-                            text = sleepTimerState.badgeLabel,
-                            color = PrimaryWhite,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            GlassCircleButton(
-                icon = if (searchVisible) Icons.Outlined.Close else Icons.Outlined.Search,
-                contentDescription = "Search audio",
-                onClick = {
-                    searchVisible = !searchVisible
-                    if (!searchVisible) searchQuery = ""
-                },
-                visualSize = 40.dp,
-                iconSize = 19.dp,
-            )
-
-            GlassCircleButton(
-                icon = Icons.Outlined.Refresh,
-                contentDescription = "Rescan audio",
-                onClick = onRescan,
-                visualSize = 40.dp,
-                iconSize = 19.dp,
-            )
-        }
-
-        // Expandable instant search field
-        AnimatedVisibility(
-            visible = searchVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search tracks, artists, folders…", color = TextMuted, fontSize = 13.5.sp) },
-                singleLine = true,
-                shape = CircleShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = BorderGlassControl,
-                    unfocusedBorderColor = BorderGlass,
-                    focusedContainerColor = SurfaceGlassControl,
-                    unfocusedContainerColor = SurfaceGlassSubtle,
-                    focusedTextColor = PrimaryWhite,
-                    unfocusedTextColor = PrimaryWhite,
-                    cursorColor = AccentRed,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 10.dp),
-            )
-        }
-
-        // Section Header + Artist/Folder dropdown filter pill
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(
-                    text = "Music",
-                    color = PrimaryWhite,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
-                )
-                Text(
-                    text = if (scanState.hasAudioPermission) {
-                        val noun = if (filteredTracks.size == 1) "track" else "tracks"
-                        "${filteredTracks.size} local $noun"
-                    } else {
-                        "Audio permission required"
-                    },
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                )
-            }
-
-            if (scanState.hasAudioPermission && filterOptions.isNotEmpty()) {
-                Box {
-                    val label = selectedFilter?.substringAfter(": ") ?: "All Audio"
-                    val interaction = remember { MutableInteractionSource() }
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 34.dp)
-                            .pressScale(interaction, pressedScale = 0.96f)
-                            .clip(CircleShape)
-                            .background(SurfaceGlassSubtle)
-                            .border(1.dp, BorderGlassControl, CircleShape)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                onClick = { filterExpanded = true },
-                            )
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            color = PrimaryWhite,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 110.dp),
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "Filter audio",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = filterExpanded,
-                        onDismissRequest = { filterExpanded = false },
-                        modifier = Modifier
-                            .background(SurfaceGlassSheet)
-                            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp)),
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "All Audio",
-                                    color = if (selectedFilter == null) AccentRed else PrimaryWhite,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            trailingIcon = if (selectedFilter == null) {
-                                { Icon(Icons.Rounded.Check, null, tint = AccentRed, modifier = Modifier.size(16.dp)) }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                selectedFilter = null
-                                filterExpanded = false
-                            },
-                        )
-                        HorizontalDivider(color = DividerSubtle)
-                        filterOptions.forEach { (key, display) ->
-                            val selected = selectedFilter == key
-                            val groupLabel = if (key.startsWith("Folder:")) "Folder" else "Artist"
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(
-                                            text = display,
-                                            color = if (selected) AccentRed else PrimaryWhite,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(text = groupLabel, color = TextMuted, fontSize = 10.5.sp)
-                                    }
-                                },
-                                trailingIcon = if (selected) {
-                                    { Icon(Icons.Rounded.Check, null, tint = AccentRed, modifier = Modifier.size(16.dp)) }
-                                } else {
-                                    null
-                                },
-                                onClick = {
-                                    selectedFilter = key
-                                    filterExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
+        val heroHeight = (maxHeight * 0.36f).coerceIn(290.dp, 360.dp)
 
         if (!scanState.hasAudioPermission) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(SurfaceGlass)
-                    .border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
-                    .padding(22.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Allow Audio Access",
-                        color = PrimaryWhite,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "XPlay displays only real local audio files from MediaStore. Zero mock songs.",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                    )
-                    Button(
-                        onClick = onRequestPermission,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryWhite,
-                            contentColor = OnPrimaryBlack,
-                        ),
-                    ) {
-                        Text("Allow Access", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        } else if (filteredTracks.isEmpty() && !scanState.isScanning) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(SurfaceGlass)
-                    .border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MusicNote,
-                        contentDescription = null,
-                        tint = TextMuted,
-                        modifier = Modifier.size(30.dp),
-                    )
-                    Text(
-                        text = "No matching local audio tracks",
-                        color = PrimaryWhite,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Add audio files or clear your filter to browse real device tracks.",
-                        color = TextMuted,
-                        fontSize = 12.5.sp,
-                    )
-                }
-            }
+            MusicPermissionView(
+                onRequestPermission = onRequestPermission,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (scanState.audioTracks.isEmpty() && !scanState.isScanning) {
+            MusicEmptyView(
+                sleepTimerState = sleepTimerState,
+                onOpenSleepTimer = { showSleepTimerSheet = true },
+                modifier = Modifier.fillMaxSize(),
+            )
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 4.dp,
-                    bottom = bottomClearance,
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = bottomClearance),
             ) {
-                items(
-                    items = filteredTracks,
-                    key = { it.mediaKey },
-                ) { track ->
-                    val isCurrent = audioState.mediaId == track.mediaKey
-                    AudioTrackRow(
-                        track = track,
-                        isCurrent = isCurrent,
-                        isPlaying = isCurrent && audioState.isPlaying,
-                        onClick = { onPlayTrack(track, filteredTracks) },
+                // Featured Hero (~36% height) with embedded top bar
+                if (featuredTrack != null) {
+                    item(key = "music_hero") {
+                        MusicHeroSection(
+                            track = featuredTrack,
+                            heroHeight = heroHeight,
+                            isActive = isFeaturedActive,
+                            isPlaying = isFeaturedPlaying,
+                            elapsedMs = if (isFeaturedActive) audioState.positionMs else 0L,
+                            isShuffleEnabled = audioState.isShuffleEnabled,
+                            sleepTimerState = sleepTimerState,
+                            onSearchClick = { showSearchOverlay = true },
+                            onSleepTimerClick = { showSleepTimerSheet = true },
+                            onPrimaryPlayPauseClick = {
+                                if (isFeaturedActive) {
+                                    onTogglePlayPause()
+                                } else {
+                                    onPlayTrack(featuredTrack, folderFilteredTracks)
+                                }
+                            },
+                            onShuffleClick = onToggleShuffle,
+                            onEqualizerClick = onEqualizerClick,
+                        )
+                    }
+                }
+
+                // 3-Tab bar (Tracks | Artists | Albums) + right-aligned All Audio dropdown pill
+                item(key = "music_tabs") {
+                    MusicTabsAndFilterRow(
+                        selectedTab = selectedTab,
+                        onSelectTab = { tab ->
+                            selectedTab = tab
+                            openedArtistName = null
+                            openedAlbumKey = null
+                        },
+                        selectedFolder = selectedFolder,
+                        folders = audioFolders,
+                        onSelectFolder = { folder ->
+                            selectedFolder = folder
+                            openedArtistName = null
+                            openedAlbumKey = null
+                        },
+                        modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
                     )
                 }
-                item {
+
+                // Tab body
+                item(key = "music_tab_body") {
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            fadeIn(tween(180, easing = XPlayEaseOutStrong)) togetherWith
+                                fadeOut(tween(120, easing = XPlayEaseOutStrong))
+                        },
+                        label = "musicTabContent",
+                    ) { tab ->
+                        when (tab) {
+                            MusicSubTab.TRACKS -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (folderFilteredTracks.isEmpty()) {
+                                        EmptyMusicBanner(
+                                            title = "No tracks in this folder",
+                                            subtitle = "Switch the folder filter above to browse all local audio.",
+                                        )
+                                    } else {
+                                        folderFilteredTracks.forEach { track ->
+                                            val isCurrent = audioState.mediaId == track.mediaKey
+                                            MusicTrackRow(
+                                                track = track,
+                                                isActive = isCurrent,
+                                                isPlaying = isCurrent && audioState.isPlaying,
+                                                onClick = { onPlayTrack(track, folderFilteredTracks) },
+                                                onMoreClick = { quickMenuTrack = track },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            MusicSubTab.ARTISTS -> {
+                                val opened = artistGroups.firstOrNull { it.name == openedArtistName }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (opened != null) {
+                                        DrilldownHeader(
+                                            title = opened.name,
+                                            subtitle = "${opened.tracks.size} ${if (opened.tracks.size == 1) "track" else "tracks"}",
+                                            onBack = { openedArtistName = null },
+                                        )
+                                        opened.tracks.forEach { track ->
+                                            val isCurrent = audioState.mediaId == track.mediaKey
+                                            MusicTrackRow(
+                                                track = track,
+                                                isActive = isCurrent,
+                                                isPlaying = isCurrent && audioState.isPlaying,
+                                                onClick = { onPlayTrack(track, opened.tracks) },
+                                                onMoreClick = { quickMenuTrack = track },
+                                            )
+                                        }
+                                    } else if (artistGroups.isEmpty()) {
+                                        EmptyMusicBanner(
+                                            title = "No artists found",
+                                            subtitle = "Real MediaStore artists appear here automatically.",
+                                        )
+                                    } else {
+                                        artistGroups.forEach { group ->
+                                            val noun = if (group.tracks.size == 1) "track" else "tracks"
+                                            GroupBrowserRow(
+                                                title = group.name,
+                                                subtitle = "${group.tracks.size} $noun",
+                                                albumId = group.artworkAlbumId,
+                                                fallbackIcon = Icons.Outlined.Person,
+                                                onClick = { openedArtistName = group.name },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            MusicSubTab.ALBUMS -> {
+                                val opened = albumGroups.firstOrNull { "${it.albumId}_${it.name}" == openedAlbumKey }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (opened != null) {
+                                        DrilldownHeader(
+                                            title = opened.name,
+                                            subtitle = "${opened.artist} · ${opened.tracks.size} ${if (opened.tracks.size == 1) "track" else "tracks"}",
+                                            onBack = { openedAlbumKey = null },
+                                        )
+                                        opened.tracks.forEach { track ->
+                                            val isCurrent = audioState.mediaId == track.mediaKey
+                                            MusicTrackRow(
+                                                track = track,
+                                                isActive = isCurrent,
+                                                isPlaying = isCurrent && audioState.isPlaying,
+                                                onClick = { onPlayTrack(track, opened.tracks) },
+                                                onMoreClick = { quickMenuTrack = track },
+                                            )
+                                        }
+                                    } else if (albumGroups.isEmpty()) {
+                                        EmptyMusicBanner(
+                                            title = "No albums found",
+                                            subtitle = "Real MediaStore albums appear here automatically.",
+                                        )
+                                    } else {
+                                        albumGroups.forEach { group ->
+                                            val noun = if (group.tracks.size == 1) "track" else "tracks"
+                                            GroupBrowserRow(
+                                                title = group.name,
+                                                subtitle = "${group.artist} · ${group.tracks.size} $noun",
+                                                albumId = group.albumId,
+                                                fallbackIcon = Icons.Outlined.Album,
+                                                onClick = { openedAlbumKey = "${group.albumId}_${group.name}" },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "music_nav_inset") {
                     Spacer(modifier = Modifier.navigationBarsPadding())
                 }
             }
+        }
+
+        // Instant local audio search overlay
+        AnimatedVisibility(
+            visible = showSearchOverlay,
+            enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
+            exit = fadeOut(tween(140, easing = XPlayEaseOutStrong)),
+        ) {
+            MusicSearchOverlay(
+                tracks = scanState.audioTracks,
+                activeMediaId = audioState.mediaId,
+                isPlaying = audioState.isPlaying,
+                onDismiss = { showSearchOverlay = false },
+                onPlayTrack = { track, list ->
+                    showSearchOverlay = false
+                    onPlayTrack(track, list)
+                },
+                onMoreClick = { quickMenuTrack = it },
+            )
         }
     }
 
@@ -480,16 +465,503 @@ fun MusicScreen(
             onDismiss = { showSleepTimerSheet = false },
         )
     }
+
+    quickMenuTrack?.let { track ->
+        AudioQuickMenuSheet(
+            track = track,
+            onDismiss = { quickMenuTrack = null },
+            onPlayNow = { onPlayTrack(track, folderFilteredTracks) },
+            onShare = { shareAudio(context, track) },
+            onShowInfo = { infoTrack = track },
+        )
+    }
+
+    infoTrack?.let { track ->
+        AudioInfoSheet(
+            track = track,
+            onDismiss = { infoTrack = null },
+        )
+    }
 }
 
 @Composable
-private fun AudioTrackRow(
+private fun MusicHeroSection(
     track: AudioItem,
-    isCurrent: Boolean,
+    heroHeight: Dp,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    elapsedMs: Long,
+    isShuffleEnabled: Boolean,
+    sleepTimerState: SleepTimerState,
+    onSearchClick: () -> Unit,
+    onSleepTimerClick: () -> Unit,
+    onPrimaryPlayPauseClick: () -> Unit,
+    onShuffleClick: () -> Unit,
+    onEqualizerClick: () -> Unit,
+) {
+    val artworkUri = remember(track.albumId) {
+        if (track.albumId > 0L) Uri.parse("content://media/external/audio/albumart/${track.albumId}") else null
+    }
+    val playInteraction = remember { MutableInteractionSource() }
+
+    val badges = remember(track) {
+        buildList {
+            add(track.formatBadge)
+            if (track.isLossless) add("Lossless")
+            if (track.isExtracted) add("Extracted")
+        }
+    }
+
+    val statusText = when {
+        isActive && isPlaying -> "Now playing"
+        isActive -> "Paused"
+        else -> "Ready to play"
+    }
+
+    val pillTitle = when {
+        isActive && isPlaying -> "Playing"
+        isActive -> "Resume"
+        else -> "Play"
+    }
+
+    val pillSubtext = if (isActive && elapsedMs > 0L) {
+        MediaFormatters.formatTimestamp(elapsedMs)
+    } else {
+        track.formattedDuration
+    }
+
+    val compactTimerBadge = remember(sleepTimerState) {
+        when {
+            !sleepTimerState.isActive -> null
+            sleepTimerState.option.endOfTrack -> "End"
+            sleepTimerState.remainingSeconds >= 60L -> "${(sleepTimerState.remainingSeconds + 59L) / 60L}m"
+            else -> "${sleepTimerState.remainingSeconds}s"
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heroHeight),
+    ) {
+        // Atmospheric dark gradient fallback always beneath album art
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color(0xFF1D222B),
+                        0.55f to Color(0xFF121318),
+                        1.0f to CanvasHome,
+                    ),
+                ),
+        )
+
+        if (artworkUri != null) {
+            AsyncImage(
+                model = artworkUri,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Subtle top scrim for wordmark & circular glass buttons
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0x9909090B), Color.Transparent),
+                    ),
+                ),
+        )
+
+        // Multi-stop vertical bottom scrim melting seamlessly into #09090B
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.32f to Color(0x3009090B),
+                        0.60f to Color(0xBC09090B),
+                        0.84f to Color(0xF009090B),
+                        1.0f to CanvasHome,
+                    ),
+                ),
+        )
+
+        // Top bar: XPlay• + Search + Sleep Timer moon-clock (compact dark pill badge when active)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .align(Alignment.TopCenter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            XPlayWordmark()
+            Spacer(modifier = Modifier.weight(1f))
+            GlassCircleButton(
+                icon = Icons.Outlined.Search,
+                contentDescription = "Search audio tracks",
+                onClick = onSearchClick,
+                visualSize = 40.dp,
+                iconSize = 19.dp,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(contentAlignment = Alignment.Center) {
+                GlassCircleButton(
+                    icon = Icons.Outlined.Bedtime,
+                    contentDescription = "Sleep Timer",
+                    onClick = onSleepTimerClick,
+                    visualSize = 40.dp,
+                    iconSize = 19.dp,
+                )
+                if (compactTimerBadge != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset(y = 2.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xE618181C))
+                            .border(0.75.dp, BorderGlassControl, CircleShape)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = compactTimerBadge,
+                            color = PrimaryWhite,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Lower hero metadata & action row
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AnimatedEqualizerBars(
+                    isPlaying = isPlaying,
+                    color = AccentRed,
+                    barWidth = 2.5.dp,
+                    maxHeight = 11.dp,
+                )
+                Text(
+                    text = statusText,
+                    color = AccentRed,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = track.title,
+                color = PrimaryWhite,
+                fontSize = 28.sp,
+                lineHeight = 32.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(modifier = Modifier.height(9.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                badges.forEach { badge -> GlassBadge(text = badge) }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "${track.artist} · ${track.formattedDuration} · ${track.bucketName}",
+                color = TextMetadata,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Wide pure white pill (52.dp height) matching 04_music_screen.png
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .pressScale(playInteraction, pressedScale = 0.96f)
+                        .clip(CircleShape)
+                        .background(PrimaryWhite)
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = null,
+                            onClick = onPrimaryPlayPauseClick,
+                        )
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = OnPrimaryBlack,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(verticalArrangement = Arrangement.Center) {
+                        Text(
+                            text = pillTitle,
+                            color = OnPrimaryBlack,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 16.sp,
+                        )
+                        Text(
+                            text = pillSubtext,
+                            color = OnWhiteMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 13.sp,
+                        )
+                    }
+                }
+
+                // 2 circular dark frosted-glass buttons: Shuffle toggle + Equalizer
+                GlassCircleButton(
+                    icon = Icons.Outlined.Shuffle,
+                    contentDescription = if (isShuffleEnabled) "Shuffle on" else "Shuffle off",
+                    onClick = onShuffleClick,
+                    visualSize = 46.dp,
+                    iconSize = 20.dp,
+                    containerColor = if (isShuffleEnabled) SurfaceGlassControl else SurfaceGlassControl,
+                    borderColor = if (isShuffleEnabled) PrimaryWhite.copy(alpha = 0.45f) else BorderGlassControl,
+                    iconTint = if (isShuffleEnabled) AccentRed else PrimaryWhite,
+                )
+                GlassCircleButton(
+                    icon = Icons.Outlined.Tune,
+                    contentDescription = "Audio equalizer",
+                    onClick = onEqualizerClick,
+                    visualSize = 46.dp,
+                    iconSize = 20.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicTabsAndFilterRow(
+    selectedTab: MusicSubTab,
+    onSelectTab: (MusicSubTab) -> Unit,
+    selectedFolder: String?,
+    folders: List<String>,
+    onSelectFolder: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val tabPositions = remember { mutableStateMapOf<MusicSubTab, Pair<Dp, Dp>>() }
+    val activeMetrics = tabPositions[selectedTab]
+    val indicatorOffset by animateDpAsState(
+        targetValue = activeMetrics?.first ?: 0.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "musicTabOffset",
+    )
+    val indicatorWidth by animateDpAsState(
+        targetValue = activeMetrics?.second ?: 44.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "musicTabWidth",
+    )
+    var dropdownExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MusicSubTab.entries.forEach { tab ->
+                        val isSelected = tab == selectedTab
+                        val interaction = remember { MutableInteractionSource() }
+                        Text(
+                            text = tab.label,
+                            color = if (isSelected) PrimaryWhite else TextMuted,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    val xDp = with(density) { coords.positionInParent().x.toDp() }
+                                    val wDp = with(density) { coords.size.width.toDp() }
+                                    tabPositions[tab] = xDp to wDp
+                                }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    onClick = { onSelectTab(tab) },
+                                )
+                                .padding(top = 6.dp, bottom = 10.dp),
+                        )
+                    }
+                }
+
+                if (activeMetrics != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .offset(x = indicatorOffset)
+                            .width(indicatorWidth)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(AccentRed),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Box {
+                val pillInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .pressScale(pillInteraction, pressedScale = 0.96f)
+                        .clip(CircleShape)
+                        .background(SurfaceGlassSubtle)
+                        .border(1.dp, BorderGlassControl, CircleShape)
+                        .clickable(
+                            interactionSource = pillInteraction,
+                            indication = null,
+                            onClick = { dropdownExpanded = true },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = selectedFolder ?: "All Audio",
+                        color = PrimaryWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 100.dp),
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Filter audio folder",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = dropdownExpanded,
+                    onDismissRequest = { dropdownExpanded = false },
+                    modifier = Modifier
+                        .background(SurfaceGlassSheet)
+                        .border(1.dp, BorderGlass, RoundedCornerShape(12.dp)),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "All Audio",
+                                color = if (selectedFolder == null) AccentRed else PrimaryWhite,
+                                fontSize = 13.sp,
+                                fontWeight = if (selectedFolder == null) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        trailingIcon = if (selectedFolder == null) {
+                            { Icon(Icons.Rounded.Check, null, tint = AccentRed, modifier = Modifier.size(16.dp)) }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            dropdownExpanded = false
+                            onSelectFolder(null)
+                        },
+                    )
+                    if (folders.isNotEmpty()) {
+                        HorizontalDivider(color = DividerSubtle)
+                    }
+                    folders.forEach { folder ->
+                        val isSelected = selectedFolder == folder
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = folder,
+                                    color = if (isSelected) AccentRed else PrimaryWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                { Icon(Icons.Rounded.Check, null, tint = AccentRed, modifier = Modifier.size(16.dp)) }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                dropdownExpanded = false
+                                onSelectFolder(folder)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = DividerSubtle, thickness = 1.dp)
+    }
+}
+
+@Composable
+private fun MusicTrackRow(
+    track: AudioItem,
+    isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
+    onMoreClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
+    val rowInteraction = remember { MutableInteractionSource() }
     val artworkUri = remember(track.albumId) {
         if (track.albumId > 0L) Uri.parse("content://media/external/audio/albumart/${track.albumId}") else null
     }
@@ -497,26 +969,38 @@ private fun AudioTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(interaction, pressedScale = 0.985f)
+            .pressScale(rowInteraction, pressedScale = 0.985f)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (isCurrent) SurfaceGlassControl else SurfaceGlassSubtle)
-            .border(
-                width = 1.dp,
-                color = if (isCurrent) BorderGlassControl else BorderGlass,
-                shape = RoundedCornerShape(14.dp),
+            .background(if (isActive) SurfaceTrackActive else Color.Transparent)
+            .then(
+                if (isActive) {
+                    Modifier.border(0.75.dp, BorderGlass, RoundedCornerShape(14.dp))
+                } else {
+                    Modifier
+                },
             )
             .clickable(
-                interactionSource = interaction,
+                interactionSource = rowInteraction,
                 indication = null,
                 onClick = onClick,
             )
-            .padding(10.dp),
+            .padding(horizontal = if (isActive) 10.dp else 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isActive) {
+            AnimatedEqualizerBars(
+                isPlaying = isPlaying,
+                color = AccentRed,
+                barWidth = 2.5.dp,
+                maxHeight = 13.dp,
+            )
+        }
+
+        // Rounded-square album thumbnail (46.dp, 10.dp radius)
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF1A1A20)),
             contentAlignment = Alignment.Center,
@@ -535,30 +1019,20 @@ private fun AudioTrackRow(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            if (isCurrent) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0x8809090B)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedEqualizerBars(isPlaying = isPlaying, color = AccentRed)
-                }
-            }
         }
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                color = if (isCurrent) AccentRed else PrimaryWhite,
-                fontSize = 14.sp,
+                color = PrimaryWhite,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${track.artist} · ${track.bucketName}",
+                text = "${track.artist} · ${track.formattedDuration} · ${track.formatBadge}",
                 color = TextMuted,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -566,67 +1040,167 @@ private fun AudioTrackRow(
             )
         }
 
-        Text(
-            text = track.formattedDuration,
-            color = TextSecondary,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
+        GlassCircleButton(
+            icon = Icons.Outlined.MoreHoriz,
+            contentDescription = "Track options for ${track.title}",
+            onClick = onMoreClick,
+            visualSize = 36.dp,
+            iconSize = 18.dp,
+            containerColor = Color.Transparent,
+            borderColor = Color.Transparent,
+            iconTint = TextSecondary,
         )
     }
 }
 
+@Composable
+private fun GroupBrowserRow(
+    title: String,
+    subtitle: String,
+    albumId: Long,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val artworkUri = remember(albumId) {
+        if (albumId > 0L) Uri.parse("content://media/external/audio/albumart/$albumId") else null
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(interaction, pressedScale = 0.98f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(SurfaceGlassSubtle)
+            .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF1A1A20)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = fallbackIcon,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(22.dp),
+            )
+            if (artworkUri != null) {
+                AsyncImage(
+                    model = artworkUri,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = PrimaryWhite,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = TextMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrilldownHeader(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GlassCircleButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = "Back",
+            onClick = onBack,
+            visualSize = 38.dp,
+            iconSize = 18.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = PrimaryWhite,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = TextMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 /**
- * Synced floating Now-Playing Mini-Player bar hovering cleanly above the
- * floating bottom navigation capsule whenever Music or Background Video Audio is active.
+ * Floating smoked-glass Now-Playing Mini-Player Bar matching design_refs/04_music_screen.png:
+ * 14.dp radius, Color(0xEB141418), 1.dp rgba(255,255,255,0.14) border, rounded-square art,
+ * white title over muted artist, white Play/Pause + Next icons, and razor-thin #E50914
+ * progress bar along its bottom edge.
  */
 @Composable
 fun FloatingAudioMiniPlayer(
     audioState: AudioPlaybackUiState,
-    sleepTimerState: SleepTimerState,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    onOpenSleepTimer: () -> Unit,
-    onStop: () -> Unit,
     onClickBar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Column(
+    val barInteraction = remember { MutableInteractionSource() }
+    val playInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp)
+            .padding(horizontal = 16.dp)
             .padding(bottom = 86.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(SurfaceGlassDock)
-            .border(1.dp, BorderGlassControl, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(SurfaceGlassMiniPlayer)
+            .border(1.dp, BorderGlassMiniPlayer, RoundedCornerShape(14.dp))
             .clickable(
-                interactionSource = interaction,
+                interactionSource = barInteraction,
                 indication = null,
                 onClick = onClickBar,
             ),
     ) {
-        // Thin #E50914 progress line across top edge
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .background(ProgressTrack),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(audioState.progressFraction.coerceIn(0.01f, 1f))
-                    .height(2.5.dp)
-                    .background(AccentRed),
-            )
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -655,84 +1229,80 @@ fun FloatingAudioMiniPlayer(
                 Text(
                     text = audioState.title,
                     color = PrimaryWhite,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = audioState.artist.ifBlank { "Playing audio" },
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (sleepTimerState.isActive) {
-                        Text(
-                            text = "· ${sleepTimerState.badgeLabel}",
-                            color = AccentRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                Text(
+                    text = audioState.artist.ifBlank { "Playing audio" },
+                    color = TextMuted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-
-            Icon(
-                imageVector = Icons.Outlined.Bedtime,
-                contentDescription = "Sleep Timer",
-                tint = if (sleepTimerState.isActive) AccentRed else TextSecondary,
-                modifier = Modifier
-                    .size(20.dp)
-                    .clickable(onClick = onOpenSleepTimer),
-            )
 
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(40.dp)
+                    .pressScale(playInteraction, pressedScale = 0.9f)
                     .clip(CircleShape)
-                    .background(PrimaryWhite)
-                    .clickable(onClick = onTogglePlayPause),
+                    .clickable(
+                        interactionSource = playInteraction,
+                        indication = null,
+                        onClick = onTogglePlayPause,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (audioState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (audioState.isPlaying) "Pause" else "Play",
-                    tint = OnPrimaryBlack,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            if (audioState.hasNext) {
-                Icon(
-                    imageVector = Icons.Outlined.SkipNext,
-                    contentDescription = "Next track",
                     tint = PrimaryWhite,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable(onClick = onNext),
+                    modifier = Modifier.size(26.dp),
                 )
             }
 
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Stop audio",
-                tint = TextMuted,
+            Box(
                 modifier = Modifier
-                    .size(20.dp)
-                    .clickable(onClick = onStop),
+                    .size(40.dp)
+                    .pressScale(nextInteraction, pressedScale = 0.9f)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = nextInteraction,
+                        indication = null,
+                        enabled = audioState.hasNext,
+                        onClick = onNext,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Next track",
+                    tint = if (audioState.hasNext) PrimaryWhite else TextMuted.copy(alpha = 0.45f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
+
+        // Razor-thin #E50914 progress bar along the bottom edge
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(ProgressTrack),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(audioState.progressFraction.coerceIn(0.01f, 1f))
+                    .height(2.5.dp)
+                    .background(AccentRed),
             )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SleepTimerSheet(
     currentState: SleepTimerState,
@@ -832,4 +1402,377 @@ fun SleepTimerSheet(
             }
         }
     }
+}
+
+@Composable
+private fun AudioQuickMenuSheet(
+    track: AudioItem,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onShare: () -> Unit,
+    onShowInfo: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SurfaceGlassSheet,
+        contentColor = PrimaryWhite,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(BorderGlassBadge),
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+        ) {
+            Text(
+                text = track.title,
+                color = PrimaryWhite,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${track.artist} · ${track.formattedDuration} · ${track.formatBadge}",
+                color = TextMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = DividerSubtle)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            AudioActionRow(Icons.Rounded.PlayArrow, "Play Now", "Start playback in background audio") {
+                onDismiss()
+                onPlayNow()
+            }
+            AudioActionRow(Icons.Outlined.Share, "Share Audio", "Send file using Android Share Sheet") {
+                onDismiss()
+                onShare()
+            }
+            AudioActionRow(Icons.Outlined.Info, "File Info", "View format, folder, and file size") {
+                onDismiss()
+                onShowInfo()
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .pressScale(interaction, pressedScale = 0.985f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(SurfaceGlassControl)
+                .border(1.dp, BorderGlass, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = PrimaryWhite, modifier = Modifier.size(19.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, color = PrimaryWhite, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            Text(text = subtitle, color = TextMuted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun AudioInfoSheet(
+    track: AudioItem,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SurfaceGlassSheet,
+        contentColor = PrimaryWhite,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = track.title, color = PrimaryWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            HorizontalDivider(color = DividerSubtle)
+            InfoLine("File", track.displayName)
+            InfoLine("Artist", track.artist)
+            InfoLine("Album", track.album)
+            InfoLine("Folder", track.bucketName)
+            InfoLine("Format", "${track.formatBadge} (${track.mimeType})")
+            InfoLine("Duration", track.formattedDuration)
+            InfoLine("Size", track.formattedSize)
+        }
+    }
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, color = TextMuted, fontSize = 12.5.sp)
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            color = PrimaryWhite,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MusicSearchOverlay(
+    tracks: List<AudioItem>,
+    activeMediaId: String,
+    isPlaying: Boolean,
+    onDismiss: () -> Unit,
+    onPlayTrack: (AudioItem, List<AudioItem>) -> Unit,
+    onMoreClick: (AudioItem) -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    var query by remember { mutableStateOf("") }
+    val matching = remember(query, tracks) {
+        val q = query.trim()
+        if (q.isEmpty()) tracks
+        else tracks.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.artist.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true) ||
+                it.bucketName.contains(q, ignoreCase = true)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CanvasHome.copy(alpha = 0.98f))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search tracks, artists, albums…", color = TextMuted, fontSize = 14.sp) },
+                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = TextSecondary) },
+                singleLine = true,
+                shape = CircleShape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BorderGlassControl,
+                    unfocusedBorderColor = BorderGlass,
+                    focusedContainerColor = SurfaceGlassControl,
+                    unfocusedContainerColor = SurfaceGlassSubtle,
+                    focusedTextColor = PrimaryWhite,
+                    unfocusedTextColor = PrimaryWhite,
+                    cursorColor = AccentRed,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            GlassCircleButton(
+                icon = Icons.Outlined.Close,
+                contentDescription = "Close search",
+                onClick = onDismiss,
+                visualSize = 42.dp,
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            if (matching.isEmpty()) {
+                item {
+                    EmptyMusicBanner(
+                        title = "No matching tracks",
+                        subtitle = "Try another title, artist, album, or folder name.",
+                    )
+                }
+            } else {
+                items(matching, key = { it.mediaKey }) { track ->
+                    val isCurrent = activeMediaId == track.mediaKey
+                    MusicTrackRow(
+                        track = track,
+                        isActive = isCurrent,
+                        isPlaying = isCurrent && isPlaying,
+                        onClick = { onPlayTrack(track, matching) },
+                        onMoreClick = { onMoreClick(track) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicPermissionView(
+    onRequestPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(CanvasHome)
+            .statusBarsPadding()
+            .padding(horizontal = 24.dp)
+            .padding(top = 12.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        XPlayWordmark()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(SurfaceGlass)
+                .border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text = "Local Audio Access", color = AccentRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Allow audio access to browse your real music",
+                color = PrimaryWhite,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 27.sp,
+            )
+            Text(
+                text = "XPlay displays only real local MediaStore audio tracks. Zero mock songs or artists.",
+                color = TextSecondary,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+            )
+            Button(
+                onClick = onRequestPermission,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryWhite,
+                    contentColor = OnPrimaryBlack,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text("Allow Access", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+            }
+        }
+        Spacer(modifier = Modifier.height(1.dp))
+    }
+}
+
+@Composable
+private fun MusicEmptyView(
+    sleepTimerState: SleepTimerState,
+    onOpenSleepTimer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(CanvasHome)
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(top = 10.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            XPlayWordmark()
+            Spacer(modifier = Modifier.weight(1f))
+            GlassCircleButton(
+                icon = Icons.Outlined.Bedtime,
+                contentDescription = "Sleep Timer",
+                onClick = onOpenSleepTimer,
+                visualSize = 40.dp,
+                iconTint = if (sleepTimerState.isActive) AccentRed else PrimaryWhite,
+            )
+        }
+        EmptyMusicBanner(
+            title = "No local audio files found",
+            subtitle = "Add songs or extract audio from a video to populate Music. Zero mock tracks shown.",
+        )
+        Spacer(modifier = Modifier.height(1.dp))
+    }
+}
+
+@Composable
+private fun EmptyMusicBanner(
+    title: String,
+    subtitle: String,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceGlass)
+            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.MusicNote,
+            contentDescription = null,
+            tint = TextMuted,
+            modifier = Modifier.size(30.dp),
+        )
+        Text(text = title, color = PrimaryWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = subtitle, color = TextMuted, fontSize = 12.5.sp)
+    }
+}
+
+private fun shareAudio(context: Context, track: AudioItem) {
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = track.mimeType.ifBlank { "audio/*" }
+        putExtra(Intent.EXTRA_STREAM, Uri.parse(track.contentUri))
+        putExtra(Intent.EXTRA_TITLE, track.title)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(shareIntent, "Share ${track.title}"))
 }

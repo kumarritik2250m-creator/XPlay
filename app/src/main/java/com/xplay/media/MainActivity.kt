@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -54,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import com.xplay.media.data.db.UserPrefsEntity
@@ -70,7 +72,6 @@ import com.xplay.media.ui.detail.VideoDetailOverlay
 import com.xplay.media.ui.home.HomeScreen
 import com.xplay.media.ui.music.FloatingAudioMiniPlayer
 import com.xplay.media.ui.music.MusicScreen
-import com.xplay.media.ui.music.SleepTimerSheet
 import com.xplay.media.ui.placeholders.VaultPlaceholderScreen
 import com.xplay.media.ui.player.FullScreenVideoPlayer
 import com.xplay.media.ui.player.PipCommand
@@ -127,6 +128,10 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PIP_REWIND)
@@ -323,7 +328,6 @@ private fun XPlayRootShell(
     var enterPipOnLaunch by remember { mutableStateOf(false) }
     var quickMenuVideo by remember { mutableStateOf<VideoItem?>(null) }
     var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
-    var showGlobalSleepTimer by remember { mutableStateOf(false) }
     var permissionRequested by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -441,10 +445,27 @@ private fun XPlayRootShell(
                         onRequestPermission = {
                             permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
                         },
-                        onRescan = { repository.rescan() },
                         onPlayTrack = { track, queue ->
                             ensureNotificationPermission()
                             audioController.playAudioTrack(track, queue)
+                        },
+                        onTogglePlayPause = { audioController.togglePlayPause() },
+                        onToggleShuffle = {
+                            audioController.toggleShuffle()
+                            showInfo(
+                                if (!audioState.isShuffleEnabled) "Shuffle enabled." else "Shuffle off.",
+                            )
+                        },
+                        onEqualizerClick = {
+                            val eqIntent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                            }
+                            runCatching {
+                                context.startActivity(eqIntent)
+                            }.onFailure {
+                                showInfo("System audio equalizer unavailable on this device.")
+                            }
                         },
                         onSelectSleepTimer = { option ->
                             audioController.setSleepTimer(option)
@@ -512,11 +533,8 @@ private fun XPlayRootShell(
         ) {
             FloatingAudioMiniPlayer(
                 audioState = audioState,
-                sleepTimerState = sleepTimerState,
                 onTogglePlayPause = { audioController.togglePlayPause() },
                 onNext = { audioController.skipNext() },
-                onOpenSleepTimer = { showGlobalSleepTimer = true },
-                onStop = { audioController.stopAndClear() },
                 onClickBar = { selectedDestination = XPlayDestination.MUSIC },
             )
         }
@@ -667,24 +685,6 @@ private fun XPlayRootShell(
                         showInfo("Added to \"$name\".")
                     }
                 },
-            )
-        }
-
-        if (showGlobalSleepTimer) {
-            SleepTimerSheet(
-                currentState = sleepTimerState,
-                onSelectOption = { option ->
-                    audioController.setSleepTimer(option)
-                    showGlobalSleepTimer = false
-                    showInfo(
-                        if (option.label == "Off") {
-                            "Sleep timer turned off."
-                        } else {
-                            "Sleep timer set: ${option.label}"
-                        },
-                    )
-                },
-                onDismiss = { showGlobalSleepTimer = false },
             )
         }
     }

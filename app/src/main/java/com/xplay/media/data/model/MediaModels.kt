@@ -95,6 +95,30 @@ data class AudioItem(
     val mediaKey: String get() = MediaKind.AUDIO.keyFor(mediaStoreId)
     val formattedSize: String get() = MediaFormatters.formatBytes(sizeBytes)
     val formattedDuration: String get() = MediaFormatters.formatTimestamp(durationMs)
+
+    val formatBadge: String
+        get() {
+            val ext = displayName.substringAfterLast('.', "").uppercase(Locale.US)
+            if (ext.isNotBlank() && ext.length <= 5) return ext
+            return when {
+                mimeType.contains("flac", ignoreCase = true) -> "FLAC"
+                mimeType.contains("mp4", ignoreCase = true) || mimeType.contains("m4a", ignoreCase = true) -> "M4A"
+                mimeType.contains("mpeg", ignoreCase = true) || mimeType.contains("mp3", ignoreCase = true) -> "MP3"
+                mimeType.contains("wav", ignoreCase = true) -> "WAV"
+                mimeType.contains("ogg", ignoreCase = true) -> "OGG"
+                mimeType.contains("opus", ignoreCase = true) -> "OPUS"
+                else -> "AUDIO"
+            }
+        }
+
+    val isLossless: Boolean
+        get() = formatBadge in setOf("FLAC", "WAV", "ALAC", "APE", "AIFF") ||
+            mimeType.contains("flac", ignoreCase = true) ||
+            mimeType.contains("wav", ignoreCase = true)
+
+    val isExtracted: Boolean
+        get() = bucketName.contains("XPlay", ignoreCase = true) ||
+            displayName.contains("xplay", ignoreCase = true)
 }
 
 data class VideoFolderSummary(

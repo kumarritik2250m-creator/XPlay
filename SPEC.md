@@ -33,17 +33,19 @@ Stored locally under `.agent/skills/` for consistent craft during implementation
 
 ## 3. Reference Screenshot Architecture (`design_refs/`)
 
-All four user-provided screenshots are archived in `design_refs/`. They split strictly into **two distinct surfaces**:
+All five user-provided screenshots are archived in `design_refs/`. They split strictly into **three distinct surfaces**:
 
 1. **Home Screen (Primary App Entry / `Videos` tab):** `00_home_screen.png`
 2. **Video Preview & Swipe-Up Mini-Player Detail Sheet Flow:** `01_hero_reel.png`, `02_swipe_blur_sheet.png`, `03_horizontal_row.png`
+3. **Music Screen & Upgraded Smoked-Obsidian Bottom Navigation Capsule:** `04_music_screen.png`
 
 | File | Original Frame Analysis | Strict Role in XPlay |
 | :--- | :--- | :--- |
-| [`design_refs/00_home_screen.png`](design_refs/00_home_screen.png) | Dark `#09090B` Home Screen: top-left crisp white `XPlay` wordmark with tiny raised `#E50914` dot, top-right two circular frosted-glass buttons (Search + Folder Rescan); ~44% height full-bleed last-watched hero preview fading into `#09090B`, red `Continue watching` label, bold white title, compact glass badges (`4K`, `MKV`, `Dual Audio`, `CC Subtitles`), single muted metadata line (`Folder · Size · Time left`), wide white pill button (play triangle + stacked bold `Resume` over timestamp) + 2 circular glass buttons (Headphones, PiP); tabs row (`Recent` active white + `2.dp` `#E50914` underline, `Folders`, `Playlists`) + right-aligned `All Folders ⌄` glass dropdown pill; horizontal 16:9 video cards with top-right circular `...` quick-menu button & inset red watch-progress bars; `Folders` + `See all` row with frosted-glass cards showing a rounded 2×2 mini thumbnail mosaic on left and folder name + `X videos · Y GB` on right; floating frosted-glass bottom navigation capsule (`Videos` with `#E50914` active dot, `Music`, `Vault`, `Settings`). *(Note: ignore the tiny AI-generator diamond watermark in the bottom-right corner of the mockup image.)* | **Finalized Home Screen contract** (`Videos` destination root). |
+| [`design_refs/00_home_screen.png`](design_refs/00_home_screen.png) | Dark `#09090B` Home Screen: top-left crisp white `XPlay` wordmark with tiny raised `#E50914` dot, top-right two circular frosted-glass buttons (Search + Folder Rescan); ~44% height full-bleed last-watched hero preview fading into `#09090B`, red `Continue watching` label, bold white title, compact glass badges (`4K`, `MKV`, `Dual Audio`, `CC Subtitles`), single muted metadata line (`Folder · Size · Time left`), wide white pill button (play triangle + stacked bold `Resume` over timestamp) + 2 circular glass buttons (Headphones, PiP); tabs row (`Recent` active white + `2.dp` `#E50914` underline, `Folders`, `Playlists`) + right-aligned `All Folders ⌄` glass dropdown pill; horizontal 16:9 video cards with top-right circular `...` quick-menu button & inset red watch-progress bars; `Folders` + `See all` row with frosted-glass cards showing a rounded 2×2 mini thumbnail mosaic on left and folder name + `X videos · Y GB` on right; floating bottom navigation capsule. *(Note: ignore the tiny AI-generator diamond watermark in the bottom-right corner of the mockup image.)* | **Finalized Home Screen contract** (`Videos` destination root). |
 | [`design_refs/01_hero_reel.png`](design_refs/01_hero_reel.png) | Full-bleed dark obsidian `#0A0A0C` preview card with upper ~58% edge-to-edge cinematic preview frame, smooth dark bottom gradient scrim, red eyebrow, bold white title, compact translucent metadata pills, 2-line muted summary, wide pure white `#FFFFFF` Play/Resume pill button, and 2 circular translucent glass icon buttons in the thumb zone. | **Video Preview Reel state** (strictly inside the Video Detail flow — full-screen vertical preview before swiping up or launching playback). |
 | [`design_refs/02_swipe_blur_sheet.png`](design_refs/02_swipe_blur_sheet.png) | Refined swipe-up detail sheet with dynamic blurred backdrop derived from the playing media frame, top-left circular `X` close button, top-right circular Share button, top-left rounded mini-player thumbnail with bottom white progress bar, animated red equalizer + status label, title + pills, wide white `Play` pill + 2 circular glass buttons, **ONE consolidated dark glass metadata card** (`1px rgba(255,255,255,0.12)` border) containing description + 2-column metadata grid, **3 red-underline tabs**, left section title + **right-side dropdown pill**, and **horizontal swipeable 16:9 cards** with `#E50914` bottom watch-progress bars. | **Canonical Swipe-Up Mini-Player Detail Sheet** (strictly inside the Video Detail flow). |
 | [`design_refs/03_horizontal_row.png`](design_refs/03_horizontal_row.png) | Mid-scroll / earlier comparison frame confirming sticky tab/dropdown density, glass card border contrast, and single-row media metadata hierarchy. | **Secondary Video Detail reference** (XPlay keeps the refined horizontal 16:9 carousel + right-side dropdown from `02_swipe_blur_sheet.png`). |
+| [`design_refs/04_music_screen.png`](design_refs/04_music_screen.png) | Dark `#09090B` Music Screen & upgraded dock: top-left `XPlay•` wordmark, top-right Search + Sleep Timer moon-clock circles (compact dark bottom pill badge like `30m` when active); ~36% full-bleed album art hero fading into `#09090B`, tiny 3-bar `#E50914` equalizer + red `Now playing` (`Ready to play` when idle), bold Inter track title, compact outlined dark glass badges (`FLAC`/`MP3`/`M4A`, `Lossless`, `Extracted`), single muted `Artist · Duration · Folder` line, wide `#FFFFFF` pill (`52.dp`, black Play/Pause + stacked `Playing`/`Play` over timestamp) + 2 circular glass buttons (Shuffle + Equalizer); 3 tabs (`Tracks` active + `2.dp` `#E50914` underline, `Artists`, `Albums`) + right-aligned `All Audio ⌄` dropdown pill; vertical track rows (`46.dp`, `10.dp` radius art, title, `Artist · Duration · Format`, right `...` menu) with active row inside a dark glass card (`rgba(255,255,255,0.06)`, `14.dp` radius) + far-left `#E50914` equalizer; floating smoked-glass mini-player (`Color(0xEB141418)`, `14.dp` radius, razor-thin `#E50914` bottom progress bar); upgraded smoked-obsidian bottom capsule (`#101014` 95%, `1.dp` top-lit specular border, no gray active box, `#FFFFFF` active + `#E50914` dot, `#A8A8B3` inactive). *(Ignore the tiny four-point diamond watermark on the right edge of the dock.)* | **Finalized Music Screen & Shared Bottom Navigation Capsule contract.** |
 
 ---
 
@@ -88,14 +90,13 @@ The Home Screen is the primary landing screen when `Videos` is selected in the f
    - Horizontal `LazyRow` of frosted-glass folder cards (`14.dp` radius, `rgba(255,255,255,0.05)` fill, `1px rgba(255,255,255,0.12)` border):
      - **Left:** Rounded **2×2 mini thumbnail mosaic** (`~56×56.dp`, `10.dp` outer clip, `2.dp` inner gap) populated with up to 4 real local thumbnails from that folder (gracefully adapting when a folder has 1–3 videos).
      - **Right:** Bold white folder name (`maxLines = 1`) + muted **`X videos · Y GB`**.
-6. **Floating Bottom Navigation Capsule:**
-   - Centered pill dock floating above the system gesture bar (`navigationBarsPadding()` + ~`10–12.dp` lift), `RoundedCornerShape(36.dp)` / full capsule, translucent frosted dark glass (`rgba(22,22,26,0.78)` + blur on API 31+, clean high-opacity dark glass fallback on API 26–30) with subtle `1px rgba(255,255,255,0.12)` border.
-   - **4 thin-stroke destinations:**
-     - **`Videos`** (active state: crisp white icon/label + small **`#E50914` dot** centered underneath `Videos`)
-     - **`Music`** (thin-stroke music note)
-     - **`Vault`** (thin-stroke padlock)
-     - **`Settings`** (thin-stroke gear)
-   - **Scroll Clearance:** Home screen vertical scroll container MUST include **`110.dp` bottom content padding** (`contentPadding` / bottom `Spacer(Modifier.height(110.dp))` + gesture inset) so the Folders row and bottom-most items always scroll cleanly above the floating dock.
+6. **Floating Bottom Navigation Capsule (upgraded per `04_music_screen.png`):**
+   - Centered pill dock floating above the system gesture bar (`navigationBarsPadding()` + ~`10.dp` lift), `RoundedCornerShape(36.dp)`, smoked-obsidian fill `#101014` at 95% opacity (`Color(0xF2101014)`), subtle drop shadow (`16.dp`), and a `1.dp` top-lit specular border (`Color.White.copy(alpha = 0.20f)` top fading to `0.09f` bottom).
+   - Non-blocking vertical bottom gradient scrim (`Color.Transparent` → `Color(0xEB09090B)`, `~110.dp` tall) sits behind the dock zone so scrolling media fades smoothly behind the capsule.
+   - **No bright gray active box:** active tab uses pure `#FFFFFF` icon & SemiBold label + a bright `#E50914` dot centered directly underneath; inactive tabs use legible light silver-gray `#A8A8B3`.
+   - **4 thin-stroke destinations:** `Videos`, `Music`, `Vault`, `Settings`.
+   - **Scroll Clearance:** Home screen vertical scroll container MUST include **`110.dp` bottom content padding** (`185.dp` on Music when the floating mini-player is visible) so nothing hides behind the dock.
+   - **System Navigation Bar:** enforce `enableEdgeToEdge(dark, dark)` with `isAppearanceLightNavigationBars = false` and `isAppearanceLightStatusBars = false` so the gesture pill / 3-button nav stays bright white on every screen.
 
 ---
 
@@ -123,17 +124,23 @@ These three screenshots govern **exclusively** the Video Detail flow launched fr
 | :--- | :--- | :--- |
 | `CanvasHome` | `#09090B` | Home Screen background & hero bottom fade destination (`00_home_screen.png`). |
 | `CanvasDetail` | `#0A0A0C` | Video Preview Reel, Swipe-Up Detail Sheet floor, and modal backdrops (`01`–`03`). |
-| `SurfaceGlass` | `rgba(20, 20, 24, 0.64)` | Consolidated metadata card fill over blurred backdrop & floating dock base. |
+| `SurfaceGlass` | `rgba(20, 20, 24, 0.64)` | Consolidated metadata card fill over blurred backdrop. |
+| `SurfaceGlassDock` | `#101014` at 95% (`0xF2101014`) | Smoked-obsidian shared floating bottom navigation capsule (`04_music_screen.png`). |
+| `SurfaceGlassMiniPlayer` | `Color(0xEB141418)` | Floating smoked-glass Music now-playing mini-player bar. |
+| `SurfaceTrackActive` | `rgba(255, 255, 255, 0.06)` | Active playing track row glass highlight card on Music tab. |
 | `SurfaceGlassSubtle` | `rgba(255, 255, 255, 0.05)` | Frosted-glass Folder mosaic cards on Home Screen. |
-| `SurfaceGlassControl` | `rgba(255, 255, 255, 0.10–0.12)` | Circular translucent glass buttons, `All Folders` pill, hero metadata chips, `...` button. |
-| `BorderGlass` | `1px solid rgba(255, 255, 255, 0.12)` | Consolidated metadata card, folder cards, floating bottom capsule. |
+| `SurfaceGlassControl` | `rgba(255, 255, 255, 0.10–0.12)` | Circular translucent glass buttons, `All Folders`/`All Audio` pill, hero metadata chips, `...` button. |
+| `BorderGlass` | `1px solid rgba(255, 255, 255, 0.12)` | Consolidated metadata card, folder cards. |
+| `BorderGlassMiniPlayer` | `1px solid rgba(255, 255, 255, 0.14)` | Floating smoked-glass Music mini-player bar border. |
+| `BorderDockSpecular` | `1.dp` vertical gradient `20%` → `9%` white | Top-lit specular hairline border around the floating bottom navigation capsule. |
 | `BorderGlassControl` | `1px solid rgba(255, 255, 255, 0.16)` | Top-bar circles, hero action circles, hero metadata badges, dropdown pill. |
 | `DividerSubtle` | `rgba(255, 255, 255, 0.08)` | Subtle baseline divider beneath tab bars. |
-| `AccentRed` | `#E50914` | `XPlay•` dot, `Continue watching` label, equalizer bars, `2.dp` active tab underline, watch-progress bars, active `Videos` dock dot. |
-| `PrimaryWhite` | `#FFFFFF` | Wordmark, Play/Resume pill fill, titles, active tab label/icon, mini-player progress fill. |
+| `AccentRed` | `#E50914` | `XPlay•` dot, `Continue watching`/`Now playing` label, equalizer bars, `2.dp` active tab underline, watch-progress bars, active dock dot. |
+| `PrimaryWhite` | `#FFFFFF` | Wordmark, Play/Resume/Playing pill fill, titles, active tab label/icon, mini-player progress fill. |
 | `OnPrimaryBlack` | `#0A0A0C` | Play/Resume pill icon & primary label text. |
 | `TextSecondary` | `#B3B3B8` | Summaries, badge text, pill secondary hints. |
-| `TextMuted` | `#8E8E93` | Inactive tabs, `Folder · Size · Time left`, `See all`, card subtitles, inactive dock labels. |
+| `TextNavInactive` | `#A8A8B3` | Inactive floating dock icons & labels for crisp legibility on obsidian. |
+| `TextMuted` | `#8E8E93` | Inactive tabs, `Folder · Size · Time left`, `See all`, card subtitles. |
 | `ProgressTrack` | `rgba(255, 255, 255, 0.22)` | Unfilled track beneath `#E50914` and `#FFFFFF` progress bars. |
 
 ### 6.2 Corner Radii & Elevation
@@ -235,7 +242,8 @@ XPlay/
 │   ├── 00_home_screen.png         # Finalized Home Screen (Videos root)
 │   ├── 01_hero_reel.png           # Video Detail: Preview Reel
 │   ├── 02_swipe_blur_sheet.png    # Video Detail: Swipe-Up Blurred Sheet
-│   └── 03_horizontal_row.png      # Video Detail: Secondary Reference
+│   ├── 03_horizontal_row.png      # Video Detail: Secondary Reference
+│   └── 04_music_screen.png        # Finalized Music Screen & Dock
 ├── SPEC.md
 └── app/                           # Created in M1
     └── src/main/java/.../xplay/

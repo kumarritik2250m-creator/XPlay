@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -91,11 +92,14 @@ import com.xplay.media.data.db.PlaylistWithItems
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.ui.theme.AccentRed
+import com.xplay.media.ui.theme.BorderDockBottom
+import com.xplay.media.ui.theme.BorderDockTop
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.CanvasDetail
 import com.xplay.media.ui.theme.DividerSubtle
+import com.xplay.media.ui.theme.DockBottomScrimEnd
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.ProgressTrack
@@ -106,6 +110,7 @@ import com.xplay.media.ui.theme.SurfaceGlassOverlay
 import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.SurfaceGlassSubtle
 import com.xplay.media.ui.theme.TextMuted
+import com.xplay.media.ui.theme.TextNavInactive
 import com.xplay.media.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,7 +122,7 @@ enum class XPlayDestination(
     val label: String,
     val icon: ImageVector,
 ) {
-    VIDEOS("Videos", Icons.Rounded.PlayArrow),
+    VIDEOS("Videos", Icons.Outlined.SmartDisplay),
     MUSIC("Music", Icons.Outlined.MusicNote),
     VAULT("Vault", Icons.Outlined.Lock),
     SETTINGS("Settings", Icons.Outlined.Settings),
@@ -634,8 +639,9 @@ private fun MosaicCell(uri: String?, modifier: Modifier = Modifier) {
 }
 
 /**
- * Floating frosted-glass bottom navigation capsule matching design_refs/00_home_screen.png.
- * Shows 4 thin-stroke items with a #E50914 active dot beneath the selected tab.
+ * Floating smoked-obsidian bottom navigation capsule matching design_refs/04_music_screen.png.
+ * Includes a non-blocking ~110dp vertical gradient scrim behind the dock so scrolling items fade
+ * cleanly beneath the capsule without intercepting taps.
  */
 @Composable
 fun FloatingNavCapsule(
@@ -644,99 +650,102 @@ fun FloatingNavCapsule(
     modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Row(
+        // Non-blocking vertical gradient scrim behind the bottom dock zone
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 420.dp)
-                .shadow(
-                    elevation = 24.dp,
-                    shape = RoundedCornerShape(36.dp),
-                    ambientColor = Color.Black.copy(alpha = 0.65f),
-                    spotColor = Color.Black.copy(alpha = 0.65f),
-                )
-                .clip(RoundedCornerShape(36.dp))
-                .background(SurfaceGlassDock)
-                .border(1.dp, BorderGlass, RoundedCornerShape(36.dp))
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            XPlayDestination.entries.forEach { destination ->
-                val isSelected = destination == selectedDestination
-                val interactionSource = remember { MutableInteractionSource() }
-                val tint by animateColorAsState(
-                    targetValue = if (isSelected) PrimaryWhite else TextMuted,
-                    animationSpec = tween(180, easing = XPlayEaseOutStrong),
-                    label = "navTint",
-                )
+                .height(110.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.55f to DockBottomScrimEnd.copy(alpha = 0.65f),
+                        1.0f to DockBottomScrimEnd,
+                    ),
+                ),
+        )
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 50.dp)
-                        .pressScale(interactionSource, pressedScale = 0.93f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            onClick = { onSelect(destination) },
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+                    .shadow(
+                        elevation = 16.dp,
+                        shape = RoundedCornerShape(36.dp),
+                        ambientColor = Color.Black.copy(alpha = 0.72f),
+                        spotColor = Color.Black.copy(alpha = 0.72f),
+                    )
+                    .clip(RoundedCornerShape(36.dp))
+                    .background(SurfaceGlassDock)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(BorderDockTop, BorderDockBottom),
                         ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    if (destination == XPlayDestination.VIDEOS && isSelected) {
-                        // Reference shows Videos active with a crisp white rounded play badge
-                        Box(
-                            modifier = Modifier
-                                .size(width = 24.dp, height = 18.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(PrimaryWhite),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = destination.label,
-                                tint = OnPrimaryBlack,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    } else {
+                        shape = RoundedCornerShape(36.dp),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                XPlayDestination.entries.forEach { destination ->
+                    val isSelected = destination == selectedDestination
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) PrimaryWhite else TextNavInactive,
+                        animationSpec = tween(180, easing = XPlayEaseOutStrong),
+                        label = "navTint",
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .pressScale(interactionSource, pressedScale = 0.93f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onSelect(destination) },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         Icon(
-                            imageVector = if (destination == XPlayDestination.VIDEOS) {
-                                Icons.Outlined.PlayArrow
-                            } else {
-                                destination.icon
-                            },
+                            imageVector = destination.icon,
                             contentDescription = destination.label,
                             tint = tint,
                             modifier = Modifier.size(21.dp),
                         )
+
+                        Spacer(modifier = Modifier.height(3.dp))
+
+                        Text(
+                            text = destination.label,
+                            color = tint,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+
+                        Spacer(modifier = Modifier.height(3.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) AccentRed else Color.Transparent),
+                        )
                     }
-
-                    Spacer(modifier = Modifier.height(3.dp))
-
-                    Text(
-                        text = destination.label,
-                        color = tint,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(if (isSelected) AccentRed else Color.Transparent),
-                    )
                 }
             }
         }
