@@ -1178,12 +1178,12 @@ private fun XPlayRootShell(
                 audioState = audioState,
                 onSeekTo = { audioController.seekTo(it) },
                 onTogglePlayPause = { audioController.togglePlayPause() },
-                onSkipPrevious = { audioController.skipPrevious() },
-                onSkipNext = { audioController.skipNext() },
+                onPrevious = { audioController.skipPrevious() },
+                onNext = { audioController.skipNext() },
                 onToggleShuffle = { audioController.toggleShuffle() },
                 onToggleRepeat = { audioController.toggleRepeatMode() },
-                onSetSpeed = { audioController.setPlaybackSpeed(it) },
-                onSelectQueueIndex = { audioController.jumpToQueueIndex(it) },
+                onSelectSpeed = { audioController.setPlaybackSpeed(it) },
+                onSelectQueueItem = { audioController.jumpToQueueIndex(it) },
                 onOpenEqualizer = {
                     showNowPlayingSheet = false
                     showEqualizerSheet = true
