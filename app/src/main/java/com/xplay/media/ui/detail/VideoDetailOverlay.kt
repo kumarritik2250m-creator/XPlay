@@ -106,7 +106,6 @@ import com.xplay.media.ui.components.VideoCarouselCard
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.pressScale
 import com.xplay.media.ui.components.shareVideo
-import com.xplay.media.ui.theme.AccentRed
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.CanvasDetail
 import com.xplay.media.ui.theme.DividerSubtle
@@ -119,6 +118,7 @@ import com.xplay.media.ui.theme.SurfaceGlassSubtle
 import com.xplay.media.ui.theme.TextMetadata
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
+import com.xplay.media.ui.theme.XPlayThemeValues
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -148,6 +148,10 @@ fun VideoDetailOverlay(
     onExtractMp3: (VideoItem) -> Unit,
     onMoveToVault: (VideoItem) -> Unit,
     onQuickMenu: (VideoItem) -> Unit,
+    vaultCount: Int = 0,
+    onPlayAudio: (AudioItem, List<AudioItem>) -> Unit = { _, _ -> },
+    onOpenMusicTab: () -> Unit = {},
+    onOpenVaultTab: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -608,18 +612,19 @@ fun VideoDetailOverlay(
                             }
 
                             DetailSheetTab.MUSIC -> {
-                                DetailPlaceholderRow(
-                                    icon = Icons.Outlined.MusicNote,
-                                    title = "Local Music (${allAudio.size} tracks)",
-                                    subtitle = "Background Music player & Sleep Timer unlock in Milestone 4.",
+                                DetailAudioSection(
+                                    audioTracks = allAudio,
+                                    onPlayAudio = onPlayAudio,
+                                    onOpenMusicTab = onOpenMusicTab,
                                 )
                             }
 
                             DetailSheetTab.VAULT -> {
-                                DetailPlaceholderRow(
-                                    icon = Icons.Outlined.Lock,
-                                    title = "Private Vault",
-                                    subtitle = "PIN-locked encrypted vault unlocks in Milestone 5.",
+                                DetailVaultSection(
+                                    vaultCount = vaultCount,
+                                    videoTitle = activeVideo.title,
+                                    onLockCurrentVideo = { onMoveToVault(activeVideo) },
+                                    onOpenVaultTab = onOpenVaultTab,
                                 )
                             }
                         }
@@ -654,7 +659,7 @@ private fun ReelMetadataFooter(
     ) {
         Text(
             text = video.bucketName,
-            color = AccentRed,
+            color = XPlayThemeValues.tokens.accent,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -830,7 +835,7 @@ private fun ExpandedMiniPlayerHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AnimatedEqualizerBars(isPlaying = isPlaying, color = AccentRed)
+                AnimatedEqualizerBars(isPlaying = isPlaying, color = XPlayThemeValues.tokens.accent)
                 Text(
                     text = if (isPlaying) "Preview playing" else "Preview ready",
                     color = TextSecondary,
@@ -1084,7 +1089,7 @@ private fun DetailTabsBar(
                     .width(indicatorW)
                     .height(2.5.dp)
                     .clip(CircleShape)
-                    .background(AccentRed),
+                    .background(XPlayThemeValues.tokens.accent),
             )
         }
         HorizontalDivider(color = DividerSubtle)
@@ -1092,40 +1097,237 @@ private fun DetailTabsBar(
 }
 
 @Composable
-private fun DetailPlaceholderRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
+private fun DetailAudioSection(
+    audioTracks: List<AudioItem>,
+    onPlayAudio: (AudioItem, List<AudioItem>) -> Unit,
+    onOpenMusicTab: () -> Unit,
 ) {
-    Row(
+    val previewTracks = remember(audioTracks) { audioTracks.take(8) }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(SurfaceGlassSubtle)
-            .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = TextMetadata,
-            modifier = Modifier.size(22.dp),
-        )
-        Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = title,
+                text = "Local Music (${audioTracks.size})",
                 color = PrimaryWhite,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = subtitle,
-                color = TextMuted,
-                fontSize = 12.sp,
+                text = "Open Music",
+                color = XPlayThemeValues.tokens.accent,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(SurfaceGlassSubtle)
+                    .border(1.dp, BorderGlass, CircleShape)
+                    .clickable(onClick = onOpenMusicTab)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
+
+        if (previewTracks.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SurfaceGlassSubtle)
+                    .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MusicNote,
+                    contentDescription = null,
+                    tint = TextMetadata,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "No local audio files found yet. Extract audio from any video or scan your device.",
+                    color = TextMuted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                previewTracks.forEach { track ->
+                    val artworkUri = remember(track.albumId) {
+                        if (track.albumId > 0L) Uri.parse("content://media/external/audio/albumart/${track.albumId}") else null
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceGlassSubtle)
+                            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
+                            .clickable { onPlayAudio(track, audioTracks) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF1A1A20)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MusicNote,
+                                contentDescription = null,
+                                tint = TextMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            if (artworkUri != null) {
+                                AsyncImage(
+                                    model = artworkUri,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                color = PrimaryWhite,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${track.artist} · ${track.formattedDuration}",
+                                color = TextMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = "Play ${track.title}",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailVaultSection(
+    vaultCount: Int,
+    videoTitle: String,
+    onLockCurrentVideo: () -> Unit,
+    onOpenVaultTab: () -> Unit,
+) {
+    val countLabel = if (vaultCount == 1) "1 encrypted file" else "$vaultCount encrypted files"
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceGlassSubtle)
+            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF232329)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = XPlayThemeValues.tokens.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Private Vault",
+                    color = PrimaryWhite,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "AES-256 encrypted · $countLabel",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(PrimaryWhite)
+                    .clickable(onClick = onLockCurrentVideo),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Lock This Video",
+                    color = OnPrimaryBlack,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF232329))
+                    .border(1.dp, BorderGlass, CircleShape)
+                    .clickable(onClick = onOpenVaultTab),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Open Vault",
+                    color = PrimaryWhite,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Text(
+            text = "Encrypts \"$videoTitle\" into app-private storage hidden from MediaStore.",
+            color = TextMetadata,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

@@ -17,6 +17,8 @@ import com.xplay.media.data.model.ManagedFolderEntry
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoItem
+import com.xplay.media.data.model.VideoMonthGroup
+import com.xplay.media.data.model.VideoSortOrder
 import com.xplay.media.data.permission.MediaPermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +35,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /**
  * Single source of truth combining real MediaStore scans with Room DB progress,
  * Recycle Bin soft-deletes, hidden folders, audio filters, playlists, Vault, and UserPrefs.
+ * Heavy sorting, month grouping, folder aggregation, and StatFs run off the main thread.
  */
 @OptIn(FlowPreview::class)
 class MediaRepository(
@@ -48,10 +56,21 @@ class MediaRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanMutex = Mutex()
     private val prefsMutex = Mutex()
+    private val uiPrefs = appContext.getSharedPreferences("xplay_ui_prefs", Context.MODE_PRIVATE)
 
     private val rawVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     private val rawAudio = MutableStateFlow<List<AudioItem>>(emptyList())
     private val metaState = MutableStateFlow(ScanMeta())
+
+    private val _videoSortOrder = MutableStateFlow(
+        VideoSortOrder.fromKey(uiPrefs.getString(KEY_VIDEO_SORT_ORDER, null)),
+    )
+    val videoSortOrder: StateFlow<VideoSortOrder> = _videoSortOrder.asStateFlow()
+
+    private val _videoGridLayout = MutableStateFlow(
+        uiPrefs.getBoolean(KEY_VIDEO_GRID_LAYOUT, false),
+    )
+    val videoGridLayout: StateFlow<Boolean> = _videoGridLayout.asStateFlow()
 
     private val _state = MutableStateFlow(MediaScanState())
     val state: StateFlow<MediaScanState> = _state.asStateFlow()
@@ -76,6 +95,18 @@ class MediaRepository(
 
     private var observerJob: Job? = null
 
+    fun setVideoSortOrder(order: VideoSortOrder) {
+        if (_videoSortOrder.value == order) return
+        uiPrefs.edit().putString(KEY_VIDEO_SORT_ORDER, order.key).apply()
+        _videoSortOrder.value = order
+    }
+
+    fun setVideoGridLayout(isGrid: Boolean) {
+        if (_videoGridLayout.value == isGrid) return
+        uiPrefs.edit().putBoolean(KEY_VIDEO_GRID_LAYOUT, isGrid).apply()
+        _videoGridLayout.value = isGrid
+    }
+
     init {
         scope.launch {
             ensureDefaultPrefs()
@@ -90,6 +121,7 @@ class MediaRepository(
                 database.trashDao().observeAll(),
                 database.userPrefsDao().observePrefs(),
                 metaState,
+                _videoSortOrder,
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
                 val videos = values[0] as List<VideoItem>
@@ -101,94 +133,152 @@ class MediaRepository(
                 val trashed = values[3] as List<TrashItemEntity>
                 val prefs = (values[4] as UserPrefsEntity?) ?: UserPrefsEntity()
                 val meta = values[5] as ScanMeta
+                val sortOrder = values[6] as VideoSortOrder
 
-                val progressByKey = progressList.associateBy { it.mediaKey }
-                val trashedKeys = trashed.mapTo(mutableSetOf()) { it.mediaKey }
-                val hiddenFolders = prefs.hiddenFolderSet
+                withContext(Dispatchers.Default) {
+                    val progressByKey = progressList.associateBy { it.mediaKey }
+                    val trashedKeys = trashed.mapTo(mutableSetOf()) { it.mediaKey }
+                    val hiddenFolders = prefs.hiddenFolderSet
 
-                val mergedAllVideos = videos.map { video ->
-                    val progress = progressByKey[video.mediaKey]
-                    if (progress != null) {
-                        video.copy(
-                            progressMs = progress.lastPositionMs,
-                            lastPlayedAtMs = progress.lastPlayedAtMs,
-                            isWatched = progress.isWatched,
+                    val mergedAllVideos = videos.map { video ->
+                        val progress = progressByKey[video.mediaKey]
+                        if (progress != null) {
+                            video.copy(
+                                progressMs = progress.lastPositionMs,
+                                lastPlayedAtMs = progress.lastPlayedAtMs,
+                                isWatched = progress.isWatched,
+                            )
+                        } else {
+                            video
+                        }
+                    }.filter { it.mediaKey !in trashedKeys }
+
+                    val mergedAllAudio = audio.map { track ->
+                        val progress = progressByKey[track.mediaKey]
+                        if (progress != null) {
+                            track.copy(
+                                progressMs = progress.lastPositionMs,
+                                lastPlayedAtMs = progress.lastPlayedAtMs,
+                            )
+                        } else {
+                            track
+                        }
+                    }.filter { it.mediaKey !in trashedKeys }
+
+                    // Compute Media Manage folder list across ALL non-trashed media
+                    val folderNames = (mergedAllVideos.map { it.bucketName } + mergedAllAudio.map { it.bucketName })
+                        .distinct()
+                        .sortedBy { it.lowercase() }
+                    val managedFolders = folderNames.map { name ->
+                        val fv = mergedAllVideos.filter { it.bucketName == name }
+                        val fa = mergedAllAudio.filter { it.bucketName == name }
+                        ManagedFolderEntry(
+                            bucketName = name,
+                            videoCount = fv.size,
+                            audioCount = fa.size,
+                            totalSizeBytes = fv.sumOf { it.sizeBytes } + fa.sumOf { it.sizeBytes },
+                            isHidden = name in hiddenFolders,
                         )
-                    } else {
-                        video
                     }
-                }.filter { it.mediaKey !in trashedKeys }
 
-                val mergedAllAudio = audio.map { track ->
-                    val progress = progressByKey[track.mediaKey]
-                    if (progress != null) {
-                        track.copy(
-                            progressMs = progress.lastPositionMs,
-                            lastPlayedAtMs = progress.lastPlayedAtMs,
-                        )
-                    } else {
-                        track
+                    val visibleVideos = mergedAllVideos.filter { it.bucketName !in hiddenFolders }
+                    val sortedVideos = sortVideos(visibleVideos, sortOrder)
+                    val monthGroups = groupVideosByMonth(sortedVideos)
+
+                    val extFilter = prefs.audioFormatFilter.uppercase()
+                    val minAudioMs = prefs.ignoreShortAudioSeconds * 1_000L
+                    val visibleAudio = mergedAllAudio.filter { track ->
+                        val notHidden = track.bucketName !in hiddenFolders
+                        val matchesFormat = extFilter == "ALL" || track.formatBadge == extFilter
+                        val matchesDuration = minAudioMs <= 0L || track.durationMs >= minAudioMs
+                        val passesNoMedia = !prefs.ignoreNoMediaFolders || !hasNoMediaMarker(track.relativePath)
+                        notHidden && matchesFormat && matchesDuration && passesNoMedia
                     }
-                }.filter { it.mediaKey !in trashedKeys }
 
-                // Compute Media Manage folder list across ALL non-trashed media
-                val folderNames = (mergedAllVideos.map { it.bucketName } + mergedAllAudio.map { it.bucketName })
-                    .distinct()
-                    .sortedBy { it.lowercase() }
-                val managedFolders = folderNames.map { name ->
-                    val fv = mergedAllVideos.filter { it.bucketName == name }
-                    val fa = mergedAllAudio.filter { it.bucketName == name }
-                    ManagedFolderEntry(
-                        bucketName = name,
-                        videoCount = fv.size,
-                        audioCount = fa.size,
-                        totalSizeBytes = fv.sumOf { it.sizeBytes } + fa.sumOf { it.sizeBytes },
-                        isHidden = name in hiddenFolders,
+                    val lastWatched = if (prefs.hideHistory) {
+                        visibleVideos.firstOrNull()
+                    } else {
+                        visibleVideos
+                            .filter { it.isResumable }
+                            .maxByOrNull { it.lastPlayedAtMs }
+                            ?: visibleVideos.firstOrNull()
+                    }
+
+                    MediaScanState(
+                        hasVideoPermission = meta.hasVideoPermission,
+                        hasAudioPermission = meta.hasAudioPermission,
+                        isScanning = meta.isScanning,
+                        videos = visibleVideos,
+                        sortedVideos = sortedVideos,
+                        sortedVideoMonthGroups = monthGroups,
+                        audioTracks = visibleAudio,
+                        allVideosRaw = mergedAllVideos,
+                        allAudioRaw = mergedAllAudio,
+                        videoFolders = scanner.groupVideoFolders(visibleVideos),
+                        managedFolders = managedFolders,
+                        lastWatchedVideo = lastWatched,
+                        lastScannedAtMs = meta.lastScannedAtMs,
+                        isDbSynced = meta.isDbSynced,
+                        errorMessage = meta.errorMessage,
                     )
                 }
-
-                val visibleVideos = mergedAllVideos.filter { it.bucketName !in hiddenFolders }
-
-                val extFilter = prefs.audioFormatFilter.uppercase()
-                val minAudioMs = prefs.ignoreShortAudioSeconds * 1_000L
-                val visibleAudio = mergedAllAudio.filter { track ->
-                    val notHidden = track.bucketName !in hiddenFolders
-                    val matchesFormat = extFilter == "ALL" || track.formatBadge == extFilter
-                    val matchesDuration = minAudioMs <= 0L || track.durationMs >= minAudioMs
-                    val passesNoMedia = !prefs.ignoreNoMediaFolders || !hasNoMediaMarker(track.relativePath)
-                    notHidden && matchesFormat && matchesDuration && passesNoMedia
-                }
-
-                val lastWatched = if (prefs.hideHistory) {
-                    visibleVideos.firstOrNull()
-                } else {
-                    visibleVideos
-                        .filter { it.isResumable }
-                        .maxByOrNull { it.lastPlayedAtMs }
-                        ?: visibleVideos.firstOrNull()
-                }
-
-                MediaScanState(
-                    hasVideoPermission = meta.hasVideoPermission,
-                    hasAudioPermission = meta.hasAudioPermission,
-                    isScanning = meta.isScanning,
-                    videos = visibleVideos,
-                    audioTracks = visibleAudio,
-                    allVideosRaw = mergedAllVideos,
-                    allAudioRaw = mergedAllAudio,
-                    videoFolders = scanner.groupVideoFolders(visibleVideos),
-                    managedFolders = managedFolders,
-                    lastWatchedVideo = lastWatched,
-                    lastScannedAtMs = meta.lastScannedAtMs,
-                    isDbSynced = meta.isDbSynced,
-                    errorMessage = meta.errorMessage,
-                )
             }.collect { combined ->
                 _state.value = combined
             }
         }
 
         refreshPermissionStatus()
+    }
+
+    private fun sortVideos(videos: List<VideoItem>, order: VideoSortOrder): List<VideoItem> =
+        when (order) {
+            VideoSortOrder.DATE_NEWEST -> videos.sortedByDescending { videoTimestampSec(it) }
+            VideoSortOrder.DATE_OLDEST -> videos.sortedBy { videoTimestampSec(it) }
+            VideoSortOrder.NAME_ASC -> videos.sortedBy { it.displayName.lowercase(Locale.US) }
+            VideoSortOrder.SIZE_DESC -> videos.sortedByDescending { it.sizeBytes }
+            VideoSortOrder.DURATION_DESC -> videos.sortedByDescending { it.durationMs }
+        }
+
+    private fun videoTimestampSec(video: VideoItem): Long =
+        video.dateAddedSec.takeIf { it > 0L } ?: video.dateModifiedSec
+
+    private fun groupVideosByMonth(videos: List<VideoItem>): List<VideoMonthGroup> {
+        if (videos.isEmpty()) return emptyList()
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        val monthShortFmt = SimpleDateFormat("MMM", Locale.US)
+        val monthYearFmt = SimpleDateFormat("MMM yyyy", Locale.US)
+        val keyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+        val cal = Calendar.getInstance()
+
+        val grouped = LinkedHashMap<String, MutableList<VideoItem>>()
+        val labels = HashMap<String, String>()
+
+        videos.forEach { video ->
+            val sec = videoTimestampSec(video)
+            val date = Date(sec.coerceAtLeast(0L) * 1_000L)
+            cal.time = date
+            val key = keyFmt.format(date)
+            val label = if (cal.get(Calendar.YEAR) == currentYear) {
+                monthShortFmt.format(date)
+            } else {
+                monthYearFmt.format(date)
+            }
+            grouped.getOrPut(key) { ArrayList() }.add(video)
+            labels[key] = label
+        }
+
+        return grouped.entries.map { (key, list) ->
+            VideoMonthGroup(
+                monthKey = key,
+                label = labels[key] ?: key,
+                videos = list,
+            )
+        }
+    }
+
+    companion object {
+        private const val KEY_VIDEO_SORT_ORDER = "home_video_sort_order"
+        private const val KEY_VIDEO_GRID_LAYOUT = "home_video_grid_layout"
     }
 
     private fun hasNoMediaMarker(relativePath: String): Boolean {

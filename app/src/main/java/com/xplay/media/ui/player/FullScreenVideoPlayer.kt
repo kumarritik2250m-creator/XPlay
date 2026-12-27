@@ -125,7 +125,7 @@ import com.xplay.media.playback.XPlayRenderersFactory
 import com.xplay.media.ui.components.GlassCircleButton
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.AccentRed
+import com.xplay.media.ui.theme.XPlayThemeValues
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.OnPrimaryBlack
@@ -870,7 +870,7 @@ fun FullScreenVideoPlayer(
         // Buffering spinner
         if (isBuffering && playbackError == null) {
             CircularProgressIndicator(
-                color = AccentRed,
+                color = XPlayThemeValues.tokens.accent,
                 strokeWidth = 3.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -927,7 +927,7 @@ fun FullScreenVideoPlayer(
                 Icon(
                     imageVector = Icons.Outlined.FastForward,
                     contentDescription = null,
-                    tint = AccentRed,
+                    tint = XPlayThemeValues.tokens.accent,
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
@@ -1073,7 +1073,7 @@ fun FullScreenVideoPlayer(
                 )
                 Text(
                     text = "${formatSignedDelta(seekDeltaMs)}  ·  ${MediaFormatters.formatTimestamp(durationMs)}",
-                    color = AccentRed,
+                    color = XPlayThemeValues.tokens.accent,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1140,7 +1140,7 @@ fun FullScreenVideoPlayer(
             ) {
                 Text(
                     text = "Playback error",
-                    color = AccentRed,
+                    color = XPlayThemeValues.tokens.accent,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1392,7 +1392,7 @@ fun FullScreenVideoPlayer(
                             },
                             colors = SliderDefaults.colors(
                                 thumbColor = PrimaryWhite,
-                                activeTrackColor = AccentRed,
+                                activeTrackColor = XPlayThemeValues.tokens.accent,
                                 inactiveTrackColor = ProgressTrack,
                             ),
                             modifier = Modifier.weight(1f),

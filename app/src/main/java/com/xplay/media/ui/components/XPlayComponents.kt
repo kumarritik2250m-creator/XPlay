@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlaylistAdd
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -852,12 +853,15 @@ fun QuickMenuSheet(
     onAddToPlaylist: () -> Unit,
     onShowInfo: () -> Unit,
     onMoveToRecycleBin: () -> Unit,
+    onPlay: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SurfaceGlassSheet,
+        containerColor = Color(0xFF16161B),
         contentColor = PrimaryWhite,
         dragHandle = {
             Box(
@@ -881,7 +885,11 @@ fun QuickMenuSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 AsyncImage(
-                    model = Uri.parse(video.contentUri),
+                    model = ImageRequest.Builder(context)
+                        .data(Uri.parse(video.contentUri))
+                        .size(216, 122)
+                        .crossfade(120)
+                        .build(),
                     contentDescription = video.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -911,25 +919,27 @@ fun QuickMenuSheet(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(color = DividerSubtle)
+            HorizontalDivider(color = MatteHairline)
             Spacer(modifier = Modifier.height(6.dp))
 
+            if (onPlay != null) {
+                QuickActionRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = "Play",
+                    subtitle = if (video.isResumable) "Resume from ${video.formattedResumeAt}" else "Open full-screen video player",
+                    onClick = {
+                        onDismiss()
+                        onPlay()
+                    },
+                )
+            }
             QuickActionRow(
                 icon = Icons.Outlined.AudioFile,
-                label = "MP4-to-MP3",
-                subtitle = "Extract audio track to Music/XPlay",
+                label = "Extract MP3",
+                subtitle = "Save audio track to Music/XPlay",
                 onClick = {
                     onDismiss()
                     onExtractMp3()
-                },
-            )
-            QuickActionRow(
-                icon = Icons.Outlined.Lock,
-                label = "Move to Vault",
-                subtitle = "Encrypt and hide behind PIN",
-                onClick = {
-                    onDismiss()
-                    onMoveToVault()
                 },
             )
             QuickActionRow(
@@ -942,8 +952,26 @@ fun QuickMenuSheet(
                 },
             )
             QuickActionRow(
+                icon = Icons.Outlined.Lock,
+                label = "Move to Vault",
+                subtitle = "Encrypt and hide behind PIN",
+                onClick = {
+                    onDismiss()
+                    onMoveToVault()
+                },
+            )
+            QuickActionRow(
+                icon = Icons.Outlined.Share,
+                label = "Share",
+                subtitle = "Send video via Android Share Sheet",
+                onClick = {
+                    onDismiss()
+                    if (onShare != null) onShare() else shareVideo(context, video)
+                },
+            )
+            QuickActionRow(
                 icon = Icons.Outlined.Info,
-                label = "Info",
+                label = "Details",
                 subtitle = "Open preview & technical metadata sheet",
                 onClick = {
                     onDismiss()

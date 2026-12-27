@@ -27,11 +27,14 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +54,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +81,7 @@ import com.xplay.media.ui.components.QuickMenuSheet
 import com.xplay.media.ui.components.XPlayBottomBar
 import com.xplay.media.ui.components.XPlayDestination
 import com.xplay.media.ui.components.XPlayEaseOutStrong
+import com.xplay.media.ui.components.shareVideo
 import com.xplay.media.ui.detail.VideoDetailOverlay
 import com.xplay.media.ui.home.HomeScreen
 import com.xplay.media.ui.me.AboutSubScreen
@@ -403,6 +408,8 @@ private fun XPlayRootShell(
     val canvas = XPlayThemeValues.tokens.canvas
 
     val scanState by repository.state.collectAsStateWithLifecycle()
+    val sortOrder by repository.videoSortOrder.collectAsStateWithLifecycle()
+    val isGridLayout by repository.videoGridLayout.collectAsStateWithLifecycle()
     val storageStats by repository.storageStats.collectAsStateWithLifecycle()
     val playlists by repository.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
     val trashItems by repository.trashItems.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -414,6 +421,7 @@ private fun XPlayRootShell(
 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
     var overlayRoute by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
@@ -693,54 +701,57 @@ private fun XPlayRootShell(
                 AnimatedContent(
                     targetState = selectedDestination,
                     transitionSpec = {
-                        fadeIn(tween(100, easing = XPlayEaseOutStrong)) togetherWith
-                            fadeOut(tween(70, easing = XPlayEaseOutStrong))
+                        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInHorizontally(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            initialOffsetX = { (it * 0.06f * direction).toInt() },
+                        ) + fadeIn(tween(160, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                targetOffsetX = { -(it * 0.06f * direction).toInt() },
+                            ) + fadeOut(tween(120, easing = FastOutSlowInEasing)))
                     },
                     label = "rootDestination",
                 ) { destination ->
-                    when (destination) {
-                        XPlayDestination.VIDEOS -> {
-                            HomeScreen(
-                                scanState = scanState,
-                                playlists = playlists,
-                                showVideoName = userPrefs.showVideoName,
-                                hideHistory = userPrefs.hideHistory,
-                                hasMiniPlayer = showMiniPlayer,
-                                onRequestPermission = {
-                                    permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                                },
-                                onOpenSettingsForPermission = onOpenAppSettings,
-                                onRescan = { repository.rescan() },
-                                onOpenVideoDetail = { video -> activeDetailVideo = video },
-                                onQuickMenu = { video -> quickMenuVideo = video },
-                                onHeroPlayClick = { video -> launchVideoPlayer(video, startInPip = false) },
-                                onHeroAudioClick = { video ->
-                                    ensureNotificationPermission()
-                                    val startPos = if (userPrefs.autoResumeEnabled && video.isResumable) {
-                                        video.progressMs
-                                    } else {
-                                        0L
-                                    }
-                                    audioController.playVideoAsAudio(video, startPos)
-                                    showInfo("Playing \"${video.title}\" in background audio.")
-                                },
-                                onHeroPipClick = { video -> launchVideoPlayer(video, startInPip = true) },
-                                onCreatePlaylist = { name ->
-                                    scope.launch {
-                                        repository.createPlaylist(name)
-                                        showInfo("Created playlist \"$name\".")
-                                    }
-                                },
-                                onDeletePlaylist = { playlist ->
-                                    scope.launch {
-                                        repository.deletePlaylist(playlist)
-                                        showInfo("Deleted playlist \"${playlist.name}\".")
-                                    }
-                                },
-                            )
-                        }
+                    saveableStateHolder.SaveableStateProvider(destination.name) {
+                        when (destination) {
+                            XPlayDestination.VIDEOS -> {
+                                HomeScreen(
+                                    scanState = scanState,
+                                    playlists = playlists,
+                                    sortOrder = sortOrder,
+                                    isGridLayout = isGridLayout,
+                                    onSelectSortOrder = { repository.setVideoSortOrder(it) },
+                                    onToggleGridLayout = { repository.setVideoGridLayout(!isGridLayout) },
+                                    showVideoName = userPrefs.showVideoName,
+                                    hideHistory = userPrefs.hideHistory,
+                                    hasMiniPlayer = showMiniPlayer,
+                                    onRequestPermission = {
+                                        permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+                                    },
+                                    onOpenSettingsForPermission = onOpenAppSettings,
+                                    onRescan = { repository.rescan() },
+                                    onOpenVideoDetail = { video -> activeDetailVideo = video },
+                                    onQuickMenu = { video -> quickMenuVideo = video },
+                                    onHeroPlayClick = { video -> launchVideoPlayer(video, startInPip = false) },
+                                    onHeroExtractMp3Click = { video -> triggerAudioExtraction(video) },
+                                    onHeroPipClick = { video -> launchVideoPlayer(video, startInPip = true) },
+                                    onCreatePlaylist = { name ->
+                                        scope.launch {
+                                            repository.createPlaylist(name)
+                                            showInfo("Created playlist \"$name\".")
+                                        }
+                                    },
+                                    onDeletePlaylist = { playlist ->
+                                        scope.launch {
+                                            repository.deletePlaylist(playlist)
+                                            showInfo("Deleted playlist \"${playlist.name}\".")
+                                        }
+                                    },
+                                )
+                            }
 
-                        XPlayDestination.MUSIC -> {
+                            XPlayDestination.MUSIC -> {
                             MusicScreen(
                                 scanState = scanState,
                                 audioStateFlow = audioController.state,
@@ -865,6 +876,7 @@ private fun XPlayRootShell(
                             )
                         }
                     }
+                    }
                 }
 
                 // Now-Playing Mini-Player Bar sitting 8.dp above the docked universal bottom bar
@@ -884,9 +896,41 @@ private fun XPlayRootShell(
             }
         }
 
-        // Full-screen Me / Settings Sub-screens (docked bar hidden)
-        when (val route = overlayRoute) {
-            OverlayRoute.None -> Unit
+        // Full-screen Me / Settings Sub-screens (docked bar hidden) with smooth slide+fade transitions
+        AnimatedContent(
+            targetState = overlayRoute,
+            transitionSpec = {
+                when {
+                    targetState != OverlayRoute.None && initialState == OverlayRoute.None -> {
+                        (slideInHorizontally(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            initialOffsetX = { it / 4 },
+                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing))) togetherWith
+                            fadeOut(tween(120, easing = FastOutSlowInEasing))
+                    }
+                    targetState == OverlayRoute.None -> {
+                        fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                targetOffsetX = { it / 4 },
+                            ) + fadeOut(tween(150, easing = FastOutSlowInEasing)))
+                    }
+                    else -> {
+                        (slideInHorizontally(
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                            initialOffsetX = { it / 5 },
+                        ) + fadeIn(tween(160, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                targetOffsetX = { -it / 5 },
+                            ) + fadeOut(tween(120, easing = FastOutSlowInEasing)))
+                    }
+                }
+            },
+            label = "overlayRouteTransition",
+        ) { route ->
+            when (route) {
+                OverlayRoute.None -> Unit
 
             OverlayRoute.Downloads -> DownloadsSubScreen(
                 scanState = scanState,
@@ -1042,6 +1086,7 @@ private fun XPlayRootShell(
                 onPickExportFolder = { exportFolderLauncher.launch(null) },
                 onBack = { overlayRoute = OverlayRoute.None },
             )
+            }
         }
 
         // Video Preview Reel -> Swipe-Up Blurred Mini-Player Detail Sheet
@@ -1059,11 +1104,24 @@ private fun XPlayRootShell(
                     allVideos = scanState.videos,
                     allAudio = scanState.audioTracks,
                     folders = scanState.videoFolders,
+                    vaultCount = vaultItems.size,
                     onDismiss = { activeDetailVideo = null },
                     onPlayVideo = { target -> launchVideoPlayer(target, startInPip = false) },
                     onExtractMp3 = { triggerAudioExtraction(freshVideo) },
                     onMoveToVault = { moveVideoToVault(freshVideo) },
                     onQuickMenu = { item -> quickMenuVideo = item },
+                    onPlayAudio = { track, queue ->
+                        ensureNotificationPermission()
+                        audioController.playAudioTrack(track, queue)
+                    },
+                    onOpenMusicTab = {
+                        activeDetailVideo = null
+                        selectedDestination = XPlayDestination.MUSIC
+                    },
+                    onOpenVaultTab = {
+                        activeDetailVideo = null
+                        selectedDestination = XPlayDestination.VAULT
+                    },
                 )
             }
         }
@@ -1110,14 +1168,16 @@ private fun XPlayRootShell(
             }
         }
 
-        // Home card "..." Quick Menu Bottom Sheet (5 real actions)
+        // Home card "..." Quick Menu Bottom Sheet (7 real actions)
         quickMenuVideo?.let { video ->
             QuickMenuSheet(
                 video = video,
                 onDismiss = { quickMenuVideo = null },
+                onPlay = { launchVideoPlayer(video, startInPip = false) },
                 onExtractMp3 = { triggerAudioExtraction(video) },
                 onMoveToVault = { moveVideoToVault(video) },
                 onAddToPlaylist = { playlistTarget = PlaylistTarget.Video(video) },
+                onShare = { shareVideo(context, video) },
                 onShowInfo = { activeDetailVideo = video },
                 onMoveToRecycleBin = {
                     scope.launch {

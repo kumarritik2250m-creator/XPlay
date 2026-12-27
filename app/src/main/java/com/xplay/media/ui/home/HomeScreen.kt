@@ -1,39 +1,31 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package com.xplay.media.ui.home
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -42,7 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,26 +42,32 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material.icons.outlined.ViewCarousel
-import androidx.compose.material.icons.outlined.ViewList
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -80,9 +77,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -100,47 +96,50 @@ import com.xplay.media.data.db.PlaylistWithItems
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
-import com.xplay.media.ui.components.FolderDropdownPill
-import com.xplay.media.ui.components.FolderMosaicCard
+import com.xplay.media.data.model.VideoSortOrder
 import com.xplay.media.ui.components.FolderMosaicThumbnail
-import com.xplay.media.ui.components.GlassBadge
-import com.xplay.media.ui.components.GlassCircleButton
-import com.xplay.media.ui.components.VideoCarouselCard
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.BorderGlass
-import com.xplay.media.ui.theme.BorderGlassControl
-import com.xplay.media.ui.theme.DividerSubtle
+import com.xplay.media.ui.theme.MatteHairline
+import com.xplay.media.ui.theme.MatteSurface
+import com.xplay.media.ui.theme.MatteTrack
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.OnWhiteMuted
 import com.xplay.media.ui.theme.PrimaryWhite
-import com.xplay.media.ui.theme.SurfaceGlass
-import com.xplay.media.ui.theme.SurfaceGlassControl
-import com.xplay.media.ui.theme.SurfaceGlassSheet
-import com.xplay.media.ui.theme.SurfaceGlassSubtle
-import com.xplay.media.ui.theme.TextMetadata
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
 
 enum class HomeSubTab(val label: String) {
-    RECENT("Recent"),
-    FOLDERS("Folders"),
-    PLAYLISTS("Playlists"),
+    VIDEO("Video"),
+    FOLDER("Folder"),
+    PLAYLIST("Playlist"),
 }
 
+private val FolderPillSurface = Color(0xFF18181E)
+private val HeroBadgeSurface = Color(0xFF232329)
+
+/**
+ * Matte OLED Dark Home (Videos) Screen matching design_refs/00_home_screen.png.
+ * ZERO glassmorphism, ZERO blur, ZERO glossy white borders.
+ * Sorting and month grouping are pre-computed off the main thread in MediaRepository.
+ */
 @Composable
 fun HomeScreen(
     scanState: MediaScanState,
     playlists: List<PlaylistWithItems>,
+    sortOrder: VideoSortOrder,
+    isGridLayout: Boolean,
+    onSelectSortOrder: (VideoSortOrder) -> Unit,
+    onToggleGridLayout: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenSettingsForPermission: () -> Unit,
     onRescan: () -> Unit,
     onOpenVideoDetail: (VideoItem) -> Unit,
     onQuickMenu: (VideoItem) -> Unit,
     onHeroPlayClick: (VideoItem) -> Unit,
-    onHeroAudioClick: (VideoItem) -> Unit,
+    onHeroExtractMp3Click: (VideoItem) -> Unit,
     onHeroPipClick: (VideoItem) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
@@ -149,173 +148,377 @@ fun HomeScreen(
     hasMiniPlayer: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val uiPrefs = remember(context) {
-        context.getSharedPreferences("xplay_ui_prefs", android.content.Context.MODE_PRIVATE)
-    }
-    var selectedTab by remember { mutableStateOf(HomeSubTab.RECENT) }
-    var recentLayoutVertical by remember {
-        mutableStateOf(uiPrefs.getBoolean("recent_layout_vertical", false))
-    }
-    var selectedFolderFilterId by remember { mutableStateOf<String?>(null) }
+    val canvas = XPlayThemeValues.tokens.canvas
+    var selectedTab by remember { mutableStateOf(HomeSubTab.VIDEO) }
     var openedFolderId by remember { mutableStateOf<String?>(null) }
     var openedPlaylistId by remember { mutableStateOf<Long?>(null) }
     var showSearchOverlay by remember { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
-    val selectedFolderLabel = remember(selectedFolderFilterId, scanState.videoFolders) {
-        scanState.videoFolders.firstOrNull { it.bucketId == selectedFolderFilterId }?.bucketName
-            ?: "All Folders"
+    val gridRows = remember(scanState.sortedVideos, isGridLayout) {
+        if (isGridLayout) scanState.sortedVideos.chunked(2) else emptyList()
     }
 
-    val filteredVideos = remember(scanState.videos, selectedFolderFilterId) {
-        if (selectedFolderFilterId == null) {
-            scanState.videos
+    val openedFolder = remember(openedFolderId, scanState.videoFolders) {
+        scanState.videoFolders.firstOrNull { it.bucketId == openedFolderId }
+    }
+    val openedFolderVideos = remember(openedFolderId, scanState.sortedVideos) {
+        if (openedFolderId == null) emptyList()
+        else scanState.sortedVideos.filter { it.bucketId == openedFolderId }
+    }
+
+    val openedPlaylist = remember(openedPlaylistId, playlists) {
+        playlists.firstOrNull { it.playlist.id == openedPlaylistId }
+    }
+    val openedPlaylistVideos = remember(openedPlaylist, scanState.videos) {
+        if (openedPlaylist == null) {
+            emptyList()
         } else {
-            scanState.videos.filter { it.bucketId == selectedFolderFilterId }
+            val map = scanState.videos.associateBy { it.mediaKey }
+            openedPlaylist.items.mapNotNull { map[it.mediaKey] }
         }
     }
 
-    // Back gesture inside drilled folder/playlist returns cleanly to the list
     BackHandler(enabled = !showSearchOverlay && (openedFolderId != null || openedPlaylistId != null)) {
         if (openedFolderId != null) openedFolderId = null
         if (openedPlaylistId != null) openedPlaylistId = null
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(XPlayThemeValues.tokens.canvas),
+            .background(canvas),
     ) {
-        val screenHeight = maxHeight
-        val screenWidth = maxWidth
-        val heroHeight = (screenHeight * 0.44f).coerceIn(336.dp, 440.dp)
-        // ~2.2 visible 16:9 cards horizontally matching 00_home_screen.png
-        val carouselCardWidth = ((screenWidth - 44.dp) / 2.18f).coerceIn(156.dp, 212.dp)
-
-        if (!scanState.hasVideoPermission) {
-            HomePermissionEmptyView(
-                onRequestPermission = onRequestPermission,
-                onOpenSettings = onOpenSettingsForPermission,
-                onRescan = onRescan,
-                isScanning = scanState.isScanning,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else if (scanState.videos.isEmpty() && !scanState.isScanning) {
-            HomeNoVideosView(
-                onRescan = onRescan,
-                onOpenSearch = { showSearchOverlay = true },
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            val heroVideo = scanState.lastWatchedVideo ?: scanState.videos.firstOrNull()
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 86.dp else 24.dp),
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Bar on #09090B with crisp 1.dp #1C1C22 bottom hairline
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(canvas)
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Hero Section (~44% height) with embedded Top Bar overlay
-                if (heroVideo != null) {
-                    item(key = "hero") {
-                        HomeHeroSection(
-                            video = heroVideo,
-                            heroHeight = heroHeight,
-                            isScanning = scanState.isScanning,
-                            hideHistory = hideHistory,
-                            onSearchClick = { showSearchOverlay = true },
-                            onRescanClick = onRescan,
-                            onHeroClick = { onOpenVideoDetail(heroVideo) },
-                            onPlayClick = { onHeroPlayClick(heroVideo) },
-                            onAudioClick = { onHeroAudioClick(heroVideo) },
-                            onPipClick = { onHeroPipClick(heroVideo) },
-                        )
-                    }
+                XPlayWordmark()
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = { showSearchOverlay = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "Search videos",
+                        tint = PrimaryWhite,
+                        modifier = Modifier.size(23.dp),
+                    )
                 }
+                IconButton(
+                    onClick = {
+                        selectedTab = HomeSubTab.FOLDER
+                        openedFolderId = null
+                        openedPlaylistId = null
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = "Browse folders",
+                        tint = PrimaryWhite,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = MatteHairline)
 
-                // Tabs row: Recent | Folders | Playlists + All Folders pill + Horizontal/Vertical toggle
-                item(key = "tabs") {
-                    HomeTabsAndFilterRow(
-                        selectedTab = selectedTab,
-                        onSelectTab = { tab ->
-                            selectedTab = tab
-                            openedFolderId = null
-                            openedPlaylistId = null
-                        },
-                        selectedFolderLabel = selectedFolderLabel,
-                        folders = scanState.videoFolders,
-                        selectedFolderId = selectedFolderFilterId,
-                        onSelectFolder = { folderId ->
-                            selectedFolderFilterId = folderId
-                            if (selectedTab != HomeSubTab.RECENT) {
-                                selectedTab = HomeSubTab.RECENT
-                            }
-                        },
-                        showDropdown = selectedTab == HomeSubTab.RECENT,
-                        isVerticalLayout = recentLayoutVertical,
-                        onToggleLayout = {
-                            val next = !recentLayoutVertical
-                            recentLayoutVertical = next
-                            uiPrefs.edit().putBoolean("recent_layout_vertical", next).apply()
-                        },
-                        modifier = Modifier.padding(top = 12.dp, bottom = 14.dp),
+            when {
+                !scanState.hasVideoPermission -> {
+                    HomePermissionEmptyView(
+                        onRequestPermission = onRequestPermission,
+                        onOpenSettings = onOpenSettingsForPermission,
+                        onRescan = onRescan,
+                        isScanning = scanState.isScanning,
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
-                // Dynamic tab body
-                item(key = "tab_content") {
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            fadeIn(tween(180, easing = XPlayEaseOutStrong)) togetherWith
-                                fadeOut(tween(120, easing = XPlayEaseOutStrong))
-                        },
-                        label = "homeTabContent",
-                    ) { tab ->
-                        when (tab) {
-                            HomeSubTab.RECENT -> {
-                                RecentTabContent(
-                                    videos = filteredVideos,
-                                    folders = scanState.videoFolders,
-                                    carouselCardWidth = carouselCardWidth,
-                                    showVideoName = showVideoName,
-                                    isVerticalLayout = recentLayoutVertical,
-                                    onVideoClick = onOpenVideoDetail,
-                                    onQuickMenu = onQuickMenu,
-                                    onSeeAllFolders = {
-                                        selectedTab = HomeSubTab.FOLDERS
-                                        openedFolderId = null
-                                    },
-                                    onFolderClick = { folder ->
-                                        selectedTab = HomeSubTab.FOLDERS
-                                        openedFolderId = folder.bucketId
-                                    },
+                scanState.videos.isEmpty() && !scanState.isScanning -> {
+                    HomeNoVideosView(
+                        onRescan = onRescan,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                else -> {
+                    val heroVideo = scanState.lastWatchedVideo ?: scanState.sortedVideos.firstOrNull()
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 86.dp else 20.dp),
+                    ) {
+                        // Matte OLED Featured Hero Card (#141418, 16.dp radius, #1C1C22 border)
+                        if (heroVideo != null) {
+                            item(key = "home_hero_card", contentType = "hero_card") {
+                                MatteHeroCard(
+                                    video = heroVideo,
+                                    hideHistory = hideHistory,
+                                    onCardClick = { onOpenVideoDetail(heroVideo) },
+                                    onPlayClick = { onHeroPlayClick(heroVideo) },
+                                    onExtractMp3Click = { onHeroExtractMp3Click(heroVideo) },
+                                    onPipClick = { onHeroPipClick(heroVideo) },
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                                 )
                             }
+                        }
 
-                            HomeSubTab.FOLDERS -> {
-                                FoldersTabContent(
-                                    folders = scanState.videoFolders,
-                                    allVideos = scanState.videos,
-                                    openedFolderId = openedFolderId,
-                                    onOpenFolder = { openedFolderId = it },
-                                    onCloseFolder = { openedFolderId = null },
-                                    onVideoClick = onOpenVideoDetail,
-                                    onQuickMenu = onQuickMenu,
-                                )
+                        // PLAYit-style Tab & Control Strip (Video | Folder | Playlist + Sort + List/Grid)
+                        item(key = "home_tab_strip", contentType = "tab_strip") {
+                            HomeTabControlStrip(
+                                selectedTab = selectedTab,
+                                isGridLayout = isGridLayout,
+                                onSelectTab = { tab ->
+                                    selectedTab = tab
+                                    openedFolderId = null
+                                    openedPlaylistId = null
+                                },
+                                onSortClick = { showSortSheet = true },
+                                onToggleLayout = onToggleGridLayout,
+                            )
+                        }
+
+                        when (selectedTab) {
+                            HomeSubTab.VIDEO -> {
+                                if (isGridLayout) {
+                                    items(
+                                        items = gridRows,
+                                        key = { row -> "grid_${row.first().mediaKey}" },
+                                        contentType = { "video_grid_row" },
+                                    ) { row ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            row.forEach { video ->
+                                                HomeVideoGridCard(
+                                                    video = video,
+                                                    showTitle = showVideoName,
+                                                    onClick = { onOpenVideoDetail(video) },
+                                                    onQuickMenu = { onQuickMenu(video) },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                            if (row.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    scanState.sortedVideoMonthGroups.forEach { group ->
+                                        item(
+                                            key = "month_${group.monthKey}",
+                                            contentType = "month_header",
+                                        ) {
+                                            Text(
+                                                text = group.label,
+                                                color = PrimaryWhite,
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+                                            )
+                                        }
+                                        items(
+                                            items = group.videos,
+                                            key = { it.mediaKey },
+                                            contentType = { "video_open_row" },
+                                        ) { video ->
+                                            OpenMonthVideoRow(
+                                                video = video,
+                                                showTitle = showVideoName,
+                                                onClick = { onOpenVideoDetail(video) },
+                                                onQuickMenu = { onQuickMenu(video) },
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
-                            HomeSubTab.PLAYLISTS -> {
-                                PlaylistsTabContent(
-                                    playlists = playlists,
-                                    allVideos = scanState.videos,
-                                    openedPlaylistId = openedPlaylistId,
-                                    onOpenPlaylist = { openedPlaylistId = it },
-                                    onClosePlaylist = { openedPlaylistId = null },
-                                    onCreatePlaylistClick = { showCreatePlaylistDialog = true },
-                                    onDeletePlaylist = onDeletePlaylist,
-                                    onVideoClick = onOpenVideoDetail,
-                                    onQuickMenu = onQuickMenu,
-                                )
+                            HomeSubTab.FOLDER -> {
+                                if (openedFolder != null) {
+                                    item(key = "folder_back_header", contentType = "drill_header") {
+                                        MatteDrillHeader(
+                                            title = openedFolder.bucketName,
+                                            subtitle = openedFolder.formattedSummary,
+                                            onBack = { openedFolderId = null },
+                                        )
+                                    }
+                                    items(
+                                        items = openedFolderVideos,
+                                        key = { "fv_${it.mediaKey}" },
+                                        contentType = { "video_open_row" },
+                                    ) { video ->
+                                        OpenMonthVideoRow(
+                                            video = video,
+                                            showTitle = showVideoName,
+                                            onClick = { onOpenVideoDetail(video) },
+                                            onQuickMenu = { onQuickMenu(video) },
+                                        )
+                                    }
+                                } else if (scanState.videoFolders.isEmpty()) {
+                                    item(key = "folders_empty", contentType = "empty") {
+                                        MatteEmptyHint("No local video folders found.")
+                                    }
+                                } else {
+                                    items(
+                                        items = scanState.videoFolders,
+                                        key = { "fld_${it.bucketId}" },
+                                        contentType = { "folder_row" },
+                                    ) { folder ->
+                                        MatteFolderListRow(
+                                            folder = folder,
+                                            onClick = { openedFolderId = folder.bucketId },
+                                        )
+                                    }
+                                }
+                            }
+
+                            HomeSubTab.PLAYLIST -> {
+                                if (openedPlaylist != null) {
+                                    item(key = "pl_back_header", contentType = "drill_header") {
+                                        MatteDrillHeader(
+                                            title = openedPlaylist.playlist.name,
+                                            subtitle = "${openedPlaylistVideos.size} ${if (openedPlaylistVideos.size == 1) "video" else "videos"}",
+                                            onBack = { openedPlaylistId = null },
+                                        )
+                                    }
+                                    if (openedPlaylistVideos.isEmpty()) {
+                                        item(key = "pl_videos_empty", contentType = "empty") {
+                                            MatteEmptyHint("No videos in this playlist yet. Use ⋮ on any video to add it.")
+                                        }
+                                    } else {
+                                        items(
+                                            items = openedPlaylistVideos,
+                                            key = { "pv_${it.mediaKey}" },
+                                            contentType = { "video_open_row" },
+                                        ) { video ->
+                                            OpenMonthVideoRow(
+                                                video = video,
+                                                showTitle = showVideoName,
+                                                onClick = { onOpenVideoDetail(video) },
+                                                onQuickMenu = { onQuickMenu(video) },
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    item(key = "pl_create_row", contentType = "pl_action") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { showCreatePlaylistDialog = true }
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MatteSurface)
+                                                    .border(1.dp, MatteHairline, RoundedCornerShape(10.dp)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    tint = XPlayThemeValues.tokens.accent,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = "New Playlist",
+                                                    color = PrimaryWhite,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Text(
+                                                    text = "Create a local Room video playlist",
+                                                    color = TextMuted,
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MatteHairline,
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        )
+                                    }
+                                    if (playlists.isEmpty()) {
+                                        item(key = "pl_empty", contentType = "empty") {
+                                            MatteEmptyHint("No playlists yet. Create one above to organize local videos.")
+                                        }
+                                    } else {
+                                        items(
+                                            items = playlists,
+                                            key = { "pl_${it.playlist.id}" },
+                                            contentType = { "playlist_row" },
+                                        ) { item ->
+                                            val count = item.items.size
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { openedPlaylistId = item.playlist.id }
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(44.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(MatteSurface),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.PlaylistPlay,
+                                                        contentDescription = null,
+                                                        tint = PrimaryWhite,
+                                                        modifier = Modifier.size(22.dp),
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.playlist.name,
+                                                        color = PrimaryWhite,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = if (count == 1) "1 item" else "$count items",
+                                                        color = TextMuted,
+                                                        fontSize = 12.sp,
+                                                    )
+                                                }
+                                                IconButton(onClick = { onDeletePlaylist(item.playlist) }) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "Delete playlist",
+                                                        tint = TextMuted,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                            HorizontalDivider(
+                                                thickness = 1.dp,
+                                                color = MatteHairline,
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -323,176 +526,133 @@ fun HomeScreen(
             }
         }
 
-        // Instant Local Search Overlay
+        // Instant local search overlay
         AnimatedVisibility(
             visible = showSearchOverlay,
-            enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
-            exit = fadeOut(tween(140, easing = XPlayEaseOutStrong)),
+            enter = fadeIn(tween(160, easing = XPlayEaseOutStrong)),
+            exit = fadeOut(tween(120, easing = XPlayEaseOutStrong)),
         ) {
-            LocalSearchOverlay(
-                videos = scanState.videos,
-                folders = scanState.videoFolders,
+            HomeSearchOverlay(
+                videos = scanState.sortedVideos,
                 onDismiss = { showSearchOverlay = false },
                 onVideoClick = { video ->
                     showSearchOverlay = false
                     onOpenVideoDetail(video)
                 },
                 onQuickMenu = onQuickMenu,
-                onFolderClick = { folder ->
-                    showSearchOverlay = false
-                    selectedTab = HomeSubTab.FOLDERS
-                    openedFolderId = folder.bucketId
-                },
             )
         }
+    }
 
-        if (showCreatePlaylistDialog) {
-            CreatePlaylistDialog(
-                onDismiss = { showCreatePlaylistDialog = false },
-                onCreate = { name ->
-                    showCreatePlaylistDialog = false
-                    onCreatePlaylist(name)
-                },
-            )
-        }
+    if (showSortSheet) {
+        VideoSortSheet(
+            selected = sortOrder,
+            onSelect = { order ->
+                onSelectSortOrder(order)
+                showSortSheet = false
+            },
+            onDismiss = { showSortSheet = false },
+        )
+    }
+
+    if (showCreatePlaylistDialog) {
+        CreatePlaylistDialog(
+            onCreate = { name ->
+                onCreatePlaylist(name)
+                showCreatePlaylistDialog = false
+            },
+            onDismiss = { showCreatePlaylistDialog = false },
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeHeroSection(
+private fun MatteHeroCard(
     video: VideoItem,
-    heroHeight: Dp,
-    isScanning: Boolean,
-    onSearchClick: () -> Unit,
-    onRescanClick: () -> Unit,
-    onHeroClick: () -> Unit,
+    hideHistory: Boolean,
+    onCardClick: () -> Unit,
     onPlayClick: () -> Unit,
-    onAudioClick: () -> Unit,
+    onExtractMp3Click: () -> Unit,
     onPipClick: () -> Unit,
-    hideHistory: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val heroInteraction = remember { MutableInteractionSource() }
+    val accent = XPlayThemeValues.tokens.accent
+    val cardInteraction = remember { MutableInteractionSource() }
     val playInteraction = remember { MutableInteractionSource() }
-    val infiniteTransition = rememberInfiniteTransition(label = "rescanSpin")
-    val spinDegrees by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "spinDegrees",
-    )
 
-    val badges = remember(video) {
+    val imageRequest = remember(video.contentUri) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(video.contentUri))
+            .size(800, 450)
+            .crossfade(120)
+            .build()
+    }
+
+    val badges = remember(video.resolutionBadge, video.formatBadge) {
         buildList {
             video.resolutionBadge?.let { add(it) }
             add(video.formatBadge)
-            if (video.hasMultipleAudioTracks) add("Dual Audio")
-            if (video.hasSubtitleTracks) add("CC Subtitles")
         }
     }
-
-    val metadataLine = remember(video) {
-        val tail = if (video.isResumable) video.formattedTimeLeft else video.formattedDuration
-        "${video.bucketName} · ${video.formattedSize} · $tail"
+    val metaLine = remember(video.bucketName, video.formattedSize, video.formattedDuration) {
+        "${video.bucketName} · ${video.formattedSize} · ${video.formattedDuration}"
     }
+    val isResume = !hideHistory && video.isResumable
 
-    Box(
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MatteSurface)
+            .border(1.dp, MatteHairline, RoundedCornerShape(16.dp))
+            .pressScale(cardInteraction, pressedScale = 0.99f)
             .clickable(
-                interactionSource = heroInteraction,
+                interactionSource = cardInteraction,
                 indication = null,
-                onClick = onHeroClick,
+                onClick = onCardClick,
             ),
     ) {
-        // Full-bleed real local video preview frame
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(Uri.parse(video.contentUri))
-                .crossfade(true)
-                .build(),
-            contentDescription = video.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Subtle top scrim for wordmark and frosted circles legibility
+        // Upper 16:9 sharp thumbnail with thin accent progress bar along its bottom edge
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(120.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0x9909090B), Color.Transparent),
-                    ),
-                ),
-        )
-
-        // Multi-stop bottom gradient scrim fading seamlessly into #09090B
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.32f to Color(0x2809090B),
-                        0.60f to Color(0xB809090B),
-                        0.84f to Color(0xED09090B),
-                        1.0f to XPlayThemeValues.tokens.canvas,
-                    ),
-                ),
-        )
-
-        // Top Bar overlay: XPlay• wordmark + Search & Folder Rescan frosted circles
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
-                .align(Alignment.TopCenter),
-            verticalAlignment = Alignment.CenterVertically,
+                .aspectRatio(16f / 9f)
+                .background(Color(0xFF1A1A20)),
         ) {
-            XPlayWordmark()
-            Spacer(modifier = Modifier.weight(1f))
-            GlassCircleButton(
-                icon = Icons.Outlined.Search,
-                contentDescription = "Search local media",
-                onClick = onSearchClick,
-                visualSize = 40.dp,
-                iconSize = 19.dp,
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
-            Spacer(modifier = Modifier.width(4.dp))
-            GlassCircleButton(
-                icon = if (isScanning) Icons.Outlined.Refresh else Icons.Outlined.Folder,
-                contentDescription = "Rescan local folders",
-                onClick = onRescanClick,
-                visualSize = 40.dp,
-                iconSize = 19.dp,
-                modifier = if (isScanning) {
-                    Modifier.graphicsLayer { rotationZ = spinDegrees }
-                } else {
-                    Modifier
-                },
-            )
+            if (video.progressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color(0xFF2A2A32)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(video.progressFraction.coerceIn(0.03f, 1f))
+                            .background(accent),
+                    )
+                }
+            }
         }
 
-        // Bottom hero metadata & thumb-zone action row
+        // Lower solid #141418 section
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.BottomStart)
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             Text(
-                text = if (!hideHistory && video.isResumable) "Continue watching" else "Recently added",
-                color = XPlayThemeValues.tokens.accent,
+                text = if (isResume) "Continue watching" else "Recently added",
+                color = accent,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -502,34 +662,46 @@ private fun HomeHeroSection(
             Text(
                 text = video.title,
                 color = PrimaryWhite,
-                fontSize = 29.sp,
-                lineHeight = 33.sp,
+                fontSize = 21.sp,
+                lineHeight = 26.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp,
+                letterSpacing = (-0.4).sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Spacer(modifier = Modifier.height(9.dp))
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                badges.forEach { badge ->
-                    GlassBadge(text = badge)
-                }
-            }
-
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = metadataLine,
-                color = TextMetadata,
-                fontSize = 12.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                badges.forEach { badge ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HeroBadgeSurface)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = badge,
+                            color = PrimaryWhite.copy(alpha = 0.9f),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = metaLine,
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -538,46 +710,39 @@ private fun HomeHeroSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Wide pure white pill button (Play triangle + stacked Resume over timestamp)
+                // Wide pure white pill (50.dp height)
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(52.dp)
-                        .pressScale(playInteraction, pressedScale = 0.96f)
-                        .clip(CircleShape)
+                        .height(50.dp)
+                        .pressScale(playInteraction, pressedScale = 0.97f)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(PrimaryWhite)
                         .clickable(
                             interactionSource = playInteraction,
                             indication = null,
                             onClick = onPlayClick,
                         )
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.Center,
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
                         tint = OnPrimaryBlack,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(26.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(
-                        verticalArrangement = Arrangement.Center,
-                    ) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
                         Text(
-                            text = if (video.isResumable) "Resume" else "Play",
+                            text = if (isResume) "Resume" else "Play",
                             color = OnPrimaryBlack,
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 16.sp,
                         )
                         Text(
-                            text = if (video.isResumable) {
-                                video.formattedResumeAt
-                            } else {
-                                video.formattedDuration
-                            },
+                            text = if (isResume) video.formattedResumeAt else video.formattedDuration,
                             color = OnWhiteMuted,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
@@ -586,20 +751,18 @@ private fun HomeHeroSection(
                     }
                 }
 
-                // 2 circular frosted-glass buttons: Headphones (Background Audio) + PiP (Floating Window)
-                GlassCircleButton(
+                // Matte circular #232329 button: Headphones (Extract MP3)
+                MatteCircleActionButton(
                     icon = Icons.Outlined.Headphones,
-                    contentDescription = "Play as background audio",
-                    onClick = onAudioClick,
-                    visualSize = 46.dp,
-                    iconSize = 21.dp,
+                    contentDescription = "Extract audio MP3",
+                    onClick = onExtractMp3Click,
                 )
-                GlassCircleButton(
+
+                // Matte circular #232329 button: Picture-in-Picture
+                MatteCircleActionButton(
                     icon = Icons.Outlined.PictureInPictureAlt,
-                    contentDescription = "Play in floating PiP window",
+                    contentDescription = "Play in Picture-in-Picture",
                     onClick = onPipClick,
-                    visualSize = 46.dp,
-                    iconSize = 21.dp,
                 )
             }
         }
@@ -607,18 +770,43 @@ private fun HomeHeroSection(
 }
 
 @Composable
-private fun HomeTabsAndFilterRow(
-    selectedTab: HomeSubTab,
-    onSelectTab: (HomeSubTab) -> Unit,
-    selectedFolderLabel: String,
-    folders: List<VideoFolderSummary>,
-    selectedFolderId: String?,
-    onSelectFolder: (String?) -> Unit,
-    showDropdown: Boolean,
-    isVerticalLayout: Boolean,
-    onToggleLayout: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun MatteCircleActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .pressScale(interaction, pressedScale = 0.93f)
+            .clip(CircleShape)
+            .background(HeroBadgeSurface)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = PrimaryWhite,
+            modifier = Modifier.size(21.dp),
+        )
+    }
+}
+
+@Composable
+private fun HomeTabControlStrip(
+    selectedTab: HomeSubTab,
+    isGridLayout: Boolean,
+    onSelectTab: (HomeSubTab) -> Unit,
+    onSortClick: () -> Unit,
+    onToggleLayout: () -> Unit,
+) {
+    val accent = XPlayThemeValues.tokens.accent
     val density = LocalDensity.current
     val tabPositions = remember { mutableStateMapOf<HomeSubTab, Pair<Dp, Dp>>() }
     val activeMetrics = tabPositions[selectedTab]
@@ -628,37 +816,37 @@ private fun HomeTabsAndFilterRow(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow,
         ),
-        label = "tabOffset",
+        label = "homeTabOffset",
     )
     val indicatorWidth by animateDpAsState(
-        targetValue = activeMetrics?.second ?: 44.dp,
+        targetValue = activeMetrics?.second ?: 42.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow,
         ),
-        label = "tabWidth",
+        label = "homeTabWidth",
     )
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomeSubTab.entries.forEach { tab ->
                         val isSelected = tab == selectedTab
-                        val interactionSource = remember { MutableInteractionSource() }
+                        val interaction = remember { MutableInteractionSource() }
                         Text(
                             text = tab.label,
-                            color = if (isSelected) PrimaryWhite else TextMuted,
-                            fontSize = 14.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) accent else TextSecondary,
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier
@@ -668,16 +856,14 @@ private fun HomeTabsAndFilterRow(
                                     tabPositions[tab] = xDp to wDp
                                 }
                                 .clickable(
-                                    interactionSource = interactionSource,
+                                    interactionSource = interaction,
                                     indication = null,
                                     onClick = { onSelectTab(tab) },
                                 )
-                                .padding(top = 6.dp, bottom = 10.dp),
+                                .padding(top = 12.dp, bottom = 12.dp),
                         )
                     }
                 }
-
-                // 2.dp accent spring-animated active underline
                 if (activeMetrics != null) {
                     Box(
                         modifier = Modifier
@@ -686,596 +872,97 @@ private fun HomeTabsAndFilterRow(
                             .width(indicatorWidth)
                             .height(2.dp)
                             .clip(CircleShape)
-                            .background(XPlayThemeValues.tokens.accent),
+                            .background(accent),
                     )
                 }
             }
 
-            if (showDropdown) {
-                Spacer(modifier = Modifier.width(6.dp))
-                FolderDropdownPill(
-                    selectedLabel = selectedFolderLabel,
-                    folders = folders,
-                    selectedFolderId = selectedFolderId,
-                    onSelectFolder = onSelectFolder,
+            IconButton(onClick = onSortClick) {
+                Icon(
+                    imageVector = Icons.Outlined.SwapVert,
+                    contentDescription = "Sort videos",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(22.dp),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                val toggleInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .pressScale(toggleInteraction, pressedScale = 0.92f)
-                        .clip(CircleShape)
-                        .background(SurfaceGlassControl)
-                        .border(1.dp, BorderGlassControl, CircleShape)
-                        .clickable(
-                            interactionSource = toggleInteraction,
-                            indication = null,
-                            onClick = onToggleLayout,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isVerticalLayout) Icons.Outlined.ViewCarousel else Icons.Outlined.ViewList,
-                        contentDescription = if (isVerticalLayout) "Switch to horizontal carousel" else "Switch to vertical list",
-                        tint = PrimaryWhite,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            }
+            IconButton(onClick = onToggleLayout) {
+                Icon(
+                    imageVector = if (isGridLayout) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                    contentDescription = if (isGridLayout) "Switch to list view" else "Switch to grid view",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(21.dp),
+                )
             }
         }
-
-        HorizontalDivider(color = DividerSubtle, thickness = 1.dp)
+        HorizontalDivider(thickness = 1.dp, color = MatteHairline)
     }
 }
 
 @Composable
-private fun RecentTabContent(
-    videos: List<VideoItem>,
-    folders: List<VideoFolderSummary>,
-    carouselCardWidth: Dp,
-    showVideoName: Boolean,
-    isVerticalLayout: Boolean,
-    onVideoClick: (VideoItem) -> Unit,
-    onQuickMenu: (VideoItem) -> Unit,
-    onSeeAllFolders: () -> Unit,
-    onFolderClick: (VideoFolderSummary) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
-    ) {
-        if (videos.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 24.dp)
-                    .background(SurfaceGlassSubtle, RoundedCornerShape(14.dp))
-                    .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
-                    .padding(20.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "No videos in this folder.",
-                    color = TextMuted,
-                    fontSize = 13.sp,
-                )
-            }
-        } else if (isVerticalLayout) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                videos.forEach { video ->
-                    RecentVerticalVideoRow(
-                        video = video,
-                        showTitle = showVideoName,
-                        onClick = { onVideoClick(video) },
-                        onQuickMenu = { onQuickMenu(video) },
-                    )
-                }
-            }
-        } else {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(
-                    items = videos,
-                    key = { it.mediaKey },
-                ) { video ->
-                    VideoCarouselCard(
-                        video = video,
-                        cardWidth = carouselCardWidth,
-                        insetProgressBar = true,
-                        showQuickMenu = true,
-                        showTitle = showVideoName,
-                        onClick = { onVideoClick(video) },
-                        onQuickMenuClick = { onQuickMenu(video) },
-                    )
-                }
-            }
-        }
-
-        if (folders.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Folders",
-                        color = PrimaryWhite,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "See all",
-                        color = TextMuted,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onSeeAllFolders)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                }
-
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(
-                        items = folders,
-                        key = { it.bucketId },
-                    ) { folder ->
-                        FolderMosaicCard(
-                            folder = folder,
-                            onClick = { onFolderClick(folder) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FoldersTabContent(
-    folders: List<VideoFolderSummary>,
-    allVideos: List<VideoItem>,
-    openedFolderId: String?,
-    onOpenFolder: (String) -> Unit,
-    onCloseFolder: () -> Unit,
-    onVideoClick: (VideoItem) -> Unit,
-    onQuickMenu: (VideoItem) -> Unit,
-) {
-    val activeFolder = folders.firstOrNull { it.bucketId == openedFolderId }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (activeFolder != null) {
-            val folderVideos = remember(allVideos, activeFolder.bucketId) {
-                allVideos.filter { it.bucketId == activeFolder.bucketId }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                GlassCircleButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back to folders",
-                    onClick = onCloseFolder,
-                    visualSize = 38.dp,
-                    iconSize = 18.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activeFolder.bucketName,
-                        color = PrimaryWhite,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = activeFolder.formattedSummary,
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-
-            folderVideos.forEach { video ->
-                VideoListRow(
-                    video = video,
-                    onClick = { onVideoClick(video) },
-                    onQuickMenu = { onQuickMenu(video) },
-                )
-            }
-        } else if (folders.isEmpty()) {
-            EmptyGlassBanner(
-                icon = Icons.Outlined.Folder,
-                title = "No video folders yet",
-                subtitle = "Folders will appear automatically once local videos are found.",
-            )
-        } else {
-            folders.forEach { folder ->
-                FolderBrowserRow(
-                    folder = folder,
-                    onClick = { onOpenFolder(folder.bucketId) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FolderBrowserRow(
-    folder: VideoFolderSummary,
-    onClick: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressScale(interactionSource, pressedScale = 0.98f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(SurfaceGlassSubtle)
-            .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        FolderMosaicThumbnail(
-            previewUris = folder.previewUris,
-            contentDescription = folder.bucketName,
-            size = 60.dp,
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = folder.bucketName,
-                color = PrimaryWhite,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = folder.formattedSummary,
-                color = TextMuted,
-                fontSize = 12.5.sp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlaylistsTabContent(
-    playlists: List<PlaylistWithItems>,
-    allVideos: List<VideoItem>,
-    openedPlaylistId: Long?,
-    onOpenPlaylist: (Long) -> Unit,
-    onClosePlaylist: () -> Unit,
-    onCreatePlaylistClick: () -> Unit,
-    onDeletePlaylist: (PlaylistEntity) -> Unit,
-    onVideoClick: (VideoItem) -> Unit,
-    onQuickMenu: (VideoItem) -> Unit,
-) {
-    val activePlaylist = playlists.firstOrNull { it.playlist.id == openedPlaylistId }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (activePlaylist != null) {
-            val videoByKey = remember(allVideos) { allVideos.associateBy { it.mediaKey } }
-            val matchedVideos = remember(activePlaylist, videoByKey) {
-                activePlaylist.items.mapNotNull { videoByKey[it.mediaKey] }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                GlassCircleButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back to playlists",
-                    onClick = onClosePlaylist,
-                    visualSize = 38.dp,
-                    iconSize = 18.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activePlaylist.playlist.name,
-                        color = PrimaryWhite,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (matchedVideos.size == 1) "1 video" else "${matchedVideos.size} videos",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-                GlassCircleButton(
-                    icon = Icons.Outlined.DeleteOutline,
-                    contentDescription = "Delete playlist",
-                    onClick = {
-                        onDeletePlaylist(activePlaylist.playlist)
-                        onClosePlaylist()
-                    },
-                    visualSize = 38.dp,
-                    iconSize = 18.dp,
-                )
-            }
-
-            if (matchedVideos.isEmpty()) {
-                EmptyGlassBanner(
-                    icon = Icons.Outlined.PlaylistPlay,
-                    title = "Playlist is empty",
-                    subtitle = "Tap ••• on any video card to add items here.",
-                )
-            } else {
-                matchedVideos.forEach { video ->
-                    VideoListRow(
-                        video = video,
-                        onClick = { onVideoClick(video) },
-                        onQuickMenu = { onQuickMenu(video) },
-                    )
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Your Playlists",
-                    color = PrimaryWhite,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Button(
-                    onClick = onCreatePlaylistClick,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryWhite,
-                        contentColor = OnPrimaryBlack,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "New",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-
-            if (playlists.isEmpty()) {
-                EmptyGlassBanner(
-                    icon = Icons.Outlined.PlaylistPlay,
-                    title = "No playlists yet",
-                    subtitle = "Create a real local playlist or add videos via the ••• card menu.",
-                )
-            } else {
-                val videoByKey = remember(allVideos) { allVideos.associateBy { it.mediaKey } }
-                playlists.forEach { entry ->
-                    val previews = entry.items.mapNotNull { videoByKey[it.mediaKey]?.contentUri }.take(4)
-                    val count = entry.items.size
-                    val interactionSource = remember { MutableInteractionSource() }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressScale(interactionSource, pressedScale = 0.98f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(SurfaceGlassSubtle)
-                            .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = { onOpenPlaylist(entry.playlist.id) },
-                            )
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        FolderMosaicThumbnail(
-                            previewUris = previews,
-                            contentDescription = entry.playlist.name,
-                            size = 56.dp,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = entry.playlist.name,
-                                color = PrimaryWhite,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = if (count == 1) "1 item" else "$count items",
-                                color = TextMuted,
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoListRow(
-    video: VideoItem,
-    onClick: () -> Unit,
-    onQuickMenu: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressScale(interactionSource, pressedScale = 0.985f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceGlassSubtle)
-            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .width(106.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF1A1A20)),
-        ) {
-            AsyncImage(
-                model = Uri.parse(video.contentUri),
-                contentDescription = video.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (video.progressFraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color(0x55FFFFFF)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(video.progressFraction.coerceAtLeast(0.05f))
-                            .height(3.dp)
-                            .background(XPlayThemeValues.tokens.accent),
-                    )
-                }
-            }
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = video.title,
-                color = PrimaryWhite,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = "${video.formattedSize} · ${video.formattedDuration}",
-                color = TextMuted,
-                fontSize = 12.sp,
-                maxLines = 1,
-            )
-        }
-
-        GlassCircleButton(
-            icon = Icons.Outlined.MoreHoriz,
-            contentDescription = "Quick actions",
-            onClick = onQuickMenu,
-            visualSize = 36.dp,
-            iconSize = 18.dp,
-            containerColor = Color.Transparent,
-            borderColor = Color.Transparent,
-            iconTint = TextSecondary,
-        )
-    }
-}
-
-@Composable
-private fun RecentVerticalVideoRow(
+private fun OpenMonthVideoRow(
     video: VideoItem,
     showTitle: Boolean,
     onClick: () -> Unit,
     onQuickMenu: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val metadataText = remember(video) {
-        buildList {
-            add(video.formattedSize)
-            video.resolutionBadge?.let { add(it) }
-            add(video.bucketName)
-        }.joinToString(" · ")
+    val context = LocalContext.current
+    val accent = XPlayThemeValues.tokens.accent
+    val interaction = remember { MutableInteractionSource() }
+
+    val imageRequest = remember(video.contentUri) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(video.contentUri))
+            .size(440, 248)
+            .crossfade(120)
+            .build()
+    }
+    val metaText = remember(video.resolutionBadge, video.formattedSize) {
+        listOfNotNull(video.resolutionBadge, video.formattedSize).joinToString(" | ")
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(interactionSource, pressedScale = 0.985f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceGlassSubtle)
-            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
+            .pressScale(interaction, pressedScale = 0.99f)
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
-            .padding(10.dp),
+            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Large rounded 16:9 thumbnail (~44% width)
         Box(
             modifier = Modifier
-                .width(120.dp)
+                .weight(0.44f)
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF1A1A20)),
+                .clip(RoundedCornerShape(10.dp))
+                .background(MatteSurface),
         ) {
             AsyncImage(
-                model = Uri.parse(video.contentUri),
+                model = imageRequest,
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            // Duration badge on thumbnail bottom-right
-            Box(
+            // Bottom-right duration pill with tiny play triangle
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 5.dp, bottom = if (video.progressFraction > 0f) 7.dp else 5.dp)
+                    .padding(end = 6.dp, bottom = if (video.progressFraction > 0f) 7.dp else 6.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color(0xC809090B))
                     .padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(11.dp),
+                )
                 Text(
                     text = video.formattedDuration,
                     color = PrimaryWhite,
@@ -1287,89 +974,322 @@ private fun RecentVerticalVideoRow(
             if (video.progressFraction > 0f) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color(0x55FFFFFF)),
+                        .height(2.5.dp)
+                        .background(Color(0x66FFFFFF)),
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(video.progressFraction.coerceAtLeast(0.05f))
-                            .height(3.dp)
-                            .background(XPlayThemeValues.tokens.accent),
+                            .fillMaxHeight()
+                            .fillMaxWidth(video.progressFraction.coerceIn(0.04f, 1f))
+                            .background(accent),
                     )
                 }
             }
         }
 
-        Column(modifier = Modifier.weight(1f)) {
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Right metadata stack directly on #09090B
+        Column(
+            modifier = Modifier.weight(0.56f),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             if (showTitle) {
                 Text(
-                    text = video.title,
+                    text = video.displayName,
                     color = PrimaryWhite,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    lineHeight = 18.sp,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
             }
             Text(
-                text = metadataText,
+                text = metaText,
                 color = TextMuted,
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(FolderPillSurface)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = video.bucketName,
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onQuickMenu,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = "Actions for ${video.title}",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
         }
-
-        GlassCircleButton(
-            icon = Icons.Outlined.MoreHoriz,
-            contentDescription = "Quick actions for ${video.title}",
-            onClick = onQuickMenu,
-            visualSize = 34.dp,
-            iconSize = 18.dp,
-            containerColor = Color.Transparent,
-            borderColor = Color.Transparent,
-            iconTint = TextSecondary,
-        )
     }
 }
 
 @Composable
-private fun EmptyGlassBanner(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
+private fun HomeVideoGridCard(
+    video: VideoItem,
+    showTitle: Boolean,
+    onClick: () -> Unit,
+    onQuickMenu: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val accent = XPlayThemeValues.tokens.accent
+    val interaction = remember { MutableInteractionSource() }
+    val imageRequest = remember(video.contentUri) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(video.contentUri))
+            .size(440, 248)
+            .crossfade(120)
+            .build()
+    }
+
     Column(
+        modifier = modifier
+            .pressScale(interaction, pressedScale = 0.98f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MatteSurface),
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 5.dp, bottom = if (video.progressFraction > 0f) 7.dp else 5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xC809090B))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = PrimaryWhite, modifier = Modifier.size(10.dp))
+                Text(video.formattedDuration, color = PrimaryWhite, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (video.progressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(Color(0x66FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(video.progressFraction.coerceIn(0.04f, 1f))
+                            .background(accent),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (showTitle) {
+                    Text(
+                        text = video.displayName,
+                        color = PrimaryWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = listOfNotNull(video.resolutionBadge, video.formattedSize).joinToString(" | "),
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+            IconButton(
+                onClick = onQuickMenu,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(Icons.Outlined.MoreVert, "Actions", tint = TextSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MatteFolderListRow(
+    folder: VideoFolderSummary,
+    onClick: () -> Unit,
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SurfaceGlass)
-            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = TextMuted,
-            modifier = Modifier.size(30.dp),
+        FolderMosaicThumbnail(
+            previewUris = folder.previewUris,
+            size = 56.dp,
         )
-        Text(
-            text = title,
-            color = PrimaryWhite,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            text = subtitle,
-            color = TextMuted,
-            fontSize = 12.5.sp,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = folder.bucketName,
+                color = PrimaryWhite,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = folder.formattedSummary,
+                color = TextMuted,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+            )
+        }
+    }
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = MatteHairline,
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
+}
+
+@Composable
+private fun MatteDrillHeader(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = PrimaryWhite)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = PrimaryWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = TextMuted, fontSize = 12.sp)
+        }
+    }
+    HorizontalDivider(thickness = 1.dp, color = MatteHairline)
+}
+
+@Composable
+private fun MatteEmptyHint(text: String) {
+    Text(
+        text = text,
+        color = TextMuted,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 28.dp),
+    )
+}
+
+@Composable
+private fun VideoSortSheet(
+    selected: VideoSortOrder,
+    onSelect: (VideoSortOrder) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val accent = XPlayThemeValues.tokens.accent
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF16161B),
+        contentColor = PrimaryWhite,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Sort videos by",
+                color = PrimaryWhite,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            VideoSortOrder.entries.forEach { order ->
+                val isSelected = order == selected
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) MatteTrack else Color.Transparent)
+                        .clickable { onSelect(order) }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = order.label,
+                        color = if (isSelected) accent else PrimaryWhite,
+                        fontSize = 14.5.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isSelected) {
+                        Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1381,302 +1301,162 @@ private fun HomePermissionEmptyView(
     isScanning: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val accent = XPlayThemeValues.tokens.accent
     Column(
         modifier = modifier
-            .background(XPlayThemeValues.tokens.canvas)
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 120.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(MatteSurface)
+                .border(1.dp, MatteHairline, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            XPlayWordmark()
+            Icon(Icons.Outlined.VideoLibrary, null, tint = accent, modifier = Modifier.size(28.dp))
         }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(SurfaceGlass)
-                .border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Spacer(modifier = Modifier.height(16.dp))
+        Text("Allow Local Video Access", color = PrimaryWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Grant storage permission to scan real video files directly from your device MediaStore.",
+            color = TextMuted,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(
+            onClick = onRequestPermission,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = PrimaryWhite, contentColor = OnPrimaryBlack),
+            modifier = Modifier.height(48.dp),
         ) {
-            Text(
-                text = "Local Media Access",
-                color = XPlayThemeValues.tokens.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Grant access to browse your real videos",
-                color = PrimaryWhite,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 27.sp,
-            )
-            Text(
-                text = "XPlay never shows mock or sample files. Allow storage permission to scan local folders directly from MediaStore.",
-                color = TextSecondary,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Button(
-                onClick = onRequestPermission,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryWhite,
-                    contentColor = OnPrimaryBlack,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-            ) {
-                Text(
-                    text = if (isScanning) "Scanning…" else "Allow Access",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.5.sp,
-                )
+            Text("Allow Access", fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(onClick = onOpenSettings) {
+                Text("Open Settings", color = TextSecondary)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                TextButton(onClick = onOpenSettings) {
-                    Text("Open Settings", color = TextSecondary, fontSize = 13.sp)
-                }
-                TextButton(onClick = onRescan) {
-                    Text("Retry Scan", color = TextMuted, fontSize = 13.sp)
-                }
+            TextButton(onClick = onRescan, enabled = !isScanning) {
+                Text("Rescan", color = TextSecondary)
             }
         }
-
-        Spacer(modifier = Modifier.height(1.dp))
     }
 }
 
 @Composable
 private fun HomeNoVideosView(
     onRescan: () -> Unit,
-    onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
-            .background(XPlayThemeValues.tokens.canvas)
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 120.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Icon(Icons.Outlined.VideoLibrary, null, tint = TextMuted, modifier = Modifier.size(44.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("No local videos found on this device", color = PrimaryWhite, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(modifier = Modifier.height(12.dp))
+        Button(
+            onClick = onRescan,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = PrimaryWhite, contentColor = OnPrimaryBlack),
+            modifier = Modifier.height(46.dp),
         ) {
-            XPlayWordmark()
-            Spacer(modifier = Modifier.weight(1f))
-            GlassCircleButton(
-                icon = Icons.Outlined.Search,
-                contentDescription = "Search",
-                onClick = onOpenSearch,
-            )
-            GlassCircleButton(
-                icon = Icons.Outlined.Folder,
-                contentDescription = "Rescan",
-                onClick = onRescan,
-            )
+            Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Refresh Scan", fontWeight = FontWeight.Bold)
         }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(SurfaceGlass)
-                .border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.VideoLibrary,
-                contentDescription = null,
-                tint = TextMuted,
-                modifier = Modifier.size(34.dp),
-            )
-            Text(
-                text = "No local videos found on this device",
-                color = PrimaryWhite,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "Add video files to your phone and tap refresh to scan them into XPlay.",
-                color = TextMuted,
-                fontSize = 13.sp,
-            )
-            Button(
-                onClick = onRescan,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryWhite,
-                    contentColor = OnPrimaryBlack,
-                ),
-                modifier = Modifier.height(48.dp),
-            ) {
-                Text(
-                    text = "Refresh Scan",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(1.dp))
     }
 }
 
 @Composable
-private fun LocalSearchOverlay(
+private fun HomeSearchOverlay(
     videos: List<VideoItem>,
-    folders: List<VideoFolderSummary>,
     onDismiss: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onQuickMenu: (VideoItem) -> Unit,
-    onFolderClick: (VideoFolderSummary) -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
+    val accent = XPlayThemeValues.tokens.accent
     var query by remember { mutableStateOf("") }
-
-    val matchingVideos = remember(query, videos) {
+    val matches = remember(query, videos) {
         val q = query.trim()
-        if (q.isEmpty()) videos.take(12)
+        if (q.isEmpty()) videos
         else videos.filter {
             it.title.contains(q, ignoreCase = true) ||
                 it.displayName.contains(q, ignoreCase = true) ||
                 it.bucketName.contains(q, ignoreCase = true)
         }
     }
-    val matchingFolders = remember(query, folders) {
-        val q = query.trim()
-        if (q.isEmpty()) emptyList()
-        else folders.filter { it.bucketName.contains(q, ignoreCase = true) }
-    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(XPlayThemeValues.tokens.canvas.copy(alpha = 0.98f))
+            .background(XPlayThemeValues.tokens.canvas)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .imePadding(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close search", tint = PrimaryWhite)
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text("Search videos or folders…", color = TextMuted, fontSize = 14.sp) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                    )
-                },
+                singleLine = true,
                 trailingIcon = if (query.isNotEmpty()) {
                     {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Clear",
-                            tint = TextSecondary,
-                            modifier = Modifier.clickable { query = "" },
-                        )
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Outlined.Close, "Clear", tint = TextMuted)
+                        }
                     }
                 } else {
                     null
                 },
-                singleLine = true,
-                shape = CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = BorderGlassControl,
-                    unfocusedBorderColor = BorderGlass,
-                    focusedContainerColor = SurfaceGlassControl,
-                    unfocusedContainerColor = SurfaceGlassSubtle,
+                    focusedBorderColor = PrimaryWhite,
+                    unfocusedBorderColor = MatteHairline,
                     focusedTextColor = PrimaryWhite,
                     unfocusedTextColor = PrimaryWhite,
-                    cursorColor = XPlayThemeValues.tokens.accent,
+                    cursorColor = accent,
                 ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f),
             )
-            GlassCircleButton(
-                icon = Icons.Outlined.Close,
-                contentDescription = "Close search",
-                onClick = onDismiss,
-                visualSize = 42.dp,
-            )
         }
-
+        HorizontalDivider(thickness = 1.dp, color = MatteHairline)
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(vertical = 8.dp),
         ) {
-            if (matchingFolders.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Folders",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                items(matchingFolders, key = { "f_${it.bucketId}" }) { folder ->
-                    FolderBrowserRow(
-                        folder = folder,
-                        onClick = { onFolderClick(folder) },
-                    )
-                }
-            }
-
-            item {
-                Text(
-                    text = if (query.isBlank()) "Recent Videos" else "Videos (${matchingVideos.size})",
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+            items(
+                items = matches,
+                key = { "sr_${it.mediaKey}" },
+                contentType = { "video_open_row" },
+            ) { video ->
+                OpenMonthVideoRow(
+                    video = video,
+                    showTitle = true,
+                    onClick = { onVideoClick(video) },
+                    onQuickMenu = { onQuickMenu(video) },
                 )
-            }
-
-            if (matchingVideos.isEmpty()) {
-                item {
-                    Text(
-                        text = "No matching local videos.",
-                        color = TextMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                }
-            } else {
-                items(matchingVideos, key = { it.mediaKey }) { video ->
-                    VideoListRow(
-                        video = video,
-                        onClick = { onVideoClick(video) },
-                        onQuickMenu = { onQuickMenu(video) },
-                    )
-                }
             }
         }
     }
@@ -1684,50 +1464,37 @@ private fun LocalSearchOverlay(
 
 @Composable
 private fun CreatePlaylistDialog(
-    onDismiss: () -> Unit,
     onCreate: (String) -> Unit,
+    onDismiss: () -> Unit,
 ) {
+    val accent = XPlayThemeValues.tokens.accent
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceGlassSheet,
+        containerColor = MatteSurface,
         titleContentColor = PrimaryWhite,
-        textContentColor = TextSecondary,
-        title = {
-            Text(
-                text = "New Playlist",
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-            )
-        },
+        title = { Text("New Playlist", fontWeight = FontWeight.Bold) },
         text = {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                placeholder = { Text("Favorites, Weekend…", color = TextMuted) },
+                placeholder = { Text("Favorites, Travel…", color = TextMuted) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = PrimaryWhite,
-                    unfocusedBorderColor = BorderGlassControl,
+                    unfocusedBorderColor = MatteHairline,
                     focusedTextColor = PrimaryWhite,
                     unfocusedTextColor = PrimaryWhite,
-                    cursorColor = XPlayThemeValues.tokens.accent,
+                    cursorColor = accent,
                 ),
-                modifier = Modifier.fillMaxWidth(),
             )
         },
         confirmButton = {
-            Button(
-                onClick = { onCreate(name.trim()) },
+            TextButton(
                 enabled = name.isNotBlank(),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryWhite,
-                    contentColor = OnPrimaryBlack,
-                ),
+                onClick = { onCreate(name.trim()) },
             ) {
-                Text("Create", fontWeight = FontWeight.Bold)
+                Text("Create", color = accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

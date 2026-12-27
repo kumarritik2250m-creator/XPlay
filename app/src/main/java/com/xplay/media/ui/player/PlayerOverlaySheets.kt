@@ -44,7 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.AccentRed
+import com.xplay.media.ui.theme.XPlayThemeValues
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
@@ -201,7 +201,7 @@ fun TrackSelectorSheet(
             // Audio Tracks Section
             Text(
                 text = "Audio Track",
-                color = AccentRed,
+                color = XPlayThemeValues.tokens.accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -240,12 +240,12 @@ fun TrackSelectorSheet(
                     Icon(
                         imageVector = Icons.Outlined.Subtitles,
                         contentDescription = null,
-                        tint = AccentRed,
+                        tint = XPlayThemeValues.tokens.accent,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = "Subtitles",
-                        color = AccentRed,
+                        color = XPlayThemeValues.tokens.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -344,7 +344,7 @@ private fun TrackOptionRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = "Selected",
-                tint = AccentRed,
+                tint = XPlayThemeValues.tokens.accent,
                 modifier = Modifier.size(18.dp),
             )
         }

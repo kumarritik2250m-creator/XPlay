@@ -156,11 +156,32 @@ data class ManagedFolderEntry(
         }
 }
 
+enum class VideoSortOrder(val key: String, val label: String) {
+    DATE_NEWEST("DATE_NEWEST", "Date (Newest)"),
+    DATE_OLDEST("DATE_OLDEST", "Date (Oldest)"),
+    NAME_ASC("NAME_ASC", "Name (A–Z)"),
+    SIZE_DESC("SIZE_DESC", "Size (Largest)"),
+    DURATION_DESC("DURATION_DESC", "Duration (Longest)");
+
+    companion object {
+        fun fromKey(key: String?): VideoSortOrder =
+            entries.firstOrNull { it.key == key } ?: DATE_NEWEST
+    }
+}
+
+data class VideoMonthGroup(
+    val monthKey: String,
+    val label: String,
+    val videos: List<VideoItem>,
+)
+
 data class MediaScanState(
     val hasVideoPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val isScanning: Boolean = false,
     val videos: List<VideoItem> = emptyList(),
+    val sortedVideos: List<VideoItem> = emptyList(),
+    val sortedVideoMonthGroups: List<VideoMonthGroup> = emptyList(),
     val audioTracks: List<AudioItem> = emptyList(),
     val allVideosRaw: List<VideoItem> = emptyList(),
     val allAudioRaw: List<AudioItem> = emptyList(),

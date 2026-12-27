@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.flow.StateFlow
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.MediaFormatters
@@ -268,7 +269,7 @@ fun MusicScreen(
             ) {
                 // Featured Hero (~36% height) with embedded top bar
                 if (featuredTrack != null) {
-                    item(key = "music_hero") {
+                    item(key = "music_hero", contentType = "music_hero") {
                         MusicHeroSection(
                             track = featuredTrack,
                             heroHeight = heroHeight,
@@ -293,7 +294,7 @@ fun MusicScreen(
                 }
 
                 // 3-Tab bar (Tracks | Artists | Albums) + right-aligned All Audio dropdown pill
-                item(key = "music_tabs") {
+                item(key = "music_tabs", contentType = "music_tabs") {
                     MusicTabsAndFilterRow(
                         selectedTab = selectedTab,
                         onSelectTab = { tab ->
@@ -313,7 +314,7 @@ fun MusicScreen(
                 }
 
                 // Tab body
-                item(key = "music_tab_body") {
+                item(key = "music_tab_body", contentType = "music_tab_body") {
                     AnimatedContent(
                         targetState = selectedTab,
                         transitionSpec = {
@@ -570,8 +571,16 @@ private fun MusicHeroSection(
         )
 
         if (artworkUri != null) {
+            val ctx = LocalContext.current
+            val heroModel = remember(ctx, artworkUri) {
+                ImageRequest.Builder(ctx)
+                    .data(artworkUri)
+                    .size(800, 500)
+                    .crossfade(120)
+                    .build()
+            }
             AsyncImage(
-                model = artworkUri,
+                model = heroModel,
                 contentDescription = track.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
@@ -1026,8 +1035,16 @@ private fun MusicTrackRow(
                 modifier = Modifier.size(20.dp),
             )
             if (artworkUri != null) {
+                val ctx = LocalContext.current
+                val artModel = remember(ctx, artworkUri) {
+                    ImageRequest.Builder(ctx)
+                        .data(artworkUri)
+                        .size(138, 138)
+                        .crossfade(120)
+                        .build()
+                }
                 AsyncImage(
-                    model = artworkUri,
+                    model = artModel,
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1109,8 +1126,16 @@ private fun GroupBrowserRow(
                 modifier = Modifier.size(22.dp),
             )
             if (artworkUri != null) {
+                val ctx = LocalContext.current
+                val groupArtModel = remember(ctx, artworkUri) {
+                    ImageRequest.Builder(ctx)
+                        .data(artworkUri)
+                        .size(144, 144)
+                        .crossfade(120)
+                        .build()
+                }
                 AsyncImage(
-                    model = artworkUri,
+                    model = groupArtModel,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
