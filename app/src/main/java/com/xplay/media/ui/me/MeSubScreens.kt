@@ -788,8 +788,19 @@ fun CleanSubScreen(
 ) {
     val context = LocalContext.current
     val accent = XPlayThemeValues.tokens.accent
-    val storage = remember { readDeviceStorageStats() }
-    var cacheBytes by remember { mutableLongStateOf(measureCoilCacheBytes(context.cacheDir)) }
+    var storage by remember { mutableStateOf(DeviceStorageStats(1L, 0L, 0L, 0)) }
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val loadedStorage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            readDeviceStorageStats()
+        }
+        val loadedCache = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            measureCoilCacheBytes(context.cacheDir)
+        }
+        storage = loadedStorage
+        cacheBytes = loadedCache
+    }
 
     val largeVideos = remember(scanState.allVideosRaw) {
         scanState.allVideosRaw.filter { it.sizeBytes >= 100L * 1024L * 1024L }.sortedByDescending { it.sizeBytes }

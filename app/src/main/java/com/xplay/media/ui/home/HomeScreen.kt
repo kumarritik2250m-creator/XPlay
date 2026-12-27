@@ -58,6 +58,8 @@ import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.ViewCarousel
+import androidx.compose.material.icons.outlined.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -147,7 +149,14 @@ fun HomeScreen(
     hasMiniPlayer: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("xplay_ui_prefs", android.content.Context.MODE_PRIVATE)
+    }
     var selectedTab by remember { mutableStateOf(HomeSubTab.RECENT) }
+    var recentLayoutVertical by remember {
+        mutableStateOf(uiPrefs.getBoolean("recent_layout_vertical", false))
+    }
     var selectedFolderFilterId by remember { mutableStateOf<String?>(null) }
     var openedFolderId by remember { mutableStateOf<String?>(null) }
     var openedPlaylistId by remember { mutableStateOf<Long?>(null) }
@@ -223,7 +232,7 @@ fun HomeScreen(
                     }
                 }
 
-                // Tabs row: Recent | Folders | Playlists + right-aligned All Folders dropdown pill
+                // Tabs row: Recent | Folders | Playlists + All Folders pill + Horizontal/Vertical toggle
                 item(key = "tabs") {
                     HomeTabsAndFilterRow(
                         selectedTab = selectedTab,
@@ -242,6 +251,12 @@ fun HomeScreen(
                             }
                         },
                         showDropdown = selectedTab == HomeSubTab.RECENT,
+                        isVerticalLayout = recentLayoutVertical,
+                        onToggleLayout = {
+                            val next = !recentLayoutVertical
+                            recentLayoutVertical = next
+                            uiPrefs.edit().putBoolean("recent_layout_vertical", next).apply()
+                        },
                         modifier = Modifier.padding(top = 12.dp, bottom = 14.dp),
                     )
                 }
@@ -263,6 +278,7 @@ fun HomeScreen(
                                     folders = scanState.videoFolders,
                                     carouselCardWidth = carouselCardWidth,
                                     showVideoName = showVideoName,
+                                    isVerticalLayout = recentLayoutVertical,
                                     onVideoClick = onOpenVideoDetail,
                                     onQuickMenu = onQuickMenu,
                                     onSeeAllFolders = {
@@ -599,6 +615,8 @@ private fun HomeTabsAndFilterRow(
     selectedFolderId: String?,
     onSelectFolder: (String?) -> Unit,
     showDropdown: Boolean,
+    isVerticalLayout: Boolean,
+    onToggleLayout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -630,7 +648,7 @@ private fun HomeTabsAndFilterRow(
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomeSubTab.entries.forEach { tab ->
@@ -659,7 +677,7 @@ private fun HomeTabsAndFilterRow(
                     }
                 }
 
-                // 2.dp #E50914 spring-animated active underline
+                // 2.dp accent spring-animated active underline
                 if (activeMetrics != null) {
                     Box(
                         modifier = Modifier
@@ -674,13 +692,36 @@ private fun HomeTabsAndFilterRow(
             }
 
             if (showDropdown) {
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 FolderDropdownPill(
                     selectedLabel = selectedFolderLabel,
                     folders = folders,
                     selectedFolderId = selectedFolderId,
                     onSelectFolder = onSelectFolder,
                 )
+                Spacer(modifier = Modifier.width(6.dp))
+                val toggleInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .pressScale(toggleInteraction, pressedScale = 0.92f)
+                        .clip(CircleShape)
+                        .background(SurfaceGlassControl)
+                        .border(1.dp, BorderGlassControl, CircleShape)
+                        .clickable(
+                            interactionSource = toggleInteraction,
+                            indication = null,
+                            onClick = onToggleLayout,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isVerticalLayout) Icons.Outlined.ViewCarousel else Icons.Outlined.ViewList,
+                        contentDescription = if (isVerticalLayout) "Switch to horizontal carousel" else "Switch to vertical list",
+                        tint = PrimaryWhite,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
@@ -694,6 +735,7 @@ private fun RecentTabContent(
     folders: List<VideoFolderSummary>,
     carouselCardWidth: Dp,
     showVideoName: Boolean,
+    isVerticalLayout: Boolean,
     onVideoClick: (VideoItem) -> Unit,
     onQuickMenu: (VideoItem) -> Unit,
     onSeeAllFolders: () -> Unit,
@@ -718,6 +760,22 @@ private fun RecentTabContent(
                     color = TextMuted,
                     fontSize = 13.sp,
                 )
+            }
+        } else if (isVerticalLayout) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                videos.forEach { video ->
+                    RecentVerticalVideoRow(
+                        video = video,
+                        showTitle = showVideoName,
+                        onClick = { onVideoClick(video) },
+                        onQuickMenu = { onQuickMenu(video) },
+                    )
+                }
             }
         } else {
             LazyRow(
@@ -1156,6 +1214,121 @@ private fun VideoListRow(
             contentDescription = "Quick actions",
             onClick = onQuickMenu,
             visualSize = 36.dp,
+            iconSize = 18.dp,
+            containerColor = Color.Transparent,
+            borderColor = Color.Transparent,
+            iconTint = TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun RecentVerticalVideoRow(
+    video: VideoItem,
+    showTitle: Boolean,
+    onClick: () -> Unit,
+    onQuickMenu: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val metadataText = remember(video) {
+        buildList {
+            add(video.formattedSize)
+            video.resolutionBadge?.let { add(it) }
+            add(video.bucketName)
+        }.joinToString(" · ")
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(interactionSource, pressedScale = 0.985f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceGlassSubtle)
+            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(120.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1A1A20)),
+        ) {
+            AsyncImage(
+                model = Uri.parse(video.contentUri),
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Duration badge on thumbnail bottom-right
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 5.dp, bottom = if (video.progressFraction > 0f) 7.dp else 5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xC809090B))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = video.formattedDuration,
+                    color = PrimaryWhite,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+            if (video.progressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color(0x55FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(video.progressFraction.coerceAtLeast(0.05f))
+                            .height(3.dp)
+                            .background(XPlayThemeValues.tokens.accent),
+                    )
+                }
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            if (showTitle) {
+                Text(
+                    text = video.title,
+                    color = PrimaryWhite,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 18.sp,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            Text(
+                text = metadataText,
+                color = TextMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        GlassCircleButton(
+            icon = Icons.Outlined.MoreHoriz,
+            contentDescription = "Quick actions for ${video.title}",
+            onClick = onQuickMenu,
+            visualSize = 34.dp,
             iconSize = 18.dp,
             containerColor = Color.Transparent,
             borderColor = Color.Transparent,

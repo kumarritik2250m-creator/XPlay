@@ -69,6 +69,9 @@ class AudioPlaybackController(private val appContext: Context) {
     private val _state = MutableStateFlow(AudioPlaybackUiState())
     val state: StateFlow<AudioPlaybackUiState> = _state.asStateFlow()
 
+    private val _hasActiveItem = MutableStateFlow(false)
+    val hasActiveItem: StateFlow<Boolean> = _hasActiveItem.asStateFlow()
+
     val sleepTimerState: StateFlow<SleepTimerState> = SleepTimerManager.state
 
     private val playerListener = object : Player.Listener {
@@ -273,6 +276,7 @@ class AudioPlaybackController(private val appContext: Context) {
         }
         stopProgressPolling()
         _state.value = AudioPlaybackUiState()
+        if (_hasActiveItem.value) _hasActiveItem.value = false
     }
 
     fun setSleepTimer(option: SleepTimerOption) {
@@ -302,6 +306,7 @@ class AudioPlaybackController(private val appContext: Context) {
                 isShuffleEnabled = ctrl.shuffleModeEnabled,
                 repeatMode = ctrl.repeatMode,
             )
+            if (_hasActiveItem.value) _hasActiveItem.value = false
             return
         }
         val queueSnapshot = buildList {
@@ -338,5 +343,6 @@ class AudioPlaybackController(private val appContext: Context) {
             currentIndex = ctrl.currentMediaItemIndex,
             queue = queueSnapshot,
         )
+        if (!_hasActiveItem.value) _hasActiveItem.value = true
     }
 }

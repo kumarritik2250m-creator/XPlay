@@ -99,6 +99,7 @@ enum class MeAction {
 @Composable
 fun MeScreen(
     scanState: MediaScanState,
+    storageStats: DeviceStorageStats,
     onRescanClick: () -> Unit,
     onAction: (MeAction) -> Unit,
     modifier: Modifier = Modifier,
@@ -106,7 +107,6 @@ fun MeScreen(
     val canvas = XPlayThemeValues.tokens.canvas
     val accent = XPlayThemeValues.tokens.accent
 
-    val storageStats = remember(scanState.lastScannedAtMs) { readDeviceStorageStats() }
     val videoBytes = scanState.totalVideoBytes
     val audioBytes = scanState.totalAudioBytes
     val totalMediaBytes = scanState.totalMediaBytes
@@ -114,16 +114,21 @@ fun MeScreen(
     val videoFrac = if (totalMediaBytes > 0L) (videoBytes.toFloat() / denom).coerceIn(0.03f, 0.97f) else 0f
     val audioFrac = if (totalMediaBytes > 0L) (audioBytes.toFloat() / denom).coerceIn(0f, 1f - videoFrac) else 0f
 
-    val infiniteTransition = rememberInfiniteTransition(label = "rescanSpin")
-    val spinAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "rescanAngle",
-    )
+    val spinAngle = if (scanState.isScanning) {
+        val infiniteTransition = rememberInfiniteTransition(label = "rescanSpin")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "rescanAngle",
+        )
+        animated
+    } else {
+        0f
+    }
 
     LazyColumn(
         modifier = modifier
@@ -153,7 +158,7 @@ fun MeScreen(
                             tint = PrimaryWhite,
                             modifier = Modifier
                                 .size(23.dp)
-                                .rotate(if (scanState.isScanning) spinAngle else 0f),
+                                .rotate(spinAngle),
                         )
                     }
                     IconButton(onClick = { onAction(MeAction.SETTINGS) }) {

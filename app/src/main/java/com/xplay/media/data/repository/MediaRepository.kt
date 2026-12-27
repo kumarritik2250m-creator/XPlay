@@ -56,6 +56,9 @@ class MediaRepository(
     private val _state = MutableStateFlow(MediaScanState())
     val state: StateFlow<MediaScanState> = _state.asStateFlow()
 
+    private val _storageStats = MutableStateFlow(com.xplay.media.ui.me.DeviceStorageStats(1L, 0L, 0L, 0))
+    val storageStats: StateFlow<com.xplay.media.ui.me.DeviceStorageStats> = _storageStats.asStateFlow()
+
     val playlists: Flow<List<PlaylistWithItems>> =
         database.playlistDao().observePlaylistsWithItems()
 
@@ -74,7 +77,10 @@ class MediaRepository(
     private var observerJob: Job? = null
 
     init {
-        scope.launch { ensureDefaultPrefs() }
+        scope.launch {
+            ensureDefaultPrefs()
+            _storageStats.value = com.xplay.media.ui.me.readDeviceStorageStats()
+        }
 
         scope.launch {
             combine(
@@ -280,6 +286,7 @@ class MediaRepository(
                     errorMessage = null,
                 )
             }
+            _storageStats.value = com.xplay.media.ui.me.readDeviceStorageStats()
         } catch (t: Throwable) {
             metaState.update {
                 it.copy(

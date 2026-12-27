@@ -87,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -99,7 +100,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.StateFlow
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaScanState
@@ -158,7 +161,7 @@ private data class AlbumGroup(
 @Composable
 fun MusicScreen(
     scanState: MediaScanState,
-    audioState: AudioPlaybackUiState,
+    audioStateFlow: StateFlow<AudioPlaybackUiState>,
     sleepTimerState: SleepTimerState,
     onRequestPermission: () -> Unit,
     onPlayTrack: (AudioItem, List<AudioItem>) -> Unit,
@@ -174,6 +177,7 @@ fun MusicScreen(
 ) {
     val context = LocalContext.current
     val canvas = XPlayThemeValues.tokens.canvas
+    val audioState by audioStateFlow.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
     var selectedFolder by remember { mutableStateOf<String?>(null) } // null = All Audio
     var openedArtistName by remember { mutableStateOf<String?>(null) }
@@ -550,12 +554,12 @@ private fun MusicHeroSection(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(heroHeight),
+            .heightIn(min = maxOf(heroHeight, 320.dp)),
     ) {
         // Atmospheric dark gradient fallback always beneath album art
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color(0xFF1D222B),
@@ -570,7 +574,7 @@ private fun MusicHeroSection(
                 model = artworkUri,
                 contentDescription = track.title,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
         }
 
@@ -587,10 +591,10 @@ private fun MusicHeroSection(
                 ),
         )
 
-        // Multi-stop vertical bottom scrim melting seamlessly into #09090B
+        // Multi-stop vertical bottom scrim melting seamlessly into canvas
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
@@ -602,7 +606,7 @@ private fun MusicHeroSection(
                 ),
         )
 
-        // Top bar: XPlay• + Search + Sleep Timer moon-clock (compact dark pill badge when active)
+        // Top bar (XPlay• + Search + Sleep Timer)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -651,11 +655,13 @@ private fun MusicHeroSection(
             }
         }
 
-        // Lower hero metadata & action row
+        // Lower hero metadata & action row with guaranteed clearance below the top bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomStart)
+                .statusBarsPadding()
+                .padding(top = 72.dp)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 12.dp),
         ) {
@@ -1171,19 +1177,20 @@ private fun DrilldownHeader(
 }
 
 /**
- * Floating smoked-glass Now-Playing Mini-Player Bar matching design_refs/04_music_screen.png:
- * 14.dp radius, Color(0xEB141418), 1.dp rgba(255,255,255,0.14) border, rounded-square art,
- * white title over muted artist, white Play/Pause + Next icons, and razor-thin #E50914
- * progress bar along its bottom edge.
+ * Floating opaque Now-Playing Mini-Player Bar:
+ * Solid #16161B fill (zero bleed-through), crisp 1.dp #2A2A32 border, subtle elevation,
+ * rounded-square art, white title over muted artist, white Play/Pause + Next icons,
+ * and razor-thin theme-accent progress bar along its bottom edge.
  */
 @Composable
 fun FloatingAudioMiniPlayer(
-    audioState: AudioPlaybackUiState,
+    audioStateFlow: StateFlow<AudioPlaybackUiState>,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onClickBar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val audioState by audioStateFlow.collectAsStateWithLifecycle()
     val barInteraction = remember { MutableInteractionSource() }
     val playInteraction = remember { MutableInteractionSource() }
     val nextInteraction = remember { MutableInteractionSource() }
@@ -1193,9 +1200,15 @@ fun FloatingAudioMiniPlayer(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .padding(bottom = 8.dp)
+            .shadow(
+                elevation = 10.dp,
+                shape = RoundedCornerShape(14.dp),
+                ambientColor = Color.Black.copy(alpha = 0.65f),
+                spotColor = Color.Black.copy(alpha = 0.65f),
+            )
             .clip(RoundedCornerShape(14.dp))
-            .background(SurfaceGlassMiniPlayer)
-            .border(1.dp, BorderGlassMiniPlayer, RoundedCornerShape(14.dp))
+            .background(Color(0xFF16161B))
+            .border(1.dp, Color(0xFF2A2A32), RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = barInteraction,
                 indication = null,

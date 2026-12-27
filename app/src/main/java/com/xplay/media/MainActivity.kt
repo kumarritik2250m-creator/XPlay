@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -402,13 +403,13 @@ private fun XPlayRootShell(
     val canvas = XPlayThemeValues.tokens.canvas
 
     val scanState by repository.state.collectAsStateWithLifecycle()
+    val storageStats by repository.storageStats.collectAsStateWithLifecycle()
     val playlists by repository.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
     val trashItems by repository.trashItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val vaultItems by repository.vaultItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val historyItems by repository.historyItems.collectAsStateWithLifecycle(initialValue = emptyList())
-    val audioState by audioController.state.collectAsStateWithLifecycle()
+    val hasActiveAudio by audioController.hasActiveItem.collectAsStateWithLifecycle()
     val sleepTimerState by audioController.sleepTimerState.collectAsStateWithLifecycle()
-    val eqState by equalizerManager.state.collectAsStateWithLifecycle()
     val extractionTasks by audioExtractor.tasks.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
@@ -422,8 +423,8 @@ private fun XPlayRootShell(
 
     var quickMenuVideo by remember { mutableStateOf<VideoItem?>(null) }
     var playlistTarget by remember { mutableStateOf<PlaylistTarget?>(null) }
-    var showEqualizerSheet by remember { mutableStateOf(false) }
-    var showNowPlayingSheet by remember { mutableStateOf(false) }
+    var showEqualizerSheet by rememberSaveable { mutableStateOf(false) }
+    var showNowPlayingSheet by rememberSaveable { mutableStateOf(false) }
     var showThemeSheet by remember { mutableStateOf(false) }
     var isVaultBusy by remember { mutableStateOf(false) }
     var permissionRequested by remember { mutableStateOf(false) }
@@ -496,7 +497,7 @@ private fun XPlayRootShell(
     }
 
     fun launchVideoPlayer(video: VideoItem, startInPip: Boolean = false) {
-        if (audioState.isPlaying) {
+        if (audioController.state.value.isPlaying) {
             audioController.togglePlayPause()
         }
         enterPipOnLaunch = startInPip
@@ -648,7 +649,7 @@ private fun XPlayRootShell(
         !isInPipMode
 
     val showMiniPlayer = isRootVisible &&
-        audioState.hasActiveItem &&
+        hasActiveAudio &&
         (selectedDestination == XPlayDestination.VIDEOS || selectedDestination == XPlayDestination.MUSIC)
 
     Box(
@@ -692,8 +693,8 @@ private fun XPlayRootShell(
                 AnimatedContent(
                     targetState = selectedDestination,
                     transitionSpec = {
-                        fadeIn(tween(180, easing = XPlayEaseOutStrong)) togetherWith
-                            fadeOut(tween(120, easing = XPlayEaseOutStrong))
+                        fadeIn(tween(100, easing = XPlayEaseOutStrong)) togetherWith
+                            fadeOut(tween(70, easing = XPlayEaseOutStrong))
                     },
                     label = "rootDestination",
                 ) { destination ->
@@ -742,7 +743,7 @@ private fun XPlayRootShell(
                         XPlayDestination.MUSIC -> {
                             MusicScreen(
                                 scanState = scanState,
-                                audioState = audioState,
+                                audioStateFlow = audioController.state,
                                 sleepTimerState = sleepTimerState,
                                 onRequestPermission = {
                                     permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
@@ -768,8 +769,9 @@ private fun XPlayRootShell(
                                 },
                                 onTogglePlayPause = { audioController.togglePlayPause() },
                                 onToggleShuffle = {
+                                    val wasEnabled = audioController.state.value.isShuffleEnabled
                                     audioController.toggleShuffle()
-                                    showInfo(if (!audioState.isShuffleEnabled) "Shuffle enabled." else "Shuffle off.")
+                                    showInfo(if (!wasEnabled) "Shuffle enabled." else "Shuffle off.")
                                 },
                                 onEqualizerClick = { showEqualizerSheet = true },
                                 onSelectSleepTimer = { option ->
@@ -838,6 +840,7 @@ private fun XPlayRootShell(
                         XPlayDestination.ME -> {
                             MeScreen(
                                 scanState = scanState,
+                                storageStats = storageStats,
                                 onRescanClick = {
                                     repository.rescan()
                                     showInfo("Rescanning local MediaStore…")
@@ -867,12 +870,12 @@ private fun XPlayRootShell(
                 // Now-Playing Mini-Player Bar sitting 8.dp above the docked universal bottom bar
                 AnimatedVisibility(
                     visible = showMiniPlayer,
-                    enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
-                    exit = fadeOut(tween(140, easing = XPlayEaseOutStrong)),
+                    enter = fadeIn(tween(140, easing = XPlayEaseOutStrong)),
+                    exit = fadeOut(tween(100, easing = XPlayEaseOutStrong)),
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
                     FloatingAudioMiniPlayer(
-                        audioState = audioState,
+                        audioStateFlow = audioController.state,
                         onTogglePlayPause = { audioController.togglePlayPause() },
                         onNext = { audioController.skipNext() },
                         onClickBar = { showNowPlayingSheet = true },
@@ -1163,7 +1166,7 @@ private fun XPlayRootShell(
         // Real 5-band Equalizer & Bass Boost Sheet
         if (showEqualizerSheet) {
             AudioEqualizerSheet(
-                eqState = eqState,
+                eqStateFlow = equalizerManager.state,
                 onToggleEnabled = { equalizerManager.setEnabled(it) },
                 onSelectPreset = { equalizerManager.applyPreset(it) },
                 onBandChange = { idx, frac -> equalizerManager.setBandLevel(idx, frac) },
@@ -1172,10 +1175,11 @@ private fun XPlayRootShell(
             )
         }
 
-        // Expanded Now-Playing Audio Sheet (Seek, Repeat/Shuffle, Speed, Queue)
+        // Expanded Now-Playing Audio Sheet (Seek, Repeat/Shuffle, Speed, inline Queue & EQ)
         if (showNowPlayingSheet) {
             ExpandedNowPlayingSheet(
-                audioState = audioState,
+                audioStateFlow = audioController.state,
+                eqStateFlow = equalizerManager.state,
                 onSeekTo = { audioController.seekTo(it) },
                 onTogglePlayPause = { audioController.togglePlayPause() },
                 onPrevious = { audioController.skipPrevious() },
@@ -1184,10 +1188,10 @@ private fun XPlayRootShell(
                 onToggleRepeat = { audioController.toggleRepeatMode() },
                 onSelectSpeed = { audioController.setPlaybackSpeed(it) },
                 onSelectQueueItem = { audioController.jumpToQueueIndex(it) },
-                onOpenEqualizer = {
-                    showNowPlayingSheet = false
-                    showEqualizerSheet = true
-                },
+                onToggleEqEnabled = { equalizerManager.setEnabled(it) },
+                onSelectEqPreset = { equalizerManager.applyPreset(it) },
+                onEqBandChange = { idx, frac -> equalizerManager.setBandLevel(idx, frac) },
+                onBassBoostChange = { equalizerManager.setBassBoost(it) },
                 onDismiss = { showNowPlayingSheet = false },
             )
         }
