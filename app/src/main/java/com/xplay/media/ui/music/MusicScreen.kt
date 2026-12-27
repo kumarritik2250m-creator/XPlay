@@ -125,6 +125,7 @@ import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.BorderGlassMiniPlayer
 import com.xplay.media.ui.theme.DividerSubtle
+import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.OnWhiteMuted
 import com.xplay.media.ui.theme.PrimaryWhite
