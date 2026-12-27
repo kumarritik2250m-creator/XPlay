@@ -125,6 +125,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -610,8 +611,17 @@ fun FullScreenVideoPlayer(
             userPrefs.autoResumeEnabled && video.isResumable && video.progressMs > 1_500L -> video.progressMs
             else -> 0L
         }
+        val isHlsStream = (video.contentUri.startsWith("http://", ignoreCase = true) ||
+            video.contentUri.startsWith("https://", ignoreCase = true)) && (
+            video.mimeType.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true) ||
+                video.mimeType.equals("application/vnd.apple.mpegurl", ignoreCase = true) ||
+                video.contentUri.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            )
         val mediaItem = MediaItem.Builder()
             .setUri(Uri.parse(video.contentUri))
+            .apply {
+                if (isHlsStream) setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
             .setSubtitleConfigurations(externalSubtitles)
             .build()
         exoPlayer.volume = if (isMuted) 0f else if (isNightMode) 0.72f else 1f

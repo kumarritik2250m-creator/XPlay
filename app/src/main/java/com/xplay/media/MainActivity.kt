@@ -19,7 +19,6 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Rational
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -75,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xplay.media.data.db.TrashItemEntity
 import com.xplay.media.data.db.UserPrefsEntity
@@ -106,7 +106,9 @@ import com.xplay.media.ui.me.MeAction
 import com.xplay.media.ui.me.MeScreen
 import com.xplay.media.ui.me.MediaManageSubScreen
 import com.xplay.media.ui.me.Mp3ConverterSubScreen
+import com.xplay.media.ui.me.NetworkStreamScreen
 import com.xplay.media.ui.me.PlaylistsManagerSubScreen
+import com.xplay.media.ui.me.RecentStreamsCodec
 import com.xplay.media.ui.me.RecycleBinSubScreen
 import com.xplay.media.ui.me.ThemePickerSheet
 import com.xplay.media.ui.music.AudioEqualizerSheet
@@ -124,6 +126,7 @@ import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.XPlayTheme
 import com.xplay.media.ui.theme.XPlayThemeValues
 import com.xplay.media.ui.vault.VaultScreen
+import com.xplay.media.ui.vault.VaultUnlockMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,6 +140,7 @@ private sealed interface OverlayRoute {
     data object History : OverlayRoute
     data object Clean : OverlayRoute
     data object Playlists : OverlayRoute
+    data object NetworkStream : OverlayRoute
     data object RecycleBin : OverlayRoute
     data object HelpFeedback : OverlayRoute
     data object About : OverlayRoute
@@ -166,7 +170,7 @@ private data class ExternalMediaEvent(
  * - Settings Hub (06_settings_hub.png) + Video Settings (07_video_settings.png) + all sub-screens
  * - Full-Screen FFmpeg Gesture Video Player + Native PiP Floating Window
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val repository by lazy { (application as XPlayApp).mediaRepository }
     private val audioController by lazy { (application as XPlayApp).audioController }
@@ -176,7 +180,7 @@ class MainActivity : ComponentActivity() {
 
     private val isInPipModeState = mutableStateOf(false)
     private val pipCommandEventState = mutableStateOf<PipCommandEvent?>(null)
-    private val vaultUnlockedState = mutableStateOf(false)
+    private val vaultUnlockModeState = mutableStateOf(VaultUnlockMode.LOCKED)
     private val externalMediaEventState = mutableStateOf<ExternalMediaEvent?>(null)
     private var pipCommandCounter = 0L
     private var externalEventCounter = 0L
@@ -255,10 +259,10 @@ class MainActivity : ComponentActivity() {
                     pipCommandEvent = pipCommandEventState.value,
                     externalMediaEvent = externalMediaEventState.value,
                     onExternalMediaConsumed = { externalMediaEventState.value = null },
-                    isVaultUnlocked = vaultUnlockedState.value,
-                    onVaultUnlockedChanged = { unlocked ->
-                        vaultUnlockedState.value = unlocked
-                        if (!unlocked) vaultManager.clearTempDecryptedFiles()
+                    vaultUnlockMode = vaultUnlockModeState.value,
+                    onVaultUnlockModeChanged = { mode ->
+                        vaultUnlockModeState.value = mode
+                        if (mode != VaultUnlockMode.REAL) vaultManager.clearTempDecryptedFiles()
                     },
                     onActivePlayerChanged = { active, autoPip ->
                         hasActiveVideoPlayer = active
@@ -329,7 +333,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer) {
-            vaultUnlockedState.value = false
+            vaultUnlockModeState.value = VaultUnlockMode.LOCKED
             vaultManager.clearTempDecryptedFiles()
         }
     }
@@ -453,8 +457,8 @@ private fun XPlayRootShell(
     pipCommandEvent: PipCommandEvent?,
     externalMediaEvent: ExternalMediaEvent?,
     onExternalMediaConsumed: () -> Unit,
-    isVaultUnlocked: Boolean,
-    onVaultUnlockedChanged: (Boolean) -> Unit,
+    vaultUnlockMode: VaultUnlockMode,
+    onVaultUnlockModeChanged: (VaultUnlockMode) -> Unit,
     onActivePlayerChanged: (active: Boolean, autoPip: Boolean) -> Unit,
     onPipStateChanged: (isPlaying: Boolean, width: Int, height: Int) -> Unit,
     onEnterPip: (width: Int, height: Int, isPlaying: Boolean) -> Unit,
@@ -1030,18 +1034,21 @@ private fun XPlayRootShell(
                                     XPlayDestination.VAULT -> {
                                         VaultScreen(
                                             isPinConfigured = userPrefs.vaultPinHash != null && userPrefs.vaultPinSalt != null,
-                                            isUnlocked = isVaultUnlocked,
+                                            unlockMode = vaultUnlockMode,
+                                            isTabActive = isActiveTab,
                                             isBusy = isVaultBusy,
                                             vaultItems = vaultItems,
                                             availableVideos = scanState.videos,
                                             availableAudio = scanState.audioTracks,
+                                            vaultBiometricEnabled = userPrefs.vaultBiometricEnabled,
+                                            isDecoyPinConfigured = userPrefs.vaultDecoyPinHash != null && userPrefs.vaultDecoyPinSalt != null,
                                             onSetPin = { pin ->
                                                 val (hash, salt) = vaultManager.hashPin(pin)
                                                 scope.launch {
                                                     repository.updatePrefs {
                                                         it.copy(vaultPinHash = hash, vaultPinSalt = salt)
                                                     }
-                                                    onVaultUnlockedChanged(true)
+                                                    onVaultUnlockModeChanged(VaultUnlockMode.REAL)
                                                     showInfo("Vault PIN created.")
                                                 }
                                             },
@@ -1050,9 +1057,39 @@ private fun XPlayRootShell(
                                                 val s = userPrefs.vaultPinSalt
                                                 h != null && s != null && vaultManager.verifyPin(pin, h, s)
                                             },
-                                            onUnlocked = { onVaultUnlockedChanged(true) },
+                                            onVerifyDecoyPin = { pin ->
+                                                val h = userPrefs.vaultDecoyPinHash
+                                                val s = userPrefs.vaultDecoyPinSalt
+                                                h != null && s != null && vaultManager.verifyPin(pin, h, s)
+                                            },
+                                            onSetBiometricEnabled = { enabled ->
+                                                scope.launch {
+                                                    repository.updatePrefs {
+                                                        it.copy(vaultBiometricEnabled = enabled)
+                                                    }
+                                                }
+                                            },
+                                            onSetDecoyPin = { pin ->
+                                                val (hash, salt) = vaultManager.hashPin(pin)
+                                                scope.launch {
+                                                    repository.updatePrefs {
+                                                        it.copy(vaultDecoyPinHash = hash, vaultDecoyPinSalt = salt)
+                                                    }
+                                                    showInfo("Decoy PIN saved.")
+                                                }
+                                            },
+                                            onRemoveDecoyPin = {
+                                                scope.launch {
+                                                    repository.updatePrefs {
+                                                        it.copy(vaultDecoyPinHash = null, vaultDecoyPinSalt = null)
+                                                    }
+                                                    showInfo("Decoy PIN removed.")
+                                                }
+                                            },
+                                            onUnlocked = { onVaultUnlockModeChanged(VaultUnlockMode.REAL) },
+                                            onDecoyUnlocked = { onVaultUnlockModeChanged(VaultUnlockMode.DECOY) },
                                             onLockNow = {
-                                                onVaultUnlockedChanged(false)
+                                                onVaultUnlockModeChanged(VaultUnlockMode.LOCKED)
                                                 showInfo("Vault locked.")
                                             },
                                             onLockVideo = { video -> moveVideoToVault(video) },
@@ -1103,6 +1140,7 @@ private fun XPlayRootShell(
                                                     MeAction.HISTORY -> overlayRoute = OverlayRoute.History
                                                     MeAction.CLEAN -> overlayRoute = OverlayRoute.Clean
                                                     MeAction.PLAYLISTS -> overlayRoute = OverlayRoute.Playlists
+                                                    MeAction.NETWORK_STREAM -> overlayRoute = OverlayRoute.NetworkStream
                                                     MeAction.SETTINGS -> overlayRoute = OverlayRoute.Settings(SettingsSubRoute.HUB)
                                                     MeAction.RECYCLE_BIN -> overlayRoute = OverlayRoute.RecycleBin
                                                     MeAction.HELP_FEEDBACK -> overlayRoute = OverlayRoute.HelpFeedback
@@ -1282,6 +1320,58 @@ private fun XPlayRootShell(
                 onBack = { overlayRoute = OverlayRoute.None },
             )
 
+            OverlayRoute.NetworkStream -> {
+                val recentStreams = remember(userPrefs.recentStreamsJson) {
+                    RecentStreamsCodec.parse(userPrefs.recentStreamsJson)
+                }
+                NetworkStreamScreen(
+                    recentStreams = recentStreams,
+                    onPlayStream = { url, title, mimeType ->
+                        scope.launch {
+                            repository.updatePrefs {
+                                it.copy(
+                                    recentStreamsJson = RecentStreamsCodec.addOrBump(it.recentStreamsJson, url),
+                                )
+                            }
+                        }
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        val streamVideo = VideoItem(
+                            mediaStoreId = -(20_000L + (System.currentTimeMillis() % 1_000_000L)),
+                            contentUri = url,
+                            displayName = title,
+                            title = title,
+                            bucketId = "network_stream",
+                            bucketName = "Network Stream",
+                            relativePath = "",
+                            sizeBytes = 0L,
+                            durationMs = 0L,
+                            width = 0,
+                            height = 0,
+                            mimeType = mimeType,
+                            dateModifiedSec = nowSec,
+                            dateAddedSec = nowSec,
+                        )
+                        launchVideoPlayer(streamVideo, startInPip = false)
+                    },
+                    onRemoveRecent = { url ->
+                        scope.launch {
+                            repository.updatePrefs {
+                                it.copy(
+                                    recentStreamsJson = RecentStreamsCodec.remove(it.recentStreamsJson, url),
+                                )
+                            }
+                        }
+                    },
+                    onClearRecent = {
+                        scope.launch {
+                            repository.updatePrefs { it.copy(recentStreamsJson = "") }
+                            showInfo("Recent streams cleared.")
+                        }
+                    },
+                    onBack = { overlayRoute = OverlayRoute.None },
+                )
+            }
+
             OverlayRoute.RecycleBin -> RecycleBinSubScreen(
                 trashItems = trashItems,
                 onRestore = { item ->
@@ -1320,8 +1410,16 @@ private fun XPlayRootShell(
                 },
                 onResetVaultPin = {
                     scope.launch {
-                        repository.updatePrefs { it.copy(vaultPinHash = null, vaultPinSalt = null) }
-                        onVaultUnlockedChanged(false)
+                        repository.updatePrefs {
+                            it.copy(
+                                vaultPinHash = null,
+                                vaultPinSalt = null,
+                                vaultBiometricEnabled = false,
+                                vaultDecoyPinHash = null,
+                                vaultDecoyPinSalt = null,
+                            )
+                        }
+                        onVaultUnlockModeChanged(VaultUnlockMode.LOCKED)
                     }
                 },
                 onOpenClean = { overlayRoute = OverlayRoute.Clean },

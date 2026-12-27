@@ -226,7 +226,20 @@ data class UserPrefsEntity(
     // Privacy & Vault
     val vaultPinHash: String? = null,
     val vaultPinSalt: String? = null,
+    val vaultBiometricEnabled: Boolean = false,
+    val vaultDecoyPinHash: String? = null,
+    val vaultDecoyPinSalt: String? = null,
     val vaultAutoLockOnBackground: Boolean = true,
+    // Background Audio Resumption (MediaSessionService)
+    val lastMusicUri: String? = null,
+    val lastMusicMediaId: String = "",
+    val lastMusicTitle: String = "",
+    val lastMusicArtist: String = "",
+    val lastMusicArtUri: String? = null,
+    val lastMusicPositionMs: Long = 0L,
+    val lastMusicQueueJson: String = "",
+    // Network & Stream recent URLs (JSON array, max 20)
+    val recentStreamsJson: String = "",
     // Edit Player overlay customization (09_video_player_drawer.png)
     val playerShowSubtitleButton: Boolean = true,
     val playerShowAudioButton: Boolean = true,

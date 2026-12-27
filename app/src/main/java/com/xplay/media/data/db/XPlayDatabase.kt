@@ -17,7 +17,7 @@ import androidx.room.RoomDatabase
         FavoriteEntity::class,
         BookmarkEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class XPlayDatabase : RoomDatabase() {

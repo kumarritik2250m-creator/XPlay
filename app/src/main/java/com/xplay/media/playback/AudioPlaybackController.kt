@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.xplay.media.XPlayApp
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.VideoItem
 import kotlinx.coroutines.CoroutineScope
@@ -21,8 +22,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class QueueEntry(
     val index: Int,
@@ -86,6 +89,7 @@ class AudioPlaybackController(private val appContext: Context) {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncFromController()
+            if (controller?.isPlaying == true) startProgressPolling()
         }
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -223,7 +227,65 @@ class AudioPlaybackController(private val appContext: Context) {
 
     fun togglePlayPause() {
         ensureConnected { ctrl ->
-            if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
+            if (ctrl.isPlaying) {
+                ctrl.pause()
+                return@ensureConnected
+            }
+            when {
+                ctrl.mediaItemCount == 0 -> {
+                    scope.launch {
+                        val restored = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val app = appContext as? XPlayApp ?: return@runCatching null
+                                val prefs = app.mediaRepository.userPrefs.first() ?: return@runCatching null
+                                val lastUri = prefs.lastMusicUri?.takeIf {
+                                    it.isNotBlank() && !it.contains("vault_play")
+                                }
+                                val savedQueue = SavedAudioQueueCodec.decode(prefs.lastMusicQueueJson)
+                                val entries = when {
+                                    savedQueue.isNotEmpty() -> savedQueue
+                                    lastUri != null -> listOf(
+                                        SavedAudioQueueEntry(
+                                            uri = lastUri,
+                                            mediaId = prefs.lastMusicMediaId.ifBlank { lastUri },
+                                            title = prefs.lastMusicTitle.ifBlank { "Audio" },
+                                            artist = prefs.lastMusicArtist,
+                                            artUri = prefs.lastMusicArtUri,
+                                        ),
+                                    )
+                                    else -> emptyList()
+                                }
+                                if (entries.isEmpty()) return@runCatching null
+                                val startIndex = if (lastUri != null) {
+                                    entries.indexOfFirst { it.uri == lastUri }.coerceAtLeast(0)
+                                } else {
+                                    0
+                                }
+                                Triple(entries, startIndex, prefs.lastMusicPositionMs.coerceAtLeast(0L))
+                            }.getOrNull()
+                        }
+                        if (restored != null) {
+                            val (entries, startIndex, posMs) = restored
+                            ctrl.setMediaItems(entries.map { it.toMediaItem() }, startIndex, posMs)
+                            ctrl.prepare()
+                            ctrl.play()
+                            syncFromController()
+                        }
+                    }
+                }
+                ctrl.playbackState == Player.STATE_ENDED -> {
+                    ctrl.seekTo(0L)
+                    ctrl.prepare()
+                    ctrl.play()
+                }
+                ctrl.playbackState == Player.STATE_IDLE -> {
+                    ctrl.prepare()
+                    ctrl.play()
+                }
+                else -> {
+                    ctrl.play()
+                }
+            }
         }
     }
 

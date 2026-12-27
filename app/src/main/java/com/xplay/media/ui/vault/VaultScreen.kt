@@ -2,6 +2,10 @@
 
 package com.xplay.media.ui.vault
 
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -32,11 +36,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,10 +53,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,8 +69,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,21 +98,83 @@ import com.xplay.media.ui.theme.XPlayThemeValues
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+enum class VaultUnlockMode {
+    LOCKED,
+    REAL,
+    DECOY,
+}
+
+private const val VAULT_BIOMETRIC_AUTHENTICATORS =
+    BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+
+private fun Context.findFragmentActivity(): FragmentActivity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is FragmentActivity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+private fun checkBiometricStatus(context: Context): Pair<Boolean, String?> {
+    val manager = BiometricManager.from(context)
+    return when (manager.canAuthenticate(VAULT_BIOMETRIC_AUTHENTICATORS)) {
+        BiometricManager.BIOMETRIC_SUCCESS -> true to null
+        BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
+            false to "Biometric hardware is unavailable on this device."
+        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+            false to "Biometric sensor is currently unavailable."
+        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+            false to "No fingerprint or biometric enrolled in device settings."
+        else ->
+            false to "Biometric unlock is not available on this device."
+    }
+}
+
+private fun launchVaultBiometricPrompt(
+    activity: FragmentActivity,
+    onAuthenticated: () -> Unit,
+) {
+    val executor = ContextCompat.getMainExecutor(activity)
+    val callback = object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+            onAuthenticated()
+        }
+    }
+    val prompt = BiometricPrompt(activity, executor, callback)
+    val promptInfo = BiometricPrompt.PromptInfo.Builder()
+        .setTitle("Unlock Private Vault")
+        .setSubtitle("Verify your fingerprint to open encrypted media")
+        .setNegativeButtonText("Use PIN")
+        .setAllowedAuthenticators(VAULT_BIOMETRIC_AUTHENTICATORS)
+        .build()
+    runCatching { prompt.authenticate(promptInfo) }
+}
+
 /**
  * Real PIN-locked encrypted Private Vault screen (Matte OLED Dark aesthetic).
- * Uses Android Keystore AES-256-GCM encryption via VaultManager and PBKDF2-HMAC-SHA256 PIN hashing.
+ * Uses Android Keystore AES-256-GCM encryption via VaultManager, PBKDF2-HMAC-SHA256 PIN hashing,
+ * optional BiometricPrompt fingerprint unlock, and silent Decoy PIN support.
  */
 @Composable
 fun VaultScreen(
     isPinConfigured: Boolean,
-    isUnlocked: Boolean,
+    unlockMode: VaultUnlockMode,
+    isTabActive: Boolean,
     isBusy: Boolean,
     vaultItems: List<VaultItemEntity>,
     availableVideos: List<VideoItem>,
     availableAudio: List<AudioItem>,
+    vaultBiometricEnabled: Boolean,
+    isDecoyPinConfigured: Boolean,
     onSetPin: (String) -> Unit,
     onVerifyPin: (String) -> Boolean,
+    onVerifyDecoyPin: (String) -> Boolean,
+    onSetBiometricEnabled: (Boolean) -> Unit,
+    onSetDecoyPin: (String) -> Unit,
+    onRemoveDecoyPin: () -> Unit,
     onUnlocked: () -> Unit,
+    onDecoyUnlocked: () -> Unit,
     onLockNow: () -> Unit,
     onLockVideo: (VideoItem) -> Unit,
     onLockAudio: (AudioItem) -> Unit,
@@ -111,7 +185,11 @@ fun VaultScreen(
 ) {
     val canvas = XPlayThemeValues.tokens.canvas
     val accent = XPlayThemeValues.tokens.accent
+    val isDecoy = unlockMode == VaultUnlockMode.DECOY
+    val displayedItems = if (isDecoy) emptyList() else vaultItems
     var showAddPicker by remember { mutableStateOf(false) }
+    var showSecuritySheet by remember { mutableStateOf(false) }
+    var showDecoyPinSheet by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<VaultItemEntity?>(null) }
 
     Box(
@@ -128,10 +206,15 @@ fun VaultScreen(
                 )
             }
 
-            !isUnlocked -> {
+            unlockMode == VaultUnlockMode.LOCKED -> {
                 VaultPinLockView(
+                    isTabActive = isTabActive,
+                    vaultBiometricEnabled = vaultBiometricEnabled,
+                    isDecoyPinConfigured = isDecoyPinConfigured,
                     onVerifyPin = onVerifyPin,
+                    onVerifyDecoyPin = onVerifyDecoyPin,
                     onSuccess = onUnlocked,
+                    onDecoySuccess = onDecoyUnlocked,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -150,7 +233,7 @@ fun VaultScreen(
                             XPlayWordmark()
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Private Vault · ${vaultItems.size} ${if (vaultItems.size == 1) "file" else "files"}",
+                                text = "Private Vault · ${displayedItems.size} ${if (displayedItems.size == 1) "file" else "files"}",
                                 color = TextMuted,
                                 fontSize = 12.5.sp,
                             )
@@ -159,20 +242,37 @@ fun VaultScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            IconButton(
-                                onClick = { showAddPicker = true },
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(MatteSurface)
-                                    .border(1.dp, MatteHairline, CircleShape),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Add,
-                                    contentDescription = "Add media to Vault",
-                                    tint = PrimaryWhite,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            if (!isDecoy) {
+                                IconButton(
+                                    onClick = { showSecuritySheet = true },
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(MatteSurface)
+                                        .border(1.dp, MatteHairline, CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Settings,
+                                        contentDescription = "Vault security settings",
+                                        tint = PrimaryWhite,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showAddPicker = true },
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(MatteSurface)
+                                        .border(1.dp, MatteHairline, CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = "Add media to Vault",
+                                        tint = PrimaryWhite,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = onLockNow,
@@ -194,7 +294,7 @@ fun VaultScreen(
 
                     HorizontalDivider(thickness = 1.dp, color = MatteHairline)
 
-                    if (isBusy) {
+                    if (!isDecoy && isBusy) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -216,7 +316,7 @@ fun VaultScreen(
                         }
                     }
 
-                    if (vaultItems.isEmpty()) {
+                    if (displayedItems.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -256,26 +356,50 @@ fun VaultScreen(
                                     lineHeight = 19.sp,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Button(
-                                    onClick = { showAddPicker = true },
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = PrimaryWhite,
-                                        contentColor = OnPrimaryBlack,
-                                    ),
-                                    modifier = Modifier.height(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Add Media",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                    )
+                                if (!isDecoy) {
+                                    Button(
+                                        onClick = { showAddPicker = true },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = PrimaryWhite,
+                                            contentColor = OnPrimaryBlack,
+                                        ),
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Add Media",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                        )
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = onLockNow,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = PrimaryWhite,
+                                            contentColor = OnPrimaryBlack,
+                                        ),
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Lock Vault",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -285,7 +409,7 @@ fun VaultScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(vaultItems, key = { it.id }) { item ->
+                            items(displayedItems, key = { it.id }) { item ->
                                 VaultItemCard(
                                     item = item,
                                     onPlay = { onPlayVaultItem(item) },
@@ -300,7 +424,7 @@ fun VaultScreen(
         }
     }
 
-    if (showAddPicker) {
+    if (!isDecoy && showAddPicker) {
         VaultAddMediaSheet(
             videos = availableVideos,
             audioTracks = availableAudio,
@@ -316,35 +440,63 @@ fun VaultScreen(
         )
     }
 
-    deleteCandidate?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteCandidate = null },
-            containerColor = MatteSurface,
-            titleContentColor = PrimaryWhite,
-            textContentColor = TextSecondary,
-            title = { Text("Delete permanently?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "\"${target.originalDisplayName}\" will be permanently erased from your encrypted Vault. This cannot be undone.",
-                    fontSize = 13.5.sp,
-                )
+    if (!isDecoy && showSecuritySheet) {
+        VaultSecuritySheet(
+            biometricEnabled = vaultBiometricEnabled,
+            isDecoyPinConfigured = isDecoyPinConfigured,
+            onToggleBiometric = onSetBiometricEnabled,
+            onOpenDecoyPinSetup = {
+                showSecuritySheet = false
+                showDecoyPinSheet = true
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteCandidate = null
-                        onDeleteVaultItem(target)
-                    },
-                ) {
-                    Text("Delete", color = accent, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteCandidate = null }) {
-                    Text("Cancel", color = TextSecondary)
-                }
-            },
+            onRemoveDecoyPin = onRemoveDecoyPin,
+            onDismiss = { showSecuritySheet = false },
         )
+    }
+
+    if (!isDecoy && showDecoyPinSheet) {
+        VaultDecoyPinSetupSheet(
+            isReplacing = isDecoyPinConfigured,
+            onMatchesRealPin = onVerifyPin,
+            onConfirmDecoyPin = { pin ->
+                showDecoyPinSheet = false
+                onSetDecoyPin(pin)
+            },
+            onDismiss = { showDecoyPinSheet = false },
+        )
+    }
+
+    if (!isDecoy) {
+        deleteCandidate?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteCandidate = null },
+                containerColor = MatteSurface,
+                titleContentColor = PrimaryWhite,
+                textContentColor = TextSecondary,
+                title = { Text("Delete permanently?", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "\"${target.originalDisplayName}\" will be permanently erased from your encrypted Vault. This cannot be undone.",
+                        fontSize = 13.5.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            deleteCandidate = null
+                            onDeleteVaultItem(target)
+                        },
+                    ) {
+                        Text("Delete", color = accent, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteCandidate = null }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -484,12 +636,35 @@ private fun VaultPinSetupView(
 
 @Composable
 private fun VaultPinLockView(
+    isTabActive: Boolean,
+    vaultBiometricEnabled: Boolean,
+    isDecoyPinConfigured: Boolean,
     onVerifyPin: (String) -> Boolean,
+    onVerifyDecoyPin: (String) -> Boolean,
     onSuccess: () -> Unit,
+    onDecoySuccess: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findFragmentActivity() }
+    val (biometricAvailable, _) = remember(context, isTabActive, vaultBiometricEnabled) {
+        checkBiometricStatus(context)
+    }
+    val canUseBiometric = vaultBiometricEnabled && biometricAvailable && activity != null
+    var autoTriggeredThisLock by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isTabActive, canUseBiometric) {
+        if (!isTabActive) {
+            autoTriggeredThisLock = false
+        } else if (canUseBiometric && !autoTriggeredThisLock) {
+            autoTriggeredThisLock = true
+            activity?.let { act -> launchVaultBiometricPrompt(act, onSuccess) }
+        }
+    }
+
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val accent = XPlayThemeValues.tokens.accent
     var entered by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
     val shakeAnim = remember { Animatable(0f) }
@@ -506,16 +681,23 @@ private fun VaultPinLockView(
                 val next = entered + digit
                 entered = next
                 if (next.length == 4) {
-                    if (onVerifyPin(next)) {
-                        entered = ""
-                        onSuccess()
-                    } else {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        errorText = "Incorrect PIN"
-                        entered = ""
-                        scope.launch {
-                            listOf(-18f, 18f, -12f, 12f, -6f, 0f).forEach { target ->
-                                shakeAnim.animateTo(target, tween(45))
+                    when {
+                        onVerifyPin(next) -> {
+                            entered = ""
+                            onSuccess()
+                        }
+                        isDecoyPinConfigured && onVerifyDecoyPin(next) -> {
+                            entered = ""
+                            onDecoySuccess()
+                        }
+                        else -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            errorText = "Incorrect PIN"
+                            entered = ""
+                            scope.launch {
+                                listOf(-18f, 18f, -12f, 12f, -6f, 0f).forEach { target ->
+                                    shakeAnim.animateTo(target, tween(45))
+                                }
                             }
                         }
                     }
@@ -527,6 +709,36 @@ private fun VaultPinLockView(
                 entered = entered.dropLast(1)
                 errorText = null
             }
+        },
+        bottomLeftContent = if (canUseBiometric) {
+            {
+                val interaction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .pressScale(interaction, pressedScale = 0.92f)
+                        .clip(CircleShape)
+                        .background(MatteSurface)
+                        .border(1.dp, MatteHairline, CircleShape)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = {
+                                activity?.let { act -> launchVaultBiometricPrompt(act, onSuccess) }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Fingerprint,
+                        contentDescription = "Unlock with fingerprint",
+                        tint = accent,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+        } else {
+            null
         },
         modifier = modifier,
     )
@@ -541,6 +753,7 @@ fun VaultPinKeypadScaffold(
     shakeOffsetX: Float,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
+    bottomLeftContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val accent = XPlayThemeValues.tokens.accent
@@ -549,7 +762,7 @@ fun VaultPinKeypadScaffold(
             listOf("1", "2", "3"),
             listOf("4", "5", "6"),
             listOf("7", "8", "9"),
-            listOf("", "0", "DEL"),
+            listOf("BIO", "0", "DEL"),
         )
     }
 
@@ -626,7 +839,13 @@ fun VaultPinKeypadScaffold(
                 ) {
                     row.forEach { key ->
                         when (key) {
-                            "" -> Spacer(modifier = Modifier.size(68.dp))
+                            "BIO" -> {
+                                if (bottomLeftContent != null) {
+                                    bottomLeftContent()
+                                } else {
+                                    Spacer(modifier = Modifier.size(68.dp))
+                                }
+                            }
                             "DEL" -> {
                                 val interaction = remember { MutableInteractionSource() }
                                 Box(
@@ -798,3 +1017,259 @@ private fun VaultAddMediaSheet(
         }
     }
 }
+
+@Composable
+private fun VaultSecuritySheet(
+    biometricEnabled: Boolean,
+    isDecoyPinConfigured: Boolean,
+    onToggleBiometric: (Boolean) -> Unit,
+    onOpenDecoyPinSetup: () -> Unit,
+    onRemoveDecoyPin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val accent = XPlayThemeValues.tokens.accent
+    val (biometricAvailable, unavailableReason) = remember(context) {
+        checkBiometricStatus(context)
+    }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MatteSurface,
+        contentColor = PrimaryWhite,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = "Vault Security",
+                color = PrimaryWhite,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+            )
+
+            // 1. Fingerprint / Biometric Unlock
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF09090B))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Fingerprint,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Fingerprint Unlock",
+                        color = PrimaryWhite,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (biometricAvailable) {
+                            "Use biometric prompt to unlock Vault"
+                        } else {
+                            unavailableReason ?: "Biometric unlock unavailable"
+                        },
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                Switch(
+                    checked = biometricEnabled && biometricAvailable,
+                    onCheckedChange = { enable ->
+                        if (enable && !biometricAvailable) {
+                            statusNotice = unavailableReason ?: "Biometric unlock is unavailable."
+                            onToggleBiometric(false)
+                        } else {
+                            statusNotice = null
+                            onToggleBiometric(enable)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = PrimaryWhite,
+                        checkedTrackColor = accent,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = Color(0xFF232329),
+                        uncheckedBorderColor = Color.Transparent,
+                    ),
+                )
+            }
+
+            if (statusNotice != null) {
+                Text(
+                    text = statusNotice.orEmpty(),
+                    color = accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+
+            // 2. Decoy PIN
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF09090B))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Decoy PIN",
+                            color = PrimaryWhite,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (isDecoyPinConfigured) {
+                                "Configured · opens an empty Vault view"
+                            } else {
+                                "Set a secondary PIN that opens an empty Vault"
+                            },
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onOpenDecoyPinSetup,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryWhite,
+                            contentColor = OnPrimaryBlack,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp),
+                    ) {
+                        Text(
+                            text = if (isDecoyPinConfigured) "Change PIN" else "Set Decoy PIN",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (isDecoyPinConfigured) {
+                        Button(
+                            onClick = onRemoveDecoyPin,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF232329),
+                                contentColor = PrimaryWhite,
+                            ),
+                            modifier = Modifier.height(42.dp),
+                        ) {
+                            Text(
+                                text = "Remove",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultDecoyPinSetupSheet(
+    isReplacing: Boolean,
+    onMatchesRealPin: (String) -> Boolean,
+    onConfirmDecoyPin: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var firstPin by remember { mutableStateOf("") }
+    var entered by remember { mutableStateOf("") }
+    var confirming by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF09090B),
+        contentColor = PrimaryWhite,
+    ) {
+        VaultPinKeypadScaffold(
+            title = when {
+                confirming -> "Confirm Decoy PIN"
+                isReplacing -> "Change Decoy PIN"
+                else -> "Set Decoy PIN"
+            },
+            subtitle = if (confirming) {
+                "Re-enter your 4-digit Decoy PIN"
+            } else {
+                "Must be different from your main Vault PIN"
+            },
+            enteredCount = entered.length,
+            errorText = errorText,
+            shakeOffsetX = 0f,
+            onDigit = { digit ->
+                if (entered.length < 4) {
+                    errorText = null
+                    val next = entered + digit
+                    entered = next
+                    if (next.length == 4) {
+                        if (!confirming) {
+                            if (onMatchesRealPin(next)) {
+                                errorText = "Decoy PIN cannot match your main PIN."
+                                entered = ""
+                            } else {
+                                firstPin = next
+                                entered = ""
+                                confirming = true
+                            }
+                        } else if (next == firstPin) {
+                            onConfirmDecoyPin(next)
+                        } else {
+                            errorText = "PINs did not match. Try again."
+                            entered = ""
+                            firstPin = ""
+                            confirming = false
+                        }
+                    }
+                }
+            },
+            onBackspace = {
+                if (entered.isNotEmpty()) {
+                    entered = entered.dropLast(1)
+                    errorText = null
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        )
+    }
+}
+

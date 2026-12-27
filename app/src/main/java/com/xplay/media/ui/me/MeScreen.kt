@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -86,6 +87,7 @@ enum class MeAction {
     HISTORY,
     CLEAN,
     PLAYLISTS,
+    NETWORK_STREAM,
     SETTINGS,
     RECYCLE_BIN,
     HELP_FEEDBACK,
@@ -351,9 +353,19 @@ fun MeScreen(
             Spacer(modifier = Modifier.height(18.dp))
         }
 
-        // 4 Flat Divider-Separated List Rows
+        // Flat Divider-Separated List Rows
         item(key = "me_list_rows") {
             Column(modifier = Modifier.fillMaxWidth()) {
+                MeListRow(
+                    icon = Icons.Outlined.Link,
+                    label = "Network & Stream",
+                    onClick = { onAction(MeAction.NETWORK_STREAM) },
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MatteHairline,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
                 MeListRow(
                     icon = Icons.Outlined.Settings,
                     label = "Settings",

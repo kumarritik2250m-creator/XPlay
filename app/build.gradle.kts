@@ -76,8 +76,12 @@ dependencies {
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
 
-    // AndroidX Media3 (ExoPlayer, Session, UI)
+    // AndroidX Biometric (Vault fingerprint unlock)
+    implementation(libs.androidx.biometric)
+
+    // AndroidX Media3 (ExoPlayer, HLS, Session, UI)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
