@@ -84,6 +84,7 @@ import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.permission.MediaPermissionHelper
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.data.vault.OriginalDeleteOutcome
 import com.xplay.media.data.vault.VaultManager
 import com.xplay.media.playback.AudioEqualizerManager
 import com.xplay.media.playback.AudioExtractor
@@ -162,6 +163,15 @@ private data class ExternalMediaEvent(
     val titleExtra: String?,
     val positionExtraMs: Long,
     val id: Long,
+)
+
+private data class PendingVaultLock(
+    val vaultItem: VaultItemEntity,
+    val originalUri: Uri,
+    val relativePath: String,
+    val displayName: String,
+    val title: String,
+    val isVideo: Boolean,
 )
 
 /**
@@ -510,6 +520,7 @@ private fun XPlayRootShell(
     var isVaultBusy by remember { mutableStateOf(false) }
     var permissionRequested by remember { mutableStateOf(false) }
     var pendingDeleteTrashItem by remember { mutableStateOf<TrashItemEntity?>(null) }
+    var pendingVaultLock by remember { mutableStateOf<PendingVaultLock?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -530,6 +541,40 @@ private fun XPlayRootShell(
             scope.launch {
                 repository.removeTrashRecord(item.mediaKey)
                 snackbarHostState.showSnackbar("Deleted \"${item.title}\" permanently.")
+            }
+        }
+    }
+
+    val vaultDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val pending = pendingVaultLock
+        pendingVaultLock = null
+        if (pending == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            if (result.resultCode == Activity.RESULT_OK) {
+                isVaultBusy = true
+                val removed = vaultManager.confirmOriginalDeletedAfterGrant(
+                    originalUri = pending.originalUri,
+                    relativePath = pending.relativePath,
+                    displayName = pending.displayName,
+                    isVideo = pending.isVideo,
+                )
+                isVaultBusy = false
+                if (removed) {
+                    if (pending.isVideo) activeDetailVideo = null
+                    repository.rescan()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar("Moved \"${pending.title}\" to Private Vault.")
+                } else {
+                    vaultManager.deletePermanently(pending.vaultItem)
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar("Cancelled: could not remove the original file from Gallery.")
+                }
+            } else {
+                vaultManager.deletePermanently(pending.vaultItem)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Cancelled: permission is needed to remove the original file from Gallery")
             }
         }
     }
@@ -606,13 +651,49 @@ private fun XPlayRootShell(
         scope.launch {
             isVaultBusy = true
             val result = vaultManager.lockVideo(video)
-            isVaultBusy = false
-            result.onSuccess {
-                repository.moveVideoToTrash(video)
-                activeDetailVideo = null
-                showInfo("Encrypted \"${video.title}\" in Private Vault.")
-            }.onFailure { err ->
+            val vaultItem = result.getOrElse { err ->
+                isVaultBusy = false
                 showInfo(err.localizedMessage ?: "Could not lock video.")
+                return@launch
+            }
+            val originalUri = Uri.parse(video.contentUri)
+            val deleteOutcome = vaultManager.deleteOriginalMedia(
+                originalUri = originalUri,
+                relativePath = video.relativePath,
+                displayName = video.displayName,
+                isVideo = true,
+            )
+            isVaultBusy = false
+            when (deleteOutcome) {
+                OriginalDeleteOutcome.Deleted -> {
+                    activeDetailVideo = null
+                    repository.rescan()
+                    showInfo("Moved \"${video.title}\" to Private Vault.")
+                }
+                is OriginalDeleteOutcome.NeedsConfirmation -> {
+                    val pending = PendingVaultLock(
+                        vaultItem = vaultItem,
+                        originalUri = originalUri,
+                        relativePath = video.relativePath,
+                        displayName = video.displayName,
+                        title = video.title,
+                        isVideo = true,
+                    )
+                    pendingVaultLock = pending
+                    runCatching {
+                        vaultDeleteLauncher.launch(
+                            IntentSenderRequest.Builder(deleteOutcome.intentSender).build(),
+                        )
+                    }.onFailure {
+                        pendingVaultLock = null
+                        vaultManager.deletePermanently(vaultItem)
+                        showInfo("Cancelled: permission is needed to remove the original file from Gallery")
+                    }
+                }
+                is OriginalDeleteOutcome.Failed -> {
+                    vaultManager.deletePermanently(vaultItem)
+                    showInfo(deleteOutcome.message)
+                }
             }
         }
     }
@@ -627,12 +708,48 @@ private fun XPlayRootShell(
         scope.launch {
             isVaultBusy = true
             val result = vaultManager.lockAudio(track)
-            isVaultBusy = false
-            result.onSuccess {
-                repository.moveAudioToTrash(track)
-                showInfo("Encrypted \"${track.title}\" in Private Vault.")
-            }.onFailure { err ->
+            val vaultItem = result.getOrElse { err ->
+                isVaultBusy = false
                 showInfo(err.localizedMessage ?: "Could not lock audio.")
+                return@launch
+            }
+            val originalUri = Uri.parse(track.contentUri)
+            val deleteOutcome = vaultManager.deleteOriginalMedia(
+                originalUri = originalUri,
+                relativePath = track.relativePath,
+                displayName = track.displayName,
+                isVideo = false,
+            )
+            isVaultBusy = false
+            when (deleteOutcome) {
+                OriginalDeleteOutcome.Deleted -> {
+                    repository.rescan()
+                    showInfo("Moved \"${track.title}\" to Private Vault.")
+                }
+                is OriginalDeleteOutcome.NeedsConfirmation -> {
+                    val pending = PendingVaultLock(
+                        vaultItem = vaultItem,
+                        originalUri = originalUri,
+                        relativePath = track.relativePath,
+                        displayName = track.displayName,
+                        title = track.title,
+                        isVideo = false,
+                    )
+                    pendingVaultLock = pending
+                    runCatching {
+                        vaultDeleteLauncher.launch(
+                            IntentSenderRequest.Builder(deleteOutcome.intentSender).build(),
+                        )
+                    }.onFailure {
+                        pendingVaultLock = null
+                        vaultManager.deletePermanently(vaultItem)
+                        showInfo("Cancelled: permission is needed to remove the original file from Gallery")
+                    }
+                }
+                is OriginalDeleteOutcome.Failed -> {
+                    vaultManager.deletePermanently(vaultItem)
+                    showInfo(deleteOutcome.message)
+                }
             }
         }
     }

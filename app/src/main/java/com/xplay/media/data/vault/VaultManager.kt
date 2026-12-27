@@ -1,7 +1,10 @@
 package com.xplay.media.data.vault
 
+import android.app.RecoverableSecurityException
 import android.content.ContentValues
 import android.content.Context
+import android.content.IntentSender
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -31,6 +34,15 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
+
+/**
+ * Result of permanently removing an original MediaStore file after encrypting its Vault copy.
+ */
+sealed interface OriginalDeleteOutcome {
+    data object Deleted : OriginalDeleteOutcome
+    data class NeedsConfirmation(val intentSender: IntentSender) : OriginalDeleteOutcome
+    data class Failed(val message: String) : OriginalDeleteOutcome
+}
 
 /**
  * Production Android Keystore AES-256-GCM Private Vault manager.
@@ -133,30 +145,179 @@ class VaultManager(
         val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
         val outFile = File(vaultDir, "${UUID.randomUUID()}.xpv")
 
-        val input = appContext.contentResolver.openInputStream(sourceUri)
-            ?: error("Could not read local media stream.")
-        input.use { src ->
-            CipherOutputStream(FileOutputStream(outFile), cipher).use { dst ->
-                src.copyTo(dst, bufferSize = 64 * 1024)
+        try {
+            val input = appContext.contentResolver.openInputStream(sourceUri)
+                ?: error("Could not read local media stream.")
+            input.use { src ->
+                FileOutputStream(outFile).use { fos ->
+                    CipherOutputStream(fos, cipher).use { dst ->
+                        src.copyTo(dst, bufferSize = 64 * 1024)
+                        dst.flush()
+                    }
+                    runCatching { fos.fd.sync() }
+                }
+            }
+
+            if (!outFile.exists() || outFile.length() <= 0L) {
+                error("Encrypted Vault copy could not be verified.")
+            }
+
+            val entity = VaultItemEntity(
+                originalMediaStoreId = originalMediaStoreId,
+                originalDisplayName = displayName,
+                originalRelativePath = relativePath,
+                originalMimeType = mimeType,
+                mediaType = mediaType.name,
+                encryptedFilePath = outFile.absolutePath,
+                sizeBytes = sizeBytes,
+                durationMs = durationMs,
+                width = width,
+                height = height,
+                ivBase64 = ivB64,
+                lockedAtMs = System.currentTimeMillis(),
+            )
+            val id = database.vaultDao().insert(entity)
+            entity.copy(id = id)
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
+        }
+    }
+
+    /**
+     * Permanently deletes the original MediaStore file (bypassing Gallery & Recycle Bin).
+     * Always call ONLY after [lockVideo] / [lockAudio] succeeds and the encrypted file is verified.
+     */
+    suspend fun deleteOriginalMedia(
+        originalUri: Uri,
+        relativePath: String,
+        displayName: String,
+        isVideo: Boolean,
+    ): OriginalDeleteOutcome = withContext(Dispatchers.IO) {
+        val resolver = appContext.contentResolver
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                if (Environment.isExternalStorageManager()) {
+                    val rows = runCatching { resolver.delete(originalUri, null, null) }.getOrDefault(0)
+                    if (rows > 0 || !mediaUriExists(originalUri)) {
+                        return@withContext OriginalDeleteOutcome.Deleted
+                    }
+                    if (tryDeletePhysicalFallback(originalUri, relativePath, displayName, isVideo)) {
+                        return@withContext OriginalDeleteOutcome.Deleted
+                    }
+                }
+                return@withContext try {
+                    val pending = MediaStore.createDeleteRequest(resolver, listOf(originalUri))
+                    OriginalDeleteOutcome.NeedsConfirmation(pending.intentSender)
+                } catch (e: Exception) {
+                    OriginalDeleteOutcome.Failed(
+                        e.localizedMessage ?: "Could not request permission to remove original file.",
+                    )
+                }
+            }
+
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q -> {
+                try {
+                    val rows = resolver.delete(originalUri, null, null)
+                    if (rows > 0 || !mediaUriExists(originalUri)) {
+                        OriginalDeleteOutcome.Deleted
+                    } else if (tryDeletePhysicalFallback(originalUri, relativePath, displayName, isVideo)) {
+                        OriginalDeleteOutcome.Deleted
+                    } else {
+                        OriginalDeleteOutcome.Failed("Could not remove the original file from Gallery.")
+                    }
+                } catch (e: RecoverableSecurityException) {
+                    OriginalDeleteOutcome.NeedsConfirmation(e.userAction.actionIntent.intentSender)
+                } catch (e: Exception) {
+                    OriginalDeleteOutcome.Failed(
+                        e.localizedMessage ?: "Could not remove the original file from Gallery.",
+                    )
+                }
+            }
+
+            else -> {
+                val rows = runCatching { resolver.delete(originalUri, null, null) }.getOrDefault(0)
+                if (rows > 0 || !mediaUriExists(originalUri)) {
+                    OriginalDeleteOutcome.Deleted
+                } else if (tryDeletePhysicalFallback(originalUri, relativePath, displayName, isVideo)) {
+                    OriginalDeleteOutcome.Deleted
+                } else {
+                    OriginalDeleteOutcome.Failed("Could not remove the original file from Gallery.")
+                }
             }
         }
+    }
 
-        val entity = VaultItemEntity(
-            originalMediaStoreId = originalMediaStoreId,
-            originalDisplayName = displayName,
-            originalRelativePath = relativePath,
-            originalMimeType = mimeType,
-            mediaType = mediaType.name,
-            encryptedFilePath = outFile.absolutePath,
-            sizeBytes = sizeBytes,
-            durationMs = durationMs,
-            width = width,
-            height = height,
-            ivBase64 = ivB64,
-            lockedAtMs = System.currentTimeMillis(),
-        )
-        val id = database.vaultDao().insert(entity)
-        entity.copy(id = id)
+    /**
+     * Completes original deletion after user approves the system confirmation dialog.
+     * On API 30+, [MediaStore.createDeleteRequest] already deletes the item; on API 29,
+     * [RecoverableSecurityException] grants one-shot permission so delete must be retried.
+     */
+    suspend fun confirmOriginalDeletedAfterGrant(
+        originalUri: Uri,
+        relativePath: String,
+        displayName: String,
+        isVideo: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            val rows = runCatching { appContext.contentResolver.delete(originalUri, null, null) }.getOrDefault(0)
+            if (rows > 0 || !mediaUriExists(originalUri)) return@withContext true
+            return@withContext tryDeletePhysicalFallback(originalUri, relativePath, displayName, isVideo)
+        }
+        // On API 30+, createDeleteRequest already removed the file permanently on RESULT_OK.
+        if (!mediaUriExists(originalUri)) return@withContext true
+        val fallbackRows = runCatching { appContext.contentResolver.delete(originalUri, null, null) }.getOrDefault(0)
+        fallbackRows > 0 || tryDeletePhysicalFallback(originalUri, relativePath, displayName, isVideo)
+    }
+
+    private fun tryDeletePhysicalFallback(
+        originalUri: Uri,
+        relativePath: String,
+        displayName: String,
+        isVideo: Boolean,
+    ): Boolean {
+        val file = resolvePublicFile(relativePath, displayName, isVideo) ?: return false
+        if (!file.exists()) return !mediaUriExists(originalUri)
+        val deleted = runCatching { file.delete() }.getOrDefault(false)
+        if (deleted) {
+            runCatching { appContext.contentResolver.delete(originalUri, null, null) }
+            MediaScannerConnection.scanFile(appContext, arrayOf(file.absolutePath), null, null)
+        }
+        return deleted
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolvePublicFile(
+        relativePath: String,
+        displayName: String,
+        isVideo: Boolean,
+    ): File? {
+        if (displayName.isBlank()) return null
+        val safeName = displayName.substringAfterLast('/').substringAfterLast('\\')
+        val cleanRel = relativePath.trim().trimStart('/').trimEnd('/')
+        if (cleanRel.isNotBlank() && !cleanRel.contains("..")) {
+            val candidate = File(File(Environment.getExternalStorageDirectory(), cleanRel), safeName)
+            if (candidate.exists()) return candidate
+        }
+        val baseDir = if (isVideo) {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        } else {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+        }
+        val xplayCandidate = File(File(baseDir, "XPlay"), safeName)
+        return if (xplayCandidate.exists()) xplayCandidate else null
+    }
+
+    private fun mediaUriExists(uri: Uri): Boolean {
+        return runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                null,
+                null,
+                null,
+            )?.use { cursor -> cursor.moveToFirst() } ?: false
+        }.getOrDefault(false)
     }
 
     suspend fun decryptToTempFile(item: VaultItemEntity): Result<File> = withContext(Dispatchers.IO) {
@@ -181,7 +342,7 @@ class VaultManager(
     suspend fun restoreToPublicMedia(item: VaultItemEntity): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
             val encFile = File(item.encryptedFilePath)
-            if (!encFile.exists()) error("Encrypted Vault file missing.")
+            if (!encFile.exists() || encFile.length() <= 0L) error("Encrypted Vault file missing.")
             val iv = Base64.decode(item.ivBase64, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
@@ -205,27 +366,101 @@ class VaultManager(
                 }
             }
 
-            val newUri = appContext.contentResolver.insert(collection, values)
+            val resolver = appContext.contentResolver
+            val newUri = resolver.insert(collection, values)
                 ?: error("Failed to create restored media file.")
 
-            val output = appContext.contentResolver.openOutputStream(newUri)
-                ?: error("Failed to open output stream for restored file.")
+            try {
+                val output = resolver.openOutputStream(newUri)
+                    ?: error("Failed to open output stream for restored file.")
 
-            CipherInputStream(FileInputStream(encFile), cipher).use { src ->
-                output.use { dst ->
-                    src.copyTo(dst, bufferSize = 64 * 1024)
+                val bytesWritten = CipherInputStream(FileInputStream(encFile), cipher).use { src ->
+                    output.use { dst ->
+                        val copied = src.copyTo(dst, bufferSize = 64 * 1024)
+                        dst.flush()
+                        copied
+                    }
+                }
+                if (bytesWritten <= 0L) {
+                    error("Restored media file is empty.")
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    resolver.update(newUri, done, null, null)
+                }
+
+                // Trigger MediaScanner so Gallery / Music index the restored file immediately.
+                val resolvedPath = queryDataPath(newUri)
+                    ?: resolvePublicFile(targetRelPath, item.originalDisplayName, isVideo)?.absolutePath
+                if (resolvedPath != null) {
+                    MediaScannerConnection.scanFile(
+                        appContext,
+                        arrayOf(resolvedPath),
+                        arrayOf(item.originalMimeType),
+                        null,
+                    )
+                }
+
+                // Verify the restored entry exists and is readable with non-zero bytes before deleting Vault copy.
+                val restoredVerified = verifyRestoredUri(newUri, resolvedPath)
+                if (!restoredVerified) {
+                    error("Could not verify restored media file.")
+                }
+
+                encFile.delete()
+                database.vaultDao().delete(item)
+                newUri
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(newUri, null, null) }
+                throw t
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryDataPath(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                } else {
+                    null
                 }
             }
+        }.getOrNull()
+    }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                appContext.contentResolver.update(newUri, done, null, null)
-            }
-
-            encFile.delete()
-            database.vaultDao().delete(item)
-            newUri
+    private fun verifyRestoredUri(uri: Uri, resolvedPath: String?): Boolean {
+        if (resolvedPath != null) {
+            val f = File(resolvedPath)
+            if (f.exists() && f.length() > 0L) return true
         }
+        val sizeFromQuery = runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+        if (sizeFromQuery > 0L) return true
+
+        return runCatching {
+            appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length > 0L || afd.parcelFileDescriptor.statSize > 0L
+            } ?: false
+        }.getOrDefault(false)
     }
 
     suspend fun deletePermanently(item: VaultItemEntity) = withContext(Dispatchers.IO) {

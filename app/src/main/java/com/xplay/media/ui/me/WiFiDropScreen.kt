@@ -27,7 +27,9 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
@@ -116,10 +118,10 @@ fun WiFiDropScreen(
     val state by server.state.collectAsStateWithLifecycle()
 
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(state.url, state.isRunning) {
-        qrBitmap = if (state.isRunning && state.url.isNotBlank()) {
+    LaunchedEffect(state.qrUrl, state.isRunning) {
+        qrBitmap = if (state.isRunning && state.qrUrl.isNotBlank()) {
             withContext(Dispatchers.Default) {
-                generateQrBitmap(state.url, 512)
+                generateQrBitmap(state.qrUrl, 512)
             }
         } else {
             null
@@ -290,9 +292,69 @@ fun WiFiDropScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (state.accessPin.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1F1F26))
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Access PIN:",
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = state.accessPin,
+                                    color = PrimaryWhite,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = 2.sp,
+                                )
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(state.accessPin))
+                                        onShowMessage("Copied Access PIN: ${state.accessPin}")
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy Access PIN",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        server.regeneratePin()
+                                        onShowMessage("New Access PIN generated · old sessions revoked")
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = "Regenerate Access PIN",
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Open this address on your laptop or phone browser on the same Wi-Fi",
+                            text = "Scan the QR for instant sign-in, or open this address and enter the Access PIN",
                             color = TextMuted,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,

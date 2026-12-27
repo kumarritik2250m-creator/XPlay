@@ -35,8 +35,11 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class WiFiDropTransferStatus {
     IN_PROGRESS,
@@ -63,6 +66,8 @@ data class WiFiDropServerState(
     val isRunning: Boolean = false,
     val ipAddress: String = "",
     val port: Int = 0,
+    val accessPin: String = "",
+    val qrToken: String = "",
     val errorMessage: String? = null,
     val transfers: List<WiFiDropTransfer> = emptyList(),
 ) {
@@ -71,6 +76,9 @@ data class WiFiDropServerState(
 
     val url: String
         get() = if (ipAddress.isNotBlank() && port > 0) "http://$ipAddress:$port" else ""
+
+    val qrUrl: String
+        get() = if (url.isNotBlank() && qrToken.isNotBlank()) "$url/?token=$qrToken" else url
 }
 
 private data class ShareableMediaEntry(
@@ -82,10 +90,19 @@ private data class ShareableMediaEntry(
     val contentUri: Uri,
 )
 
+private data class PinFailureRecord(
+    val failedCount: Int,
+    val blockedUntilMs: Long,
+)
+
 /**
  * Pure-Kotlin local HTTP/1.1 Wi-Fi Drop server using [ServerSocket] on ports 8080..8090.
- * Streams multipart uploads directly into MediaStore (Movies/XPlay, Music/XPlay, or Download/XPlay)
- * without buffering entire files in memory, and serves chunked downloads of local XPlay media.
+ * - Protected by a per-session 4-digit Access PIN and QR one-scan auto-login token.
+ * - All protected endpoints (`/api/files`, `/download/*`, `/upload`) strictly require
+ *   a valid `XPlaySession` HttpOnly SameSite=Strict cookie or `X-XPlay-Token` header.
+ * - Brute-force protection blocks an IP for 30s after 5 failed PIN attempts (`HTTP 429`).
+ * - Streams multipart uploads directly into MediaStore without buffering entire files in memory,
+ *   and serves chunked downloads strictly from public MediaStore (never Private Vault files).
  */
 class WiFiDropServer(
     private val context: Context,
@@ -94,6 +111,22 @@ class WiFiDropServer(
     private val onMediaUploaded: () -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val secureRandom = SecureRandom()
+    private val sessionTokens = ConcurrentHashMap.newKeySet<String>()
+    private val failedAttemptsByIp = ConcurrentHashMap<String, PinFailureRecord>()
+    private val vaultPathPrefix: String by lazy {
+        File(context.filesDir, "vault").absolutePath
+    }
+    private val vaultTempPrefix: String by lazy {
+        File(context.cacheDir, "vault_play").absolutePath
+    }
+
+    @Volatile
+    private var activePin: String = ""
+
+    @Volatile
+    private var activeQrToken: String = ""
+
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -136,12 +169,21 @@ class WiFiDropServer(
                 return@launch
             }
 
+            sessionTokens.clear()
+            failedAttemptsByIp.clear()
+            val newPin = generatePin()
+            val newQrToken = generateHexToken(32)
+            activePin = newPin
+            activeQrToken = newQrToken
+
             serverSocket = boundSocket
             _state.update {
                 it.copy(
                     isRunning = true,
                     ipAddress = ip,
                     port = boundPort,
+                    accessPin = newPin,
+                    qrToken = newQrToken,
                     errorMessage = null,
                 )
             }
@@ -155,7 +197,15 @@ class WiFiDropServer(
                 } catch (_: Exception) {
                     // Socket closed normally on stop()
                 } finally {
-                    _state.update { it.copy(isRunning = false, port = 0) }
+                    clearSecurityState()
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            port = 0,
+                            accessPin = "",
+                            qrToken = "",
+                        )
+                    }
                 }
             }
         }
@@ -166,13 +216,114 @@ class WiFiDropServer(
         acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
-        _state.update { it.copy(isRunning = false, port = 0) }
+        clearSecurityState()
+        _state.update {
+            it.copy(
+                isRunning = false,
+                port = 0,
+                accessPin = "",
+                qrToken = "",
+            )
+        }
+    }
+
+    /**
+     * Rotates the 4-digit Access PIN and QR auto-login token and immediately revokes
+     * all existing browser sessions.
+     */
+    fun regeneratePin() {
+        if (!_state.value.isRunning) return
+        sessionTokens.clear()
+        failedAttemptsByIp.clear()
+        val newPin = generatePin()
+        val newQrToken = generateHexToken(32)
+        activePin = newPin
+        activeQrToken = newQrToken
+        _state.update {
+            it.copy(
+                accessPin = newPin,
+                qrToken = newQrToken,
+            )
+        }
+    }
+
+    private fun clearSecurityState() {
+        sessionTokens.clear()
+        failedAttemptsByIp.clear()
+        activePin = ""
+        activeQrToken = ""
+    }
+
+    private fun generatePin(): String {
+        return String.format(Locale.US, "%04d", secureRandom.nextInt(10_000))
+    }
+
+    private fun generateHexToken(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        secureRandom.nextBytes(bytes)
+        val hexChars = CharArray(bytes.size * 2)
+        val alphabet = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hexChars[i * 2] = alphabet[v ushr 4]
+            hexChars[i * 2 + 1] = alphabet[v and 0x0F]
+        }
+        return String(hexChars)
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        return MessageDigest.isEqual(
+            a.toByteArray(StandardCharsets.UTF_8),
+            b.toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
+    private fun extractSessionToken(headers: Map<String, String>): String? {
+        val headerToken = headers["x-xplay-token"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (headerToken != null) return headerToken
+        val cookieHeader = headers["cookie"].orEmpty()
+        if (cookieHeader.isBlank()) return null
+        return cookieHeader
+            .split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("$SESSION_COOKIE_NAME=") }
+            ?.substringAfter('=')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun hasValidSession(headers: Map<String, String>): Boolean {
+        val candidate = extractSessionToken(headers) ?: return false
+        for (valid in sessionTokens) {
+            if (constantTimeEquals(candidate, valid)) return true
+        }
+        return false
+    }
+
+    private fun parseQueryParam(query: String, key: String): String? {
+        if (query.isBlank()) return null
+        return query.split('&')
+            .asSequence()
+            .mapNotNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq <= 0) return@mapNotNull null
+                val k = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrNull()
+                if (k != key) return@mapNotNull null
+                runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrNull()
+            }
+            .firstOrNull()
+    }
+
+    private fun buildSessionCookie(token: String): String {
+        return "$SESSION_COOKIE_NAME=$token; HttpOnly; SameSite=Strict; Path=/"
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
             runCatching {
                 sock.soTimeout = 60_000
+                val clientIp = sock.inetAddress?.hostAddress ?: "unknown"
                 val input = BufferedInputStream(sock.getInputStream(), 64 * 1024)
                 val output = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
 
@@ -183,7 +334,9 @@ class WiFiDropServer(
                     return
                 }
                 val method = parts[0].uppercase(Locale.US)
-                val rawPath = parts[1].substringBefore('?')
+                val rawTarget = parts[1]
+                val rawPath = rawTarget.substringBefore('?')
+                val rawQuery = rawTarget.substringAfter('?', "")
 
                 val headers = mutableMapOf<String, String>()
                 while (true) {
@@ -199,22 +352,76 @@ class WiFiDropServer(
 
                 when {
                     method == "GET" && (rawPath == "/" || rawPath == "/index.html") -> {
-                        val htmlBytes = WEB_APP_HTML.toByteArray(StandardCharsets.UTF_8)
+                        val tokenParam = parseQueryParam(rawQuery, "token")
+                        val currentQr = activeQrToken
+                        if (!tokenParam.isNullOrEmpty() && constantTimeEquals(tokenParam, currentQr)) {
+                            val newSession = generateHexToken(32)
+                            sessionTokens.add(newSession)
+                            writeHeaders(
+                                output = output,
+                                code = 302,
+                                reason = "Found",
+                                contentType = "text/plain; charset=utf-8",
+                                contentLength = 0L,
+                                extra = mapOf(
+                                    "Location" to "/",
+                                    "Set-Cookie" to buildSessionCookie(newSession),
+                                ),
+                            )
+                            output.flush()
+                            return
+                        }
+
+                        val html = if (hasValidSession(headers)) WEB_APP_HTML else LOGIN_HTML
+                        val htmlBytes = html.toByteArray(StandardCharsets.UTF_8)
                         writeHeaders(output, 200, "OK", "text/html; charset=utf-8", htmlBytes.size.toLong())
                         output.write(htmlBytes)
                         output.flush()
                     }
+                    method == "POST" && rawPath == "/api/auth" -> {
+                        handleAuth(clientIp, headers, input, output)
+                    }
+                    method == "POST" && rawPath == "/api/logout" -> {
+                        extractSessionToken(headers)?.let { sessionTokens.remove(it) }
+                        val body = """{"ok":true}""".toByteArray(StandardCharsets.UTF_8)
+                        writeHeaders(
+                            output = output,
+                            code = 200,
+                            reason = "OK",
+                            contentType = "application/json; charset=utf-8",
+                            contentLength = body.size.toLong(),
+                            extra = mapOf(
+                                "Set-Cookie" to "$SESSION_COOKIE_NAME=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+                            ),
+                        )
+                        output.write(body)
+                        output.flush()
+                    }
                     method == "GET" && rawPath == "/api/files" -> {
+                        if (!hasValidSession(headers)) {
+                            sendUnauthorized(output)
+                            return
+                        }
                         val jsonBytes = buildFilesJson().toByteArray(StandardCharsets.UTF_8)
                         writeHeaders(output, 200, "OK", "application/json; charset=utf-8", jsonBytes.size.toLong())
                         output.write(jsonBytes)
                         output.flush()
                     }
                     method == "GET" && rawPath.startsWith("/download/") -> {
-                        val fileId = URLDecoder.decode(rawPath.removePrefix("/download/"), "UTF-8")
+                        if (!hasValidSession(headers)) {
+                            sendUnauthorized(output)
+                            return
+                        }
+                        val fileId = runCatching {
+                            URLDecoder.decode(rawPath.removePrefix("/download/"), "UTF-8")
+                        }.getOrDefault("")
                         handleDownload(fileId, output)
                     }
                     method == "POST" && rawPath == "/upload" -> {
+                        if (!hasValidSession(headers)) {
+                            sendUnauthorized(output)
+                            return
+                        }
                         handleUpload(headers, input, output)
                     }
                     else -> {
@@ -225,27 +432,150 @@ class WiFiDropServer(
         }
     }
 
+    private fun handleAuth(
+        clientIp: String,
+        headers: Map<String, String>,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val now = System.currentTimeMillis()
+        val existing = failedAttemptsByIp[clientIp]
+        if (existing != null && now < existing.blockedUntilMs) {
+            val retrySeconds = ((existing.blockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+            sendJsonResponse(
+                output = output,
+                code = 429,
+                reason = "Too Many Requests",
+                json = JSONObject().put("error", "Too many failed attempts. Try again in ${retrySeconds}s.").toString(),
+                extra = mapOf("Retry-After" to retrySeconds.toString()),
+            )
+            return
+        }
+
+        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_AUTH_BODY_BYTES) ?: 0
+        val bodyBytes = if (contentLength > 0) {
+            val buf = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val r = input.read(buf, offset, contentLength - offset)
+                if (r <= 0) break
+                offset += r
+            }
+            buf.copyOf(offset)
+        } else {
+            ByteArray(0)
+        }
+        val bodyText = String(bodyBytes, StandardCharsets.UTF_8).trim()
+        val submittedPin = extractPinFromBody(bodyText)
+        val expectedPin = activePin
+
+        if (expectedPin.length == 4 && submittedPin.length == 4 && constantTimeEquals(submittedPin, expectedPin)) {
+            failedAttemptsByIp.remove(clientIp)
+            val newSession = generateHexToken(32)
+            sessionTokens.add(newSession)
+            sendJsonResponse(
+                output = output,
+                code = 200,
+                reason = "OK",
+                json = """{"ok":true}""",
+                extra = mapOf("Set-Cookie" to buildSessionCookie(newSession)),
+            )
+            return
+        }
+
+        val prevCount = if (existing != null && now >= existing.blockedUntilMs) 0 else (existing?.failedCount ?: 0)
+        val nextCount = prevCount + 1
+        if (nextCount >= MAX_PIN_FAILURES) {
+            failedAttemptsByIp[clientIp] = PinFailureRecord(
+                failedCount = nextCount,
+                blockedUntilMs = now + LOCKOUT_DURATION_MS,
+            )
+            sendJsonResponse(
+                output = output,
+                code = 429,
+                reason = "Too Many Requests",
+                json = JSONObject().put("error", "Too many failed attempts. Blocked for 30 seconds.").toString(),
+                extra = mapOf("Retry-After" to "30"),
+            )
+        } else {
+            failedAttemptsByIp[clientIp] = PinFailureRecord(
+                failedCount = nextCount,
+                blockedUntilMs = 0L,
+            )
+            val remaining = MAX_PIN_FAILURES - nextCount
+            sendJsonResponse(
+                output = output,
+                code = 401,
+                reason = "Unauthorized",
+                json = JSONObject().put("error", "Incorrect PIN ($remaining attempts left).").toString(),
+            )
+        }
+    }
+
+    private fun extractPinFromBody(bodyText: String): String {
+        if (bodyText.isEmpty()) return ""
+        if (bodyText.startsWith("{")) {
+            return runCatching { JSONObject(bodyText).optString("pin", "").trim() }.getOrDefault("")
+        }
+        return parseQueryParam(bodyText, "pin")?.trim().orEmpty()
+    }
+
+    private fun sendUnauthorized(output: OutputStream) {
+        sendJsonResponse(
+            output = output,
+            code = 401,
+            reason = "Unauthorized",
+            json = """{"error":"Unauthorized"}""",
+        )
+    }
+
+    private fun sendJsonResponse(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        json: String,
+        extra: Map<String, String> = emptyMap(),
+    ) {
+        val bytes = json.toByteArray(StandardCharsets.UTF_8)
+        writeHeaders(output, code, reason, "application/json; charset=utf-8", bytes.size.toLong(), extra)
+        output.write(bytes)
+        output.flush()
+    }
+
+    private fun isPublicMediaUri(uriString: String): Boolean {
+        if (!uriString.startsWith("content://", ignoreCase = true)) return false
+        if (uriString.contains("/vault/", ignoreCase = true)) return false
+        if (uriString.contains("/vault_play/", ignoreCase = true)) return false
+        if (uriString.contains(vaultPathPrefix, ignoreCase = true)) return false
+        if (uriString.contains(vaultTempPrefix, ignoreCase = true)) return false
+        return true
+    }
+
     private fun buildShareableList(): List<ShareableMediaEntry> {
-        val videos = videosProvider().map { v ->
-            ShareableMediaEntry(
-                id = "v_${v.mediaStoreId}",
-                name = v.displayName.ifBlank { v.title },
-                sizeBytes = v.sizeBytes,
-                mimeType = v.mimeType.ifBlank { "video/mp4" },
-                kind = "video",
-                contentUri = Uri.parse(v.contentUri),
-            )
-        }
-        val audio = audioProvider().map { a ->
-            ShareableMediaEntry(
-                id = "a_${a.mediaStoreId}",
-                name = a.displayName.ifBlank { a.title },
-                sizeBytes = a.sizeBytes,
-                mimeType = a.mimeType.ifBlank { "audio/mpeg" },
-                kind = "audio",
-                contentUri = Uri.parse(a.contentUri),
-            )
-        }
+        val videos = videosProvider()
+            .filter { it.mediaStoreId > 0L && isPublicMediaUri(it.contentUri) }
+            .map { v ->
+                ShareableMediaEntry(
+                    id = "v_${v.mediaStoreId}",
+                    name = v.displayName.ifBlank { v.title },
+                    sizeBytes = v.sizeBytes,
+                    mimeType = v.mimeType.ifBlank { "video/mp4" },
+                    kind = "video",
+                    contentUri = Uri.parse(v.contentUri),
+                )
+            }
+        val audio = audioProvider()
+            .filter { it.mediaStoreId > 0L && isPublicMediaUri(it.contentUri) }
+            .map { a ->
+                ShareableMediaEntry(
+                    id = "a_${a.mediaStoreId}",
+                    name = a.displayName.ifBlank { a.title },
+                    sizeBytes = a.sizeBytes,
+                    mimeType = a.mimeType.ifBlank { "audio/mpeg" },
+                    kind = "audio",
+                    contentUri = Uri.parse(a.contentUri),
+                )
+            }
         return videos + audio
     }
 
@@ -266,6 +596,10 @@ class WiFiDropServer(
     }
 
     private fun handleDownload(fileId: String, output: OutputStream) {
+        if (!SAFE_FILE_ID_REGEX.matches(fileId)) {
+            sendJsonResponse(output, 400, "Bad Request", """{"error":"Invalid file ID"}""")
+            return
+        }
         val target = buildShareableList().firstOrNull { it.id == fileId }
         if (target == null) {
             sendSimpleResponse(output, 404, "Not Found", "File no longer available")
@@ -676,6 +1010,85 @@ class WiFiDropServer(
     }
 
     companion object {
+        private const val SESSION_COOKIE_NAME = "XPlaySession"
+        private const val MAX_PIN_FAILURES = 5
+        private const val LOCKOUT_DURATION_MS = 30_000L
+        private const val MAX_AUTH_BODY_BYTES = 4096
+        private val SAFE_FILE_ID_REGEX = Regex("^[va]_\\d+$")
+
+        private const val LOGIN_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>XPlay Wi-Fi Drop — Access PIN</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif; }
+  body { margin: 0; background: #000; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+  .card { width: 100%; max-width: 380px; background: #141418; border-radius: 20px; padding: 28px 24px; text-align: center; }
+  h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.4px; }
+  .dot { color: #E50914; }
+  .sub { color: #94949E; font-size: 13px; margin: 0 0 22px; line-height: 1.45; }
+  .pin { width: 100%; background: #09090B; color: #fff; border: 1px solid #2A2A32; border-radius: 14px; padding: 14px 16px; font-size: 28px; font-weight: 700; letter-spacing: 12px; text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; }
+  .pin:focus { border-color: #fff; }
+  .btn { width: 100%; background: #fff; color: #09090B; border: none; border-radius: 999px; padding: 14px 20px; font-weight: 700; font-size: 15px; cursor: pointer; margin-top: 16px; }
+  .btn:disabled { opacity: 0.55; cursor: default; }
+  .err { color: #FF5A5F; font-size: 13px; margin-top: 12px; min-height: 18px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>XPlay<span class="dot">.</span></h1>
+  <p class="sub">Enter the 4-digit Access PIN shown on your phone to unlock Wi-Fi Drop.</p>
+  <form id="authForm">
+    <input id="pin" class="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="one-time-code" placeholder="0000" autofocus/>
+    <button id="submitBtn" class="btn" type="submit">Unlock</button>
+    <div id="err" class="err"></div>
+  </form>
+</div>
+<script>
+const form = document.getElementById('authForm');
+const pinEl = document.getElementById('pin');
+const btn = document.getElementById('submitBtn');
+const errEl = document.getElementById('err');
+
+pinEl.addEventListener('input', () => {
+  pinEl.value = pinEl.value.replace(/[^0-9]/g, '').slice(0, 4);
+});
+
+form.addEventListener('submit', e => {
+  e.preventDefault();
+  const pin = pinEl.value.trim();
+  if (pin.length !== 4) {
+    errEl.textContent = 'Enter a 4-digit PIN.';
+    return;
+  }
+  btn.disabled = true;
+  errEl.textContent = '';
+  fetch('/api/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: pin })
+  }).then(async r => {
+    if (r.ok) {
+      window.location.replace('/');
+      return;
+    }
+    const data = await r.json().catch(() => ({}));
+    errEl.textContent = data.error || 'Incorrect PIN.';
+    pinEl.value = '';
+    pinEl.focus();
+  }).catch(() => {
+    errEl.textContent = 'Connection error. Please try again.';
+  }).finally(() => {
+    btn.disabled = false;
+  });
+});
+</script>
+</body>
+</html>"""
+
         private const val WEB_APP_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -687,8 +1100,10 @@ class WiFiDropServer(
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif; }
   body { margin: 0; background: #000; color: #fff; padding: 24px 16px 48px; }
   .wrap { max-width: 720px; margin: 0 auto; }
-  h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.4px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.4px; }
   .dot { color: #E50914; }
+  .lock { background: #141418; color: #D4D4DC; border: none; border-radius: 999px; padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
   .sub { color: #94949E; font-size: 13px; margin: 0 0 22px; }
   .card { background: #141418; border-radius: 16px; padding: 20px; margin-bottom: 20px; }
   .drop { border: 1.5px dashed #32323D; border-radius: 12px; padding: 28px 16px; text-align: center; cursor: pointer; }
@@ -706,7 +1121,10 @@ class WiFiDropServer(
 </head>
 <body>
 <div class="wrap">
-  <h1>XPlay<span class="dot">.</span> Wi-Fi Drop</h1>
+  <div class="head">
+    <h1>XPlay<span class="dot">.</span> Wi-Fi Drop</h1>
+    <button id="logoutBtn" class="lock" type="button">Lock</button>
+  </div>
   <p class="sub">Upload videos or audio straight to XPlay, or download files on this device.</p>
   <div class="card">
     <div id="drop" class="drop">
@@ -728,6 +1146,9 @@ const input = document.getElementById('fileInput');
 const prog = document.getElementById('prog');
 const bar = document.getElementById('bar');
 const statusEl = document.getElementById('status');
+document.getElementById('logoutBtn').addEventListener('click', () => {
+  fetch('/api/logout', { method: 'POST' }).finally(() => window.location.reload());
+});
 
 ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
@@ -746,6 +1167,10 @@ function uploadFiles(files) {
     if (e.lengthComputable) bar.style.width = Math.round((e.loaded / e.total) * 100) + '%';
   };
   xhr.onload = () => {
+    if (xhr.status === 401) {
+      window.location.reload();
+      return;
+    }
     if (xhr.status >= 200 && xhr.status < 300) {
       statusEl.textContent = 'Upload complete.';
       bar.style.width = '100%';
@@ -760,7 +1185,11 @@ function uploadFiles(files) {
 }
 
 function loadFiles() {
-  fetch('/api/files').then(r => r.json()).then(list => {
+  fetch('/api/files').then(r => {
+    if (r.status === 401) { window.location.reload(); return null; }
+    return r.json();
+  }).then(list => {
+    if (!list) return;
     const box = document.getElementById('files');
     if (!list.length) { box.textContent = 'No media files found.'; return; }
     box.innerHTML = list.map(f =>
