@@ -3,6 +3,8 @@ package com.xplay.media.network
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -29,6 +31,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -140,7 +143,9 @@ class WiFiDropServer(
             _state.update {
                 it.copy(
                     isRunning = false,
-                    errorMessage = "Connect to a Wi-Fi network or hotspot first.",
+                    ipAddress = "",
+                    port = 0,
+                    errorMessage = "Connect to Wi-Fi or turn on Mobile Hotspot to use Wi-Fi Drop",
                 )
             }
             return
@@ -151,7 +156,10 @@ class WiFiDropServer(
             var boundPort = 0
             for (candidate in 8080..8090) {
                 try {
-                    boundSocket = ServerSocket(candidate).apply { reuseAddress = true }
+                    boundSocket = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("0.0.0.0", candidate))
+                    }
                     boundPort = candidate
                     break
                 } catch (_: Exception) {
@@ -984,29 +992,95 @@ class WiFiDropServer(
     }
 
     private fun resolveLocalWifiIpv4(): String? {
-        return runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-            val candidates = mutableListOf<Pair<Int, String>>()
-            for (nif in interfaces) {
-                if (!nif.isUp || nif.isLoopback) continue
-                val name = nif.name.lowercase(Locale.US)
-                val priority = when {
-                    name.startsWith("wlan") || name.startsWith("wifi") -> 0
-                    name.startsWith("ap") || name.startsWith("swlan") -> 1
-                    name.startsWith("eth") -> 2
-                    else -> 3
-                }
-                for (addr in nif.inetAddresses) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+        // Priority 1: Active Wi-Fi network via ConnectivityManager (immune to Mobile Data ON).
+        val fromWifiTransport = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching null
+            @Suppress("DEPRECATION")
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                val linkProps = cm.getLinkProperties(network) ?: continue
+                val ifaceName = linkProps.interfaceName?.lowercase(Locale.US).orEmpty()
+                if (ifaceName.isNotEmpty() && isExcludedInterface(ifaceName)) continue
+                for (linkAddr in linkProps.linkAddresses) {
+                    val addr = linkAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                         val host = addr.hostAddress ?: continue
-                        if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
-                            candidates.add(priority to host)
-                        }
+                        if (host.isNotBlank()) return@runCatching host
                     }
                 }
             }
-            candidates.minByOrNull { it.first }?.second
+            null
         }.getOrNull()
+        if (!fromWifiTransport.isNullOrBlank()) return fromWifiTransport
+
+        // Priority 2 & 3: Active NetworkInterface enumeration excluding cellular/VPN/dummy/lo.
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            val wifiHotspotCandidates = mutableListOf<Pair<Int, String>>()
+            val fallbackCandidates = mutableListOf<String>()
+
+            for (nif in interfaces) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase(Locale.US)
+                if (isExcludedInterface(name)) continue
+                val isWifiOrHotspot = isWifiOrHotspotInterface(name)
+
+                for (addr in nif.inetAddresses) {
+                    if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                    val host = addr.hostAddress ?: continue
+                    val isLan192Or172 = isRfc1918192Or172(host)
+
+                    if (isWifiOrHotspot) {
+                        val rank = when {
+                            isLan192Or172 -> 0
+                            host.startsWith("10.") -> 1
+                            else -> 2
+                        }
+                        wifiHotspotCandidates.add(rank to host)
+                    } else if (isLan192Or172) {
+                        // Only accept 192.168.* or 172.16-31.* on other non-excluded LAN interfaces.
+                        // Never accept 10.* from unknown interfaces to avoid vendor-named cellular CGNAT IPs.
+                        fallbackCandidates.add(host)
+                    }
+                }
+            }
+
+            wifiHotspotCandidates.minByOrNull { it.first }?.second
+                ?: fallbackCandidates.firstOrNull()
+        }.getOrNull()
+    }
+
+    private fun isExcludedInterface(name: String): Boolean {
+        return name == "lo" ||
+            name.startsWith("rmnet") ||
+            name.startsWith("v4-rmnet") ||
+            name.startsWith("ccmni") ||
+            name.startsWith("pdp") ||
+            name.startsWith("tun") ||
+            name.startsWith("tap") ||
+            name.startsWith("ppp") ||
+            name.startsWith("dummy")
+    }
+
+    private fun isWifiOrHotspotInterface(name: String): Boolean {
+        return name.startsWith("wlan") ||
+            name.startsWith("ap") ||
+            name.startsWith("swlan") ||
+            name.startsWith("softap") ||
+            name.startsWith("wifi") ||
+            name.startsWith("rndis")
+    }
+
+    private fun isRfc1918192Or172(host: String): Boolean {
+        if (host.startsWith("192.168.")) return true
+        if (host.startsWith("172.")) {
+            val secondOctet = host.substringAfter("172.").substringBefore('.').toIntOrNull()
+            return secondOctet != null && secondOctet in 16..31
+        }
+        return false
     }
 
     companion object {
