@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -88,8 +90,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -1252,20 +1256,24 @@ private fun DrilldownHeader(
 
 /**
  * Floating opaque Now-Playing Mini-Player Bar:
- * Solid #16161B fill (zero bleed-through), crisp 1.dp #2A2A32 border, subtle elevation,
- * rounded-square art, white title over muted artist, white Play/Pause + Next icons,
- * and razor-thin theme-accent progress bar along its bottom edge.
+ * Flat matte #141418 floating pill (16.dp radius, zero bleed-through) matching 15_music_mini_player.png:
+ * rounded-square album art with tiny corner disc badge, single-line title over muted artist,
+ * Previous / accent-tinted circular Play-Pause / Next controls, and bottom progress track with thumb
+ * bound strictly to the dynamic XPlayTheme active accent color.
  */
 @Composable
 fun FloatingAudioMiniPlayer(
     audioStateFlow: StateFlow<AudioPlaybackUiState>,
+    onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onClickBar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val audioState by audioStateFlow.collectAsStateWithLifecycle()
+    val accent = XPlayThemeValues.tokens.accent
     val barInteraction = remember { MutableInteractionSource() }
+    val prevInteraction = remember { MutableInteractionSource() }
     val playInteraction = remember { MutableInteractionSource() }
     val nextInteraction = remember { MutableInteractionSource() }
 
@@ -1275,124 +1283,195 @@ fun FloatingAudioMiniPlayer(
             .padding(horizontal = 16.dp)
             .padding(bottom = 8.dp)
             .shadow(
-                elevation = 10.dp,
-                shape = RoundedCornerShape(14.dp),
-                ambientColor = Color.Black.copy(alpha = 0.65f),
-                spotColor = Color.Black.copy(alpha = 0.65f),
+                elevation = 8.dp,
+                shape = RoundedCornerShape(16.dp),
+                ambientColor = Color.Black.copy(alpha = 0.6f),
+                spotColor = Color.Black.copy(alpha = 0.6f),
             )
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF16161B))
-            .border(1.dp, Color(0xFF2A2A32), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(MatteSurface)
+            .border(1.dp, Color(0xFF26262E), RoundedCornerShape(16.dp))
             .clickable(
                 interactionSource = barInteraction,
                 indication = null,
                 onClick = onClickBar,
             ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF1A1A20)),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.MusicNote,
-                    contentDescription = null,
-                    tint = TextMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-                audioState.artworkUri?.let { art ->
-                    AsyncImage(
-                        model = Uri.parse(art),
-                        contentDescription = audioState.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                // Square rounded album art with subtle corner disc badge
+                Box(modifier = Modifier.size(46.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .align(Alignment.CenterStart)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1F1F26)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MusicNote,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        audioState.artworkUri?.let { art ->
+                            AsyncImage(
+                                model = Uri.parse(art),
+                                contentDescription = audioState.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .align(Alignment.BottomEnd)
+                            .clip(CircleShape)
+                            .background(Color(0xFF22222A))
+                            .border(1.5.dp, MatteSurface, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Album,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = audioState.title,
+                        color = PrimaryWhite,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = audioState.artist.ifBlank { "Playing audio" },
+                        color = TextMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    // Previous track icon
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .pressScale(prevInteraction, pressedScale = 0.9f)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = prevInteraction,
+                                indication = null,
+                                onClick = onPrevious,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous track",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+
+                    // Circular tonal Play/Pause button tinted with dynamic XPlayTheme accent
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .pressScale(playInteraction, pressedScale = 0.92f)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.24f))
+                            .clickable(
+                                interactionSource = playInteraction,
+                                indication = null,
+                                onClick = onTogglePlayPause,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (audioState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (audioState.isPlaying) "Pause" else "Play",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+
+                    // Next track icon
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .pressScale(nextInteraction, pressedScale = 0.9f)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = nextInteraction,
+                                indication = null,
+                                enabled = audioState.hasNext,
+                                onClick = onNext,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next track",
+                            tint = if (audioState.hasNext) PrimaryWhite else TextMuted.copy(alpha = 0.45f),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = audioState.title,
-                    color = PrimaryWhite,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = audioState.artist.ifBlank { "Playing audio" },
-                    color = TextMuted,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Box(
+            // Sleek full-width bottom progress bar + circular thumb in dynamic XPlayTheme accent
+            val fraction = audioState.progressFraction.coerceIn(0f, 1f)
+            Canvas(
                 modifier = Modifier
-                    .size(40.dp)
-                    .pressScale(playInteraction, pressedScale = 0.9f)
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = playInteraction,
-                        indication = null,
-                        onClick = onTogglePlayPause,
-                    ),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .height(10.dp),
             ) {
-                Icon(
-                    imageVector = if (audioState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (audioState.isPlaying) "Pause" else "Play",
-                    tint = PrimaryWhite,
-                    modifier = Modifier.size(26.dp),
+                val trackY = size.height / 2f
+                val strokeW = 2.6.dp.toPx()
+                val thumbR = 4.2.dp.toPx()
+                val usableWidth = (size.width - thumbR * 2f).coerceAtLeast(1f)
+                val activeX = thumbR + usableWidth * fraction
+
+                drawLine(
+                    color = ProgressTrack,
+                    start = Offset(0f, trackY),
+                    end = Offset(size.width, trackY),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                if (fraction > 0f) {
+                    drawLine(
+                        color = accent,
+                        start = Offset(0f, trackY),
+                        end = Offset(activeX, trackY),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                drawCircle(
+                    color = accent,
+                    radius = thumbR,
+                    center = Offset(activeX, trackY),
                 )
             }
-
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .pressScale(nextInteraction, pressedScale = 0.9f)
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = nextInteraction,
-                        indication = null,
-                        enabled = audioState.hasNext,
-                        onClick = onNext,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Next track",
-                    tint = if (audioState.hasNext) PrimaryWhite else TextMuted.copy(alpha = 0.45f),
-                    modifier = Modifier.size(26.dp),
-                )
-            }
-        }
-
-        // Razor-thin #E50914 progress bar along the bottom edge
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .background(ProgressTrack),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(audioState.progressFraction.coerceIn(0.01f, 1f))
-                    .height(2.5.dp)
-                    .background(XPlayThemeValues.tokens.accent),
-            )
         }
     }
 }

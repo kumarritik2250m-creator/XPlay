@@ -97,6 +97,7 @@ import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.CanvasDetail
+import com.xplay.media.ui.theme.InterFontFamily
 import com.xplay.media.ui.theme.DividerSubtle
 import com.xplay.media.ui.theme.MatteBar
 import com.xplay.media.ui.theme.MatteHairline
@@ -144,6 +145,7 @@ fun XPlayWordmark(modifier: Modifier = Modifier) {
             color = PrimaryWhite,
             fontSize = 24.sp,
             fontWeight = FontWeight.ExtraBold,
+            fontFamily = InterFontFamily,
             letterSpacing = (-0.6).sp,
         )
         Box(

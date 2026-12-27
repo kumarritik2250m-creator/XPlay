@@ -177,6 +177,7 @@ data class UserPrefsEntity(
     val themeSurfaceMode: String = "PITCH_BLACK", // PITCH_BLACK, OBSIDIAN
     val themeAccentKey: String = "CRIMSON",       // CRIMSON, AMBER, EMERALD, ICE_BLUE
     val listDensity: String = "COMFORTABLE",      // COMFORTABLE, COMPACT
+    val appFontMode: String = "SYSTEM",           // SYSTEM, XPLAY
     // General
     val appLanguage: String = "SYSTEM",           // SYSTEM, EN, HI
     val hideHistory: Boolean = false,

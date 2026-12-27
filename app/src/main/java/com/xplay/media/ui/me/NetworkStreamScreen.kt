@@ -79,7 +79,6 @@ import com.xplay.media.network.SmbServerConfig
 import com.xplay.media.network.SmbSessionRegistry
 import com.xplay.media.network.deriveSmbMimeType
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.InterFontFamily
 import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.OnPrimaryBlack
@@ -524,7 +523,7 @@ fun NetworkStreamScreen(
                                     textStyle = TextStyle(
                                         color = PrimaryWhite,
                                         fontSize = 14.sp,
-                                        fontFamily = InterFontFamily,
+                                        fontFamily = XPlayThemeValues.tokens.appFontFamily,
                                     ),
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Uri,
@@ -1028,7 +1027,7 @@ private fun MatteDialogField(
             textStyle = TextStyle(
                 color = PrimaryWhite,
                 fontSize = 13.5.sp,
-                fontFamily = InterFontFamily,
+                fontFamily = XPlayThemeValues.tokens.appFontFamily,
             ),
             modifier = Modifier.fillMaxWidth(),
         )

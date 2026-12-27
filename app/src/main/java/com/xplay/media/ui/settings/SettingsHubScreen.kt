@@ -33,8 +33,11 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +68,7 @@ import com.xplay.media.data.db.UserPrefsEntity
 import com.xplay.media.ui.me.ChoiceChipPill
 import com.xplay.media.ui.me.MatteSectionLabel
 import com.xplay.media.ui.me.MatteSubScreenScaffold
+import com.xplay.media.ui.theme.InterFontFamily
 import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.MatteTrack
@@ -78,6 +83,7 @@ enum class SettingsSubRoute {
     GENERAL,
     VIDEO,
     AUDIO,
+    FONT,
     DOWNLOADS,
     PRIVACY,
     STORAGE,
@@ -105,6 +111,7 @@ fun SettingsFlowScreen(
 ) {
     when (route) {
         SettingsSubRoute.HUB -> SettingsHubScreen(
+            appFontMode = prefs.appFontMode,
             onSelect = onNavigate,
             onOpenAbout = onOpenAbout,
             onBack = onBack,
@@ -124,6 +131,11 @@ fun SettingsFlowScreen(
         SettingsSubRoute.AUDIO -> AudioSettingsScreen(
             prefs = prefs,
             onUpdatePrefs = onUpdatePrefs,
+            onBack = { onNavigate(SettingsSubRoute.HUB) },
+        )
+        SettingsSubRoute.FONT -> FontSettingsScreen(
+            selectedMode = prefs.appFontMode,
+            onSelectMode = { mode -> onUpdatePrefs { it.copy(appFontMode = mode) } },
             onBack = { onNavigate(SettingsSubRoute.HUB) },
         )
         SettingsSubRoute.DOWNLOADS -> DownloadsSettingsScreen(
@@ -151,10 +163,17 @@ fun SettingsFlowScreen(
 
 @Composable
 private fun SettingsHubScreen(
+    appFontMode: String,
     onSelect: (SettingsSubRoute) -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val fontSubtitle = if (appFontMode.equals("XPLAY", ignoreCase = true)) {
+        "XPlay style"
+    } else {
+        "System default"
+    }
+
     MatteSubScreenScaffold(title = "Settings", onBack = onBack) {
         LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
             item {
@@ -168,6 +187,10 @@ private fun SettingsHubScreen(
                 SettingsDivider()
                 SettingsHubRow(Icons.Outlined.Headphones, "Audio", "Audio format, Duration filter, Nomedia folders") {
                     onSelect(SettingsSubRoute.AUDIO)
+                }
+                SettingsDivider()
+                SettingsHubRow(Icons.Outlined.TextFields, "Font", fontSubtitle) {
+                    onSelect(SettingsSubRoute.FONT)
                 }
                 SettingsDivider()
                 SettingsHubRow(Icons.Outlined.Download, "Downloads", "Save path, Max tasks, Wi-Fi only") {
@@ -187,6 +210,113 @@ private fun SettingsHubScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FontSettingsScreen(
+    selectedMode: String,
+    onSelectMode: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val accent = XPlayThemeValues.tokens.accent
+    val isXPlaySelected = selectedMode.equals("XPLAY", ignoreCase = true)
+
+    MatteSubScreenScaffold(title = "Font", onBack = onBack) {
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "font_system") {
+                FontOptionCard(
+                    title = "System default",
+                    subtitle = "Uses your phone's Android system font",
+                    previewText = "Aa Bb Cc · Now Playing 01:24",
+                    previewFontFamily = FontFamily.Default,
+                    isSelected = !isXPlaySelected,
+                    accent = accent,
+                    onClick = { onSelectMode("SYSTEM") },
+                )
+            }
+            item(key = "font_xplay") {
+                FontOptionCard(
+                    title = "XPlay style",
+                    subtitle = "Uses XPlay's custom geometric font",
+                    previewText = "Aa Bb Cc · Now Playing 01:24",
+                    previewFontFamily = InterFontFamily,
+                    isSelected = isXPlaySelected,
+                    accent = accent,
+                    onClick = { onSelectMode("XPLAY") },
+                )
+            }
+            item(key = "font_note") {
+                Text(
+                    text = "Changes apply immediately across the app. The XPlay top-bar logo always keeps its signature geometric style.",
+                    color = TextMuted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontOptionCard(
+    title: String,
+    subtitle: String,
+    previewText: String,
+    previewFontFamily: FontFamily,
+    isSelected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MatteSurface)
+            .border(
+                width = 1.dp,
+                color = if (isSelected) accent else MatteHairline,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = title,
+                color = PrimaryWhite,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                color = TextMuted,
+                fontSize = 12.5.sp,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = previewText,
+                color = TextSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = previewFontFamily,
+            )
+        }
+        Icon(
+            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+            contentDescription = if (isSelected) "$title selected" else "Select $title",
+            tint = if (isSelected) accent else TextMuted,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

@@ -251,6 +251,7 @@ class MainActivity : FragmentActivity() {
                 surfaceMode = userPrefs.themeSurfaceMode,
                 accentKey = userPrefs.themeAccentKey,
                 listDensity = userPrefs.listDensity,
+                appFontMode = userPrefs.appFontMode,
             ) {
                 XPlayRootShell(
                     repository = repository,
@@ -1169,6 +1170,7 @@ private fun XPlayRootShell(
                 ) {
                     FloatingAudioMiniPlayer(
                         audioStateFlow = audioController.state,
+                        onPrevious = { audioController.skipPrevious() },
                         onTogglePlayPause = { audioController.togglePlayPause() },
                         onNext = { audioController.skipNext() },
                         onClickBar = { showNowPlayingSheet = true },

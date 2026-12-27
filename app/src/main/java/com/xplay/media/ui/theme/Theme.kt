@@ -10,12 +10,14 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 
 @Immutable
 data class XPlayDynamicTokens(
     val canvas: Color = CanvasHome,
     val accent: Color = AccentRed,
     val isCompact: Boolean = false,
+    val appFontFamily: FontFamily = FontFamily.Default,
 )
 
 val LocalXPlayTokens = staticCompositionLocalOf { XPlayDynamicTokens() }
@@ -44,15 +46,19 @@ fun XPlayTheme(
     surfaceMode: String = "PITCH_BLACK",
     accentKey: String = "CRIMSON",
     listDensity: String = "COMFORTABLE",
+    appFontMode: String = "SYSTEM",
     content: @Composable () -> Unit,
 ) {
     val canvas = resolveCanvasColor(surfaceMode)
     val accent = resolveAccentColor(accentKey)
     val isCompact = listDensity.equals("COMPACT", ignoreCase = true)
+    val activeFontFamily = resolveAppFontFamily(appFontMode)
+    val activeTypography = buildXPlayTypography(activeFontFamily)
     val tokens = XPlayDynamicTokens(
         canvas = canvas,
         accent = accent,
         isCompact = isCompact,
+        appFontFamily = activeFontFamily,
     )
 
     val colorScheme = darkColorScheme(
@@ -72,11 +78,11 @@ fun XPlayTheme(
     CompositionLocalProvider(LocalXPlayTokens provides tokens) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = XPlayTypography,
+            typography = activeTypography,
         ) {
             ProvideTextStyle(
                 value = TextStyle(
-                    fontFamily = InterFontFamily,
+                    fontFamily = activeFontFamily,
                     color = PrimaryWhite,
                 ),
                 content = content,

@@ -618,11 +618,12 @@ private fun MatteHeroCard(
                 onClick = onCardClick,
             ),
     ) {
-        // Upper 16:9 sharp thumbnail with thin accent progress bar along its bottom edge
+        // Upper 16:9 widescreen thumbnail with centered play overlay & bottom-right duration pill
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                 .background(Color(0xFF1A1A20)),
         ) {
             AsyncImage(
@@ -631,6 +632,39 @@ private fun MatteHeroCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            // Subtle centered translucent play icon overlay
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.42f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Preview video",
+                    tint = PrimaryWhite.copy(alpha = 0.92f),
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            // Bottom-right duration pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = if (video.progressFraction > 0f) 11.dp else 10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = video.formattedDuration,
+                    color = PrimaryWhite,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
             if (video.progressFraction > 0f) {
                 Box(
                     modifier = Modifier
@@ -649,29 +683,20 @@ private fun MatteHeroCard(
             }
         }
 
-        // Lower solid #141418 section
+        // Lower solid flat matte #141418 section
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             Text(
-                text = if (isResume) "Continue watching" else "Recently added",
-                color = accent,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
                 text = video.title,
                 color = PrimaryWhite,
-                fontSize = 21.sp,
-                lineHeight = 26.sp,
+                fontSize = 19.sp,
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.4).sp,
-                maxLines = 2,
+                letterSpacing = (-0.3).sp,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
 
@@ -681,12 +706,25 @@ private fun MatteHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                )
+                Text(
+                    text = if (isResume) "Continue watching" else "Recently added",
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
                 badges.forEach { badge ->
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(HeroBadgeSurface)
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                            .padding(horizontal = 7.dp, vertical = 2.5.dp),
                     ) {
                         Text(
                             text = badge,
@@ -697,11 +735,10 @@ private fun MatteHeroCard(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(2.dp))
                 Text(
                     text = metaLine,
                     color = TextMuted,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -715,48 +752,45 @@ private fun MatteHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Wide pure white pill (50.dp height)
+                // Solid pure white "Play · <duration>" pill on left
+                val actionLabel = if (isResume) {
+                    "Resume · ${video.formattedResumeAt}"
+                } else {
+                    "Play · ${video.formattedDuration}"
+                }
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
+                        .height(44.dp)
                         .pressScale(playInteraction, pressedScale = 0.97f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(CircleShape)
                         .background(PrimaryWhite)
                         .clickable(
                             interactionSource = playInteraction,
                             indication = null,
                             onClick = onPlayClick,
                         )
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
                         tint = OnPrimaryBlack,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(20.dp),
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = if (isResume) "Resume" else "Play",
-                            color = OnPrimaryBlack,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 16.sp,
-                        )
-                        Text(
-                            text = if (isResume) video.formattedResumeAt else video.formattedDuration,
-                            color = OnWhiteMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 13.sp,
-                        )
-                    }
+                    Text(
+                        text = actionLabel,
+                        color = OnPrimaryBlack,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
                 }
 
-                // Matte circular #232329 button: Headphones (Extract MP3)
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Matte circular #232329 button: Headphones (Background Audio / Extract MP3)
                 MatteCircleActionButton(
                     icon = Icons.Outlined.Headphones,
                     contentDescription = "Extract audio MP3",
