@@ -245,7 +245,7 @@ class AudioPlaybackController(private val appContext: Context) {
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.5f, 2.0f)
+        val clamped = speed.coerceIn(0.25f, 3.0f)
         controller?.playbackParameters = PlaybackParameters(clamped)
         _state.update { it.copy(playbackSpeed = clamped) }
     }

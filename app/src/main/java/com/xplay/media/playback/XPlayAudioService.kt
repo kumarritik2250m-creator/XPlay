@@ -78,10 +78,11 @@ class XPlayAudioService : MediaSessionService() {
             app.equalizerManager.attachToSession(exoPlayer.audioSessionId)
         }
 
-        // Reactively honor pauseOnHeadphoneUnplug from Room UserPrefs
+        // Reactively honor pauseOnHeadphoneUnplug and skipSilenceEnabled from Room UserPrefs
         serviceScope.launch {
             app.mediaRepository.userPrefs.collectLatest { prefs ->
                 exoPlayer.setHandleAudioBecomingNoisy(prefs?.pauseOnHeadphoneUnplug ?: true)
+                exoPlayer.skipSilenceEnabled = prefs?.skipSilenceEnabled ?: false
             }
         }
 

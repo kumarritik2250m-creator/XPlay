@@ -778,10 +778,31 @@ fun FullScreenVideoPlayer(
 
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracks = tracks
+                if (XPlayRenderersFactory.hasOnlyUnsupportedAudioTracks(tracks)) {
+                    showTransientBanner("Audio codec not supported on this device")
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playbackError = error.localizedMessage ?: "Unable to decode this video file."
+                val msg = error.message.orEmpty().lowercase(Locale.US)
+                val isAudioCodecIssue = (
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                    ) && (
+                    msg.contains("audio") ||
+                        msg.contains("ac3") ||
+                        msg.contains("eac3") ||
+                        msg.contains("dts") ||
+                        msg.contains("truehd") ||
+                        msg.contains("mlp") ||
+                        msg.contains("flac")
+                    )
+                playbackError = if (isAudioCodecIssue) {
+                    "Audio codec not supported on this device"
+                } else {
+                    error.localizedMessage ?: "Unable to decode this video file."
+                }
                 controlsVisible = true
             }
         }

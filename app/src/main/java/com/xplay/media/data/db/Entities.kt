@@ -214,6 +214,7 @@ data class UserPrefsEntity(
     val ignoreShortAudioSeconds: Int = 0,         // 0, 30, 60
     val ignoreNoMediaFolders: Boolean = true,
     val pauseOnHeadphoneUnplug: Boolean = true,
+    val skipSilenceEnabled: Boolean = false,
     val sleepTimerDefaultMinutes: Int = 30,
     // Downloads / Export
     val exportFolderUri: String? = null,

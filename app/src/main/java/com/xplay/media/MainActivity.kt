@@ -1507,6 +1507,12 @@ private fun XPlayRootShell(
             ExpandedNowPlayingSheet(
                 audioStateFlow = audioController.state,
                 eqStateFlow = equalizerManager.state,
+                skipSilenceEnabled = userPrefs.skipSilenceEnabled,
+                onToggleSkipSilence = { enabled ->
+                    scope.launch {
+                        repository.updatePrefs { it.copy(skipSilenceEnabled = enabled) }
+                    }
+                },
                 onSeekTo = { audioController.seekTo(it) },
                 onTogglePlayPause = { audioController.togglePlayPause() },
                 onPrevious = { audioController.skipPrevious() },
