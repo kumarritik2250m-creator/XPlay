@@ -1177,6 +1177,7 @@ private fun MatteFolderListRow(
     ) {
         FolderMosaicThumbnail(
             previewUris = folder.previewUris,
+            contentDescription = folder.bucketName,
             size = 56.dp,
         )
         Column(modifier = Modifier.weight(1f)) {
