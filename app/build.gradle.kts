@@ -52,7 +52,14 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/INDEX.LIST",
+                "META-INF/io.netty.versions.properties",
+            )
         }
     }
 }
@@ -95,4 +102,8 @@ dependencies {
     // Coil + Video thumbnails
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+
+    // Wi-Fi Drop QR code & SMB/LAN client
+    implementation(libs.zxing.core)
+    implementation(libs.hierynomus.smbj)
 }

@@ -135,6 +135,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.xplay.media.R
@@ -143,6 +144,7 @@ import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.network.SmbDataSourceFactory
 import com.xplay.media.playback.AudioEqualizerManager
 import com.xplay.media.playback.VideoTrimmer
 import com.xplay.media.playback.XPlayRenderersFactory
@@ -418,12 +420,18 @@ fun FullScreenVideoPlayer(
         onDispose { playerEqManager.release() }
     }
 
-    // Create / rebuild ExoPlayer when decoder changes cleanly
-    val exoPlayer = remember(context, activeDecoderMode) {
+    // Create / rebuild ExoPlayer when decoder or SMB transport changes cleanly
+    val isSmbStream = video.contentUri.startsWith("smb://", ignoreCase = true)
+    val exoPlayer = remember(context, activeDecoderMode, isSmbStream) {
         ExoPlayer.Builder(
             context,
             XPlayRenderersFactory.create(context, decoderMode = activeDecoderMode),
         )
+            .apply {
+                if (isSmbStream) {
+                    setMediaSourceFactory(DefaultMediaSourceFactory(SmbDataSourceFactory()))
+                }
+            }
             .setSeekBackIncrementMs(doubleTapSkipMs)
             .setSeekForwardIncrementMs(doubleTapSkipMs)
             .build()

@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -21,7 +22,6 @@ import com.xplay.media.XPlayApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -34,7 +34,7 @@ import org.json.JSONObject
 
 /**
  * Persisted queue item used by both XPlayAudioService (onPlaybackResumption)
- * and AudioPlaybackController (cold-start resume).
+ * and AudioPlaybackController (cold-start restore).
  */
 data class SavedAudioQueueEntry(
     val uri: String,
@@ -56,6 +56,12 @@ data class SavedAudioQueueEntry(
             )
             .build()
 }
+
+data class SavedAudioSession(
+    val entries: List<SavedAudioQueueEntry>,
+    val startIndex: Int,
+    val startPositionMs: Long,
+)
 
 internal object SavedAudioQueueCodec {
     private const val MAX_ITEMS = 25
@@ -98,21 +104,71 @@ internal object SavedAudioQueueCodec {
             }
         }.getOrDefault(emptyList())
     }
+
+    suspend fun loadSavedSession(app: XPlayApp): SavedAudioSession? {
+        val prefs = app.mediaRepository.userPrefs.first() ?: return null
+        val lastUri = prefs.lastMusicUri?.takeIf {
+            it.isNotBlank() && !it.contains("vault_play")
+        }
+        val savedQueue = decode(prefs.lastMusicQueueJson)
+        val entries = when {
+            savedQueue.isNotEmpty() -> savedQueue
+            lastUri != null -> listOf(
+                SavedAudioQueueEntry(
+                    uri = lastUri,
+                    mediaId = prefs.lastMusicMediaId.ifBlank { lastUri },
+                    title = prefs.lastMusicTitle.ifBlank { "Audio" },
+                    artist = prefs.lastMusicArtist,
+                    artUri = prefs.lastMusicArtUri,
+                ),
+            )
+            else -> emptyList()
+        }
+        if (entries.isEmpty()) return null
+        val byIndex = prefs.lastMusicIndex.takeIf { it in entries.indices }
+        val byUri = lastUri?.let { target -> entries.indexOfFirst { it.uri == target }.takeIf { it >= 0 } }
+        val startIndex = when {
+            byIndex != null && (lastUri == null || entries[byIndex].uri == lastUri) -> byIndex
+            byUri != null -> byUri
+            byIndex != null -> byIndex
+            else -> 0
+        }
+        return SavedAudioSession(
+            entries = entries,
+            startIndex = startIndex,
+            startPositionMs = prefs.lastMusicPositionMs.coerceAtLeast(0L),
+        )
+    }
 }
+
+private data class AudioSnapshot(
+    val uri: String,
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+    val artUri: String?,
+    val positionMs: Long,
+    val relativeIndex: Int,
+    val queueJson: String,
+)
 
 /**
  * Foreground Media3 MediaSessionService powering background Music & Video-as-Audio playback.
  * - Single source of truth for audio focus, becoming-noisy auto-pause, and notifications.
- * - Persists last played track/queue/position to Room UserPrefs for reliable notification resumption.
- * - Attaches AudioEqualizerManager directly to the live ExoPlayer audioSessionId.
+ * - ForwardingPlayer ensures notification Play always calls prepare() when IDLE/ENDED
+ *   and reloads persisted queue if empty (fixes 1s Play -> Pause revert).
+ * - Persists last played track, index, queue, and exact timestamp every 3s, on transition,
+ *   pause, seek, task removal, and destroy for instant cold-start restore.
  */
 @OptIn(UnstableApi::class)
 class XPlayAudioService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var snapshotLoopJob: Job? = null
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    private var isRestoringSaved = false
 
     override fun onCreate() {
         super.onCreate()
@@ -147,6 +203,18 @@ class XPlayAudioService : MediaSessionService() {
                     startSnapshotLoop(exoPlayer)
                 } else {
                     stopSnapshotLoop()
+                    persistSnapshot(exoPlayer)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
                     persistSnapshot(exoPlayer)
                 }
             }
@@ -189,6 +257,50 @@ class XPlayAudioService : MediaSessionService() {
             persistSnapshot(exoPlayer)
         }
 
+        // ForwardingPlayer guarantees notification/headset Play prepares IDLE/ENDED players
+        // and reloads the saved session if mediaItemCount == 0.
+        val sessionPlayer = object : ForwardingPlayer(exoPlayer) {
+            override fun play() {
+                when {
+                    exoPlayer.mediaItemCount == 0 -> {
+                        if (!isRestoringSaved) {
+                            isRestoringSaved = true
+                            serviceScope.launch {
+                                try {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        SavedAudioQueueCodec.loadSavedSession(app)
+                                    }
+                                    if (saved != null && exoPlayer.mediaItemCount == 0) {
+                                        exoPlayer.setMediaItems(
+                                            saved.entries.map { it.toMediaItem() },
+                                            saved.startIndex,
+                                            saved.startPositionMs,
+                                        )
+                                        exoPlayer.prepare()
+                                        exoPlayer.playWhenReady = true
+                                    }
+                                } finally {
+                                    isRestoringSaved = false
+                                }
+                            }
+                        }
+                    }
+                    exoPlayer.playbackState == Player.STATE_ENDED -> {
+                        exoPlayer.seekTo(0L)
+                        exoPlayer.prepare()
+                        super.play()
+                    }
+                    exoPlayer.playbackState == Player.STATE_IDLE -> {
+                        exoPlayer.prepare()
+                        super.play()
+                    }
+                    else -> {
+                        super.play()
+                    }
+                }
+            }
+        }
+
         val sessionIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -209,38 +321,12 @@ class XPlayAudioService : MediaSessionService() {
                 serviceScope.launch {
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
-                            val prefs = app.mediaRepository.userPrefs.first()
+                            val saved = SavedAudioQueueCodec.loadSavedSession(app)
                                 ?: throw IllegalStateException("No saved playback session to resume")
-                            val lastUri = prefs.lastMusicUri?.takeIf {
-                                it.isNotBlank() && !it.contains("vault_play")
-                            }
-                            val savedQueue = SavedAudioQueueCodec.decode(prefs.lastMusicQueueJson)
-                            val effectiveEntries = when {
-                                savedQueue.isNotEmpty() -> savedQueue
-                                lastUri != null -> listOf(
-                                    SavedAudioQueueEntry(
-                                        uri = lastUri,
-                                        mediaId = prefs.lastMusicMediaId.ifBlank { lastUri },
-                                        title = prefs.lastMusicTitle.ifBlank { "Audio" },
-                                        artist = prefs.lastMusicArtist,
-                                        artUri = prefs.lastMusicArtUri,
-                                    ),
-                                )
-                                else -> emptyList()
-                            }
-                            if (effectiveEntries.isEmpty()) {
-                                throw IllegalStateException("No saved playback session to resume")
-                            }
-                            val startIndex = if (lastUri != null) {
-                                effectiveEntries.indexOfFirst { it.uri == lastUri }.coerceAtLeast(0)
-                            } else {
-                                0
-                            }
-                            val startPosMs = prefs.lastMusicPositionMs.coerceAtLeast(0L)
                             MediaSession.MediaItemsWithStartPosition(
-                                effectiveEntries.map { it.toMediaItem() },
-                                startIndex,
-                                startPosMs,
+                                saved.entries.map { it.toMediaItem() },
+                                saved.startIndex,
+                                saved.startPositionMs,
                             )
                         }
                     }
@@ -251,7 +337,7 @@ class XPlayAudioService : MediaSessionService() {
             }
         }
 
-        val session = MediaSession.Builder(this, exoPlayer)
+        val session = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(pendingIntent)
             .setCallback(callback)
             .build()
@@ -264,7 +350,7 @@ class XPlayAudioService : MediaSessionService() {
         if (snapshotLoopJob?.isActive == true) return
         snapshotLoopJob = serviceScope.launch {
             while (true) {
-                delay(5_000L)
+                delay(3_000L)
                 if (exoPlayer.isPlaying) {
                     persistSnapshot(exoPlayer)
                 }
@@ -277,11 +363,11 @@ class XPlayAudioService : MediaSessionService() {
         snapshotLoopJob = null
     }
 
-    private fun persistSnapshot(exoPlayer: ExoPlayer) {
-        val currentItem = exoPlayer.currentMediaItem ?: return
-        val currentUri = currentItem.localConfiguration?.uri?.toString() ?: return
+    private fun captureSnapshot(exoPlayer: ExoPlayer): AudioSnapshot? {
+        val currentItem = exoPlayer.currentMediaItem ?: return null
+        val currentUri = currentItem.localConfiguration?.uri?.toString() ?: return null
         // Never persist temporary decrypted Private Vault files
-        if (currentUri.contains("vault_play")) return
+        if (currentUri.contains("vault_play")) return null
 
         val meta = currentItem.mediaMetadata
         val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -289,11 +375,13 @@ class XPlayAudioService : MediaSessionService() {
         val totalCount = exoPlayer.mediaItemCount
         val windowStart = (currentIndex - 10).coerceAtLeast(0)
         val windowEnd = (windowStart + 25).coerceAtMost(totalCount)
+        var relativeIndex = 0
         val queueEntries = buildList {
             for (i in windowStart until windowEnd) {
                 val item = exoPlayer.getMediaItemAt(i)
                 val itemUri = item.localConfiguration?.uri?.toString() ?: continue
                 if (itemUri.contains("vault_play")) continue
+                if (i == currentIndex) relativeIndex = size
                 val md = item.mediaMetadata
                 add(
                     SavedAudioQueueEntry(
@@ -306,19 +394,35 @@ class XPlayAudioService : MediaSessionService() {
                 )
             }
         }
-        val queueJson = SavedAudioQueueCodec.encode(queueEntries)
+        return AudioSnapshot(
+            uri = currentUri,
+            mediaId = currentItem.mediaId,
+            title = meta.title?.toString().orEmpty(),
+            artist = meta.artist?.toString().orEmpty(),
+            artUri = meta.artworkUri?.toString(),
+            positionMs = positionMs,
+            relativeIndex = relativeIndex.coerceAtLeast(0),
+            queueJson = SavedAudioQueueCodec.encode(queueEntries),
+        )
+    }
+
+    private fun persistSnapshot(exoPlayer: ExoPlayer) {
+        val snapshot = captureSnapshot(exoPlayer) ?: return
         val app = application as XPlayApp
-        serviceScope.launch(Dispatchers.IO + NonCancellable) {
-            app.mediaRepository.updatePrefs { prefs ->
-                prefs.copy(
-                    lastMusicUri = currentUri,
-                    lastMusicMediaId = currentItem.mediaId,
-                    lastMusicTitle = meta.title?.toString().orEmpty(),
-                    lastMusicArtist = meta.artist?.toString().orEmpty(),
-                    lastMusicArtUri = meta.artworkUri?.toString(),
-                    lastMusicPositionMs = positionMs,
-                    lastMusicQueueJson = queueJson,
-                )
+        persistScope.launch {
+            runCatching {
+                app.mediaRepository.updatePrefs { prefs ->
+                    prefs.copy(
+                        lastMusicUri = snapshot.uri,
+                        lastMusicMediaId = snapshot.mediaId,
+                        lastMusicTitle = snapshot.title,
+                        lastMusicArtist = snapshot.artist,
+                        lastMusicArtUri = snapshot.artUri,
+                        lastMusicPositionMs = snapshot.positionMs,
+                        lastMusicIndex = snapshot.relativeIndex,
+                        lastMusicQueueJson = snapshot.queueJson,
+                    )
+                }
             }
         }
     }
@@ -342,10 +446,8 @@ class XPlayAudioService : MediaSessionService() {
         SleepTimerManager.attachExpireCallback(null)
         serviceScope.cancel()
         (application as XPlayApp).equalizerManager.release()
-        mediaSession?.run {
-            player.release()
-            release()
-        }
+        mediaSession?.release()
+        player?.release()
         mediaSession = null
         player = null
         super.onDestroy()

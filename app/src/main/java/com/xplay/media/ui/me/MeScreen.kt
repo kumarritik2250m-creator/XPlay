@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +89,7 @@ enum class MeAction {
     CLEAN,
     PLAYLISTS,
     NETWORK_STREAM,
+    WIFI_DROP,
     SETTINGS,
     RECYCLE_BIN,
     HELP_FEEDBACK,
@@ -360,6 +362,16 @@ fun MeScreen(
                     icon = Icons.Outlined.Link,
                     label = "Network & Stream",
                     onClick = { onAction(MeAction.NETWORK_STREAM) },
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MatteHairline,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                MeListRow(
+                    icon = Icons.Outlined.Wifi,
+                    label = "Wi-Fi Drop",
+                    onClick = { onAction(MeAction.WIFI_DROP) },
                 )
                 HorizontalDivider(
                     thickness = 1.dp,

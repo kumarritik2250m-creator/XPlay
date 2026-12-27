@@ -106,11 +106,14 @@ import com.xplay.media.ui.me.MeAction
 import com.xplay.media.ui.me.MeScreen
 import com.xplay.media.ui.me.MediaManageSubScreen
 import com.xplay.media.ui.me.Mp3ConverterSubScreen
+import com.xplay.media.network.SmbServersCodec
+import com.xplay.media.network.SmbSessionRegistry
 import com.xplay.media.ui.me.NetworkStreamScreen
 import com.xplay.media.ui.me.PlaylistsManagerSubScreen
 import com.xplay.media.ui.me.RecentStreamsCodec
 import com.xplay.media.ui.me.RecycleBinSubScreen
 import com.xplay.media.ui.me.ThemePickerSheet
+import com.xplay.media.ui.me.WiFiDropScreen
 import com.xplay.media.ui.music.AudioEqualizerSheet
 import com.xplay.media.ui.music.ExpandedNowPlayingSheet
 import com.xplay.media.ui.music.FloatingAudioMiniPlayer
@@ -141,6 +144,7 @@ private sealed interface OverlayRoute {
     data object Clean : OverlayRoute
     data object Playlists : OverlayRoute
     data object NetworkStream : OverlayRoute
+    data object WiFiDrop : OverlayRoute
     data object RecycleBin : OverlayRoute
     data object HelpFeedback : OverlayRoute
     data object About : OverlayRoute
@@ -1141,6 +1145,7 @@ private fun XPlayRootShell(
                                                     MeAction.CLEAN -> overlayRoute = OverlayRoute.Clean
                                                     MeAction.PLAYLISTS -> overlayRoute = OverlayRoute.Playlists
                                                     MeAction.NETWORK_STREAM -> overlayRoute = OverlayRoute.NetworkStream
+                                                    MeAction.WIFI_DROP -> overlayRoute = OverlayRoute.WiFiDrop
                                                     MeAction.SETTINGS -> overlayRoute = OverlayRoute.Settings(SettingsSubRoute.HUB)
                                                     MeAction.RECYCLE_BIN -> overlayRoute = OverlayRoute.RecycleBin
                                                     MeAction.HELP_FEEDBACK -> overlayRoute = OverlayRoute.HelpFeedback
@@ -1324,8 +1329,14 @@ private fun XPlayRootShell(
                 val recentStreams = remember(userPrefs.recentStreamsJson) {
                     RecentStreamsCodec.parse(userPrefs.recentStreamsJson)
                 }
+                val smbServers = remember(userPrefs.smbServersJson) {
+                    SmbServersCodec.parse(userPrefs.smbServersJson).also {
+                        SmbSessionRegistry.syncServers(it)
+                    }
+                }
                 NetworkStreamScreen(
                     recentStreams = recentStreams,
+                    smbServers = smbServers,
                     onPlayStream = { url, title, mimeType ->
                         scope.launch {
                             repository.updatePrefs {
@@ -1353,6 +1364,46 @@ private fun XPlayRootShell(
                         )
                         launchVideoPlayer(streamVideo, startInPip = false)
                     },
+                    onPlaySmbMedia = { uri, title, mimeType, sizeBytes, isAudio ->
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        val smbVideo = VideoItem(
+                            mediaStoreId = -(30_000L + (System.currentTimeMillis() % 1_000_000L)),
+                            contentUri = uri,
+                            displayName = title,
+                            title = title,
+                            bucketId = "smb_lan",
+                            bucketName = if (isAudio) "SMB Audio" else "Local Network",
+                            relativePath = "",
+                            sizeBytes = sizeBytes,
+                            durationMs = 0L,
+                            width = 0,
+                            height = 0,
+                            mimeType = mimeType,
+                            dateModifiedSec = nowSec,
+                            dateAddedSec = nowSec,
+                        )
+                        launchVideoPlayer(smbVideo, startInPip = false)
+                    },
+                    onSaveSmbServer = { config ->
+                        scope.launch {
+                            repository.updatePrefs { prefs ->
+                                val updated = SmbServersCodec.parse(prefs.smbServersJson)
+                                    .filterNot { it.id == config.id } + config
+                                prefs.copy(smbServersJson = SmbServersCodec.serialize(updated))
+                            }
+                            showInfo("Saved SMB server \"${config.name}\".")
+                        }
+                    },
+                    onDeleteSmbServer = { serverId ->
+                        scope.launch {
+                            repository.updatePrefs { prefs ->
+                                val updated = SmbServersCodec.parse(prefs.smbServersJson)
+                                    .filterNot { it.id == serverId }
+                                prefs.copy(smbServersJson = SmbServersCodec.serialize(updated))
+                            }
+                            showInfo("Removed SMB server.")
+                        }
+                    },
                     onRemoveRecent = { url ->
                         scope.launch {
                             repository.updatePrefs {
@@ -1371,6 +1422,14 @@ private fun XPlayRootShell(
                     onBack = { overlayRoute = OverlayRoute.None },
                 )
             }
+
+            OverlayRoute.WiFiDrop -> WiFiDropScreen(
+                videos = scanState.videos,
+                audioTracks = scanState.audioTracks,
+                onMediaUploaded = { repository.rescan() },
+                onShowMessage = { showInfo(it) },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
 
             OverlayRoute.RecycleBin -> RecycleBinSubScreen(
                 trashItems = trashItems,

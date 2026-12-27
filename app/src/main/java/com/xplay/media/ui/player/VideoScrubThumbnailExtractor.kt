@@ -61,7 +61,7 @@ private const val SCRUB_CACHE_MAX_ITEMS = 20
  */
 fun isNetworkStreamUri(uriString: String): Boolean {
     val lower = uriString.trim().lowercase()
-    return lower.startsWith("http://") || lower.startsWith("https://")
+    return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("smb://")
 }
 
 /**

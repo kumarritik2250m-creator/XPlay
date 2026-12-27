@@ -237,9 +237,11 @@ data class UserPrefsEntity(
     val lastMusicArtist: String = "",
     val lastMusicArtUri: String? = null,
     val lastMusicPositionMs: Long = 0L,
+    val lastMusicIndex: Int = 0,
     val lastMusicQueueJson: String = "",
-    // Network & Stream recent URLs (JSON array, max 20)
+    // Network & Stream recent URLs (JSON array, max 20) & saved SMB servers
     val recentStreamsJson: String = "",
+    val smbServersJson: String = "",
     // Edit Player overlay customization (09_video_player_drawer.png)
     val playerShowSubtitleButton: Boolean = true,
     val playerShowAudioButton: Boolean = true,
