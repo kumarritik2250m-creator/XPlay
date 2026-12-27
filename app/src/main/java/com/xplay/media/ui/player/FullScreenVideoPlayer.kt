@@ -65,6 +65,7 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.ScreenRotation
@@ -106,6 +107,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -125,8 +127,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.xplay.media.R
@@ -158,6 +162,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -297,9 +302,24 @@ fun FullScreenVideoPlayer(
     var showTutorialsSheet by remember { mutableStateOf(false) }
     var showFileInfoSheet by remember { mutableStateOf(false) }
 
-    // Tracks
+    // Tracks & external subtitle sync
     var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var externalSubtitles by remember { mutableStateOf<List<MediaItem.SubtitleConfiguration>>(emptyList()) }
+    var activeExternalSubUri by remember(video.mediaKey) { mutableStateOf<Uri?>(null) }
+    var activeExternalSubMime by remember(video.mediaKey) { mutableStateOf<String?>(null) }
+    var activeExternalSubLabel by remember(video.mediaKey) { mutableStateOf<String?>(null) }
+    var subtitleSyncOffsetMs by remember(video.mediaKey) { mutableIntStateOf(0) }
+    var lastTempSubFile by remember { mutableStateOf<File?>(null) }
+    var delayedEmbeddedCueText by remember { mutableStateOf<String?>(null) }
+    var pendingCueJob by remember { mutableStateOf<Job?>(null) }
+    var isCapturingScreenshot by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingCueJob?.cancel()
+            SubtitleSyncHelper.cleanupTempSubtitle(lastTempSubFile)
+        }
+    }
 
     // Pinch-to-zoom & pan state
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -314,6 +334,7 @@ fun FullScreenVideoPlayer(
             activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.55f,
         )
     }
+    // 0f..1f maps to AudioManager.STREAM_MUSIC; 1f..2f maps to LoudnessEnhancer (0..1200 mB)
     var volumeLevel by remember {
         mutableFloatStateOf(
             audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxStreamVolume.toFloat(),
@@ -345,19 +366,57 @@ fun FullScreenVideoPlayer(
             .build()
     }
 
-    // Apply Night Mode loudness enhancer gently when active
-    DisposableEffect(exoPlayer, isNightMode) {
-        var enhancer: LoudnessEnhancer? = null
-        if (isNightMode && exoPlayer.audioSessionId > 0) {
-            enhancer = runCatching {
-                LoudnessEnhancer(exoPlayer.audioSessionId).apply {
-                    setTargetGain(250) // subtle voice clarity at lower volume
-                    enabled = true
-                }
-            }.getOrNull()
+    // Single coordinated LoudnessEnhancer instance shared by 200% Volume Boost & Night Mode
+    var activeAudioSessionId by remember(exoPlayer) { mutableIntStateOf(exoPlayer.audioSessionId) }
+    var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+
+    DisposableEffect(exoPlayer, activeAudioSessionId) {
+        val sessionId = activeAudioSessionId
+        val created = if (sessionId > 0) {
+            runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
+        } else {
+            null
         }
+        loudnessEnhancer = created
         onDispose {
-            runCatching { enhancer?.release() }
+            runCatching { created?.release() }
+            if (loudnessEnhancer === created) {
+                loudnessEnhancer = null
+            }
+        }
+    }
+
+    LaunchedEffect(loudnessEnhancer, volumeLevel, isNightMode, isMuted, userPrefs.volumeBoostEnabled) {
+        val enh = loudnessEnhancer ?: return@LaunchedEffect
+        val boostAllowed = userPrefs.volumeBoostEnabled && !isNightMode
+        runCatching {
+            when {
+                isMuted -> {
+                    enh.setTargetGain(0)
+                    enh.enabled = false
+                }
+                isNightMode -> {
+                    // Cap boost cleanly during Night mode (gentle voice clarity only)
+                    enh.setTargetGain(250)
+                    enh.enabled = true
+                }
+                boostAllowed && volumeLevel > 1.005f -> {
+                    val gainMb = ((volumeLevel - 1.0f).coerceIn(0f, 1.0f) * 1200f).toInt()
+                    enh.setTargetGain(gainMb)
+                    enh.enabled = true
+                }
+                else -> {
+                    enh.setTargetGain(0)
+                    enh.enabled = false
+                }
+            }
+        }
+    }
+
+    // Clamp volume back to 100% cleanly if boost is turned off or Night mode starts
+    LaunchedEffect(userPrefs.volumeBoostEnabled, isNightMode) {
+        if ((!userPrefs.volumeBoostEnabled || isNightMode) && volumeLevel > 1.0f) {
+            volumeLevel = 1.0f
         }
     }
 
@@ -493,7 +552,75 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // External subtitle SAF picker (.srt / .vtt / .ass / .ssa / .ttml)
+    fun applyExternalSubtitle(uri: Uri, mimeType: String, label: String, offsetMs: Int) {
+        scope.launch {
+            val result = SubtitleSyncHelper.writeShiftedSubtitleConfig(
+                context = context,
+                sourceUri = uri,
+                mimeType = mimeType,
+                label = label,
+                offsetMs = offsetMs.toLong(),
+                previousTempFile = lastTempSubFile,
+            )
+            if (result == null) {
+                showTransientBanner("Could not read subtitle file")
+                return@launch
+            }
+            val (tempFile, subtitleConfig) = result
+            lastTempSubFile = tempFile
+            externalSubtitles = listOf(subtitleConfig)
+            val keepPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val keepPlaying = exoPlayer.playWhenReady
+            val updatedItem = MediaItem.Builder()
+                .setUri(Uri.parse(video.contentUri))
+                .setSubtitleConfigurations(listOf(subtitleConfig))
+                .build()
+            exoPlayer.setMediaItem(updatedItem, keepPosition)
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = keepPlaying
+            if (offsetMs == 0) {
+                showTransientBanner("Loaded subtitle: $label")
+            } else {
+                val sign = if (offsetMs > 0) "+" else ""
+                showTransientBanner("Subtitle sync: $sign$offsetMs ms")
+            }
+        }
+    }
+
+    fun takeCleanScreenshot() {
+        if (isCapturingScreenshot) return
+        scope.launch {
+            isCapturingScreenshot = true
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val result = PlayerScreenshotHelper.captureAndSaveCleanFrame(
+                context = context,
+                playerView = livePlayerViewRef,
+                videoUri = video.contentUri,
+                positionMs = pos,
+            )
+            isCapturingScreenshot = false
+            showTransientBanner(result.message)
+        }
+    }
+
+    fun stepFrame(forward: Boolean) {
+        val fps = exoPlayer.videoFormat?.frameRate ?: 0f
+        val frameMs = if (fps > 0f) (1000f / fps).toLong().coerceIn(16L, 67L) else 33L
+        val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs.coerceAtLeast(0L)
+        val target = (cur + if (forward) frameMs else -frameMs).coerceIn(0L, dur)
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        exoPlayer.seekTo(target)
+        positionMs = target
+        showTransientBanner(if (forward) "+1 frame (${frameMs}ms)" else "-1 frame (${frameMs}ms)")
+        lastInteractionTick++
+    }
+
+    // External subtitle SAF picker (.srt / .vtt / .ass / .ssa) with extension validation
     val subtitlePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -504,31 +631,17 @@ fun FullScreenVideoPlayer(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            val mimeType = resolveSubtitleMimeType(context, uri)
             val label = resolveDisplayName(context, uri)
-            val subtitleConfig = MediaItem.SubtitleConfiguration.Builder(uri)
-                .setMimeType(mimeType)
-                .setLanguage("und")
-                .setLabel(label)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-
-            val updatedSubs = externalSubtitles + subtitleConfig
-            externalSubtitles = updatedSubs
-            val keepPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val keepPlaying = exoPlayer.playWhenReady
-            val updatedItem = MediaItem.Builder()
-                .setUri(Uri.parse(video.contentUri))
-                .setSubtitleConfigurations(updatedSubs)
-                .build()
-            exoPlayer.setMediaItem(updatedItem, keepPosition)
-            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                .buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .build()
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = keepPlaying
-            showTransientBanner("Loaded subtitle: $label")
+            val detectedMime = context.contentResolver.getType(uri)
+            if (!SubtitleSyncHelper.isSupportedSubtitleFile(label, detectedMime)) {
+                showTransientBanner("Select a .srt, .vtt, .ass, or .ssa subtitle file")
+                return@rememberLauncherForActivityResult
+            }
+            val mimeType = resolveSubtitleMimeType(context, uri)
+            activeExternalSubUri = uri
+            activeExternalSubMime = mimeType
+            activeExternalSubLabel = label
+            applyExternalSubtitle(uri, mimeType, label, subtitleSyncOffsetMs)
         }
     }
 
@@ -563,14 +676,34 @@ fun FullScreenVideoPlayer(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (!playing) {
+                if (playing) {
+                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                } else {
                     persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
                 }
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId > 0) {
+                    activeAudioSessionId = audioSessionId
                     playerEqManager.attachToSession(audioSessionId)
+                }
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                val delayMs = subtitleSyncOffsetMs
+                if (activeExternalSubUri == null && delayMs > 0) {
+                    val joined = cueGroup.cues
+                        .mapNotNull { it.text?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                        .joinToString("\n")
+                    pendingCueJob?.cancel()
+                    pendingCueJob = scope.launch {
+                        delay(delayMs.toLong())
+                        delayedEmbeddedCueText = joined.ifEmpty { null }
+                    }
+                } else {
+                    pendingCueJob?.cancel()
+                    delayedEmbeddedCueText = null
                 }
             }
 
@@ -586,6 +719,7 @@ fun FullScreenVideoPlayer(
                 if (playbackState == Player.STATE_READY) {
                     if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
                     if (exoPlayer.audioSessionId > 0) {
+                        activeAudioSessionId = exoPlayer.audioSessionId
                         playerEqManager.attachToSession(exoPlayer.audioSessionId)
                     }
                     if (enterPipOnLaunch && !launchedPipAlready) {
@@ -802,6 +936,8 @@ fun FullScreenVideoPlayer(
     val latestLongPressEnabled by rememberUpdatedState(userPrefs.longPressSpeedEnabled)
     val latestLongPressVibration by rememberUpdatedState(userPrefs.longPressVibration)
     val latestVrMode by rememberUpdatedState(isVrMode)
+    val latestVolumeBoostAllowed by rememberUpdatedState(userPrefs.volumeBoostEnabled && !isNightMode)
+    val isUsingEmbeddedDelay = activeExternalSubUri == null && subtitleSyncOffsetMs > 0
 
     val subtitleTextColor = remember(userPrefs.subtitleColorHex) {
         runCatching { AndroidColor.parseColor(userPrefs.subtitleColorHex) }
@@ -855,7 +991,7 @@ fun FullScreenVideoPlayer(
                             keepScreenOn = true
                             resizeMode = aspectMode.resizeMode
                             player = exoPlayer
-                            applySubtitleStyle(this, userPrefs, subtitleTextColor)
+                            applySubtitleStyle(this, userPrefs, subtitleTextColor, isUsingEmbeddedDelay)
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -869,7 +1005,7 @@ fun FullScreenVideoPlayer(
                         if (view.resizeMode != aspectMode.resizeMode) {
                             view.resizeMode = aspectMode.resizeMode
                         }
-                        applySubtitleStyle(view, userPrefs, subtitleTextColor)
+                        applySubtitleStyle(view, userPrefs, subtitleTextColor, isUsingEmbeddedDelay)
                     },
                     modifier = viewModifier,
                 )
@@ -900,6 +1036,37 @@ fun FullScreenVideoPlayer(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                }
+            }
+        }
+
+        // Delayed embedded subtitle Compose overlay (used when positive delay > 0ms is set on embedded track)
+        if (isUsingEmbeddedDelay && !delayedEmbeddedCueText.isNullOrEmpty() && !isInPipMode) {
+            val bgColor = Color.Black.copy(alpha = userPrefs.subtitleBgOpacity.coerceIn(0f, 0.9f))
+            val textColor = Color(subtitleTextColor)
+            val bottomFraction = userPrefs.subtitleBottomMarginFraction.coerceIn(0.04f, 0.40f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(bgColor)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = delayedEmbeddedCueText.orEmpty(),
+                            color = textColor,
+                            fontSize = userPrefs.subtitleFontSizeSp.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Spacer(modifier = Modifier.fillMaxHeight(bottomFraction))
                 }
             }
         }
@@ -1019,11 +1186,13 @@ fun FullScreenVideoPlayer(
                                             activeOsd = ActiveOsd.BRIGHTNESS
                                         }
                                         ActiveOsd.VOLUME -> {
-                                            val delta = (-cumulativeDy) / (heightPx * 0.65f)
-                                            val next = (startVolume + delta).coerceIn(0f, 1f)
+                                            val maxVol = if (latestVolumeBoostAllowed) 2.0f else 1.0f
+                                            val delta = (-cumulativeDy) / (heightPx * 0.55f) * (if (maxVol > 1f) 1.6f else 1.0f)
+                                            val next = (startVolume + delta).coerceIn(0f, maxVol)
                                             volumeLevel = next
                                             if (next > 0.01f && isMuted) isMuted = false
-                                            val step = (next * maxStreamVolume).toInt().coerceIn(0, maxStreamVolume)
+                                            val sysFrac = next.coerceIn(0f, 1f)
+                                            val step = (sysFrac * maxStreamVolume).toInt().coerceIn(0, maxStreamVolume)
                                             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
                                             activeOsd = ActiveOsd.VOLUME
                                         }
@@ -1281,14 +1450,17 @@ fun FullScreenVideoPlayer(
         ) {
             val isBright = activeOsd == ActiveOsd.BRIGHTNESS
             val level = if (isBright) brightnessLevel else volumeLevel
+            val pct = (level * 100f).toInt()
+            val isBoosted = !isBright && pct > 100
             VerticalLevelOsd(
                 icon = when {
                     isBright -> Icons.Outlined.BrightnessHigh
                     level <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
                     else -> Icons.AutoMirrored.Rounded.VolumeUp
                 },
-                fraction = level,
-                percentLabel = "${(level * 100).toInt()}%",
+                fraction = if (isBoosted) (level / 2.0f).coerceIn(0f, 1f) else level.coerceIn(0f, 1f),
+                percentLabel = if (isBoosted) "Boost $pct%" else "$pct%",
+                barColor = if (isBoosted) accent else PrimaryWhite,
             )
         }
 
@@ -1543,8 +1715,8 @@ fun FullScreenVideoPlayer(
                     }
                 }
 
-                // Right vertical edge: Cut + Rotate Screen
-                if (userPrefs.playerShowCutButton || userPrefs.playerShowRotateButton) {
+                // Right vertical edge: Cut + Rotate Screen + optional Clean Screenshot
+                if (userPrefs.playerShowCutButton || userPrefs.playerShowRotateButton || userPrefs.playerShowScreenshotButton) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -1571,6 +1743,18 @@ fun FullScreenVideoPlayer(
                                 onClick = {
                                     orientationMode = orientationMode.next()
                                     showTransientBanner("Orientation: ${orientationMode.label}")
+                                    lastInteractionTick++
+                                },
+                                visualSize = 44.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
+                        if (userPrefs.playerShowScreenshotButton) {
+                            SmokedCircleButton(
+                                icon = Icons.Outlined.PhotoCamera,
+                                contentDescription = "Take clean screenshot",
+                                onClick = {
+                                    takeCleanScreenshot()
                                     lastInteractionTick++
                                 },
                                 visualSize = 44.dp,
@@ -1721,6 +1905,14 @@ fun FullScreenVideoPlayer(
                             iconSize = 22.dp,
                         )
 
+                        if (!isPlaying) {
+                            SmokedPillButton(
+                                label = "-1f",
+                                onClick = { stepFrame(forward = false) },
+                                height = 38.dp,
+                            )
+                        }
+
                         val playInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
@@ -1735,6 +1927,7 @@ fun FullScreenVideoPlayer(
                                         if (exoPlayer.isPlaying) {
                                             exoPlayer.pause()
                                         } else {
+                                            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                                             if (exoPlayer.playbackState == Player.STATE_ENDED) {
                                                 exoPlayer.seekTo(0L)
                                             }
@@ -1750,6 +1943,14 @@ fun FullScreenVideoPlayer(
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = OnPrimaryBlack,
                                 modifier = Modifier.size(26.dp),
+                            )
+                        }
+
+                        if (!isPlaying) {
+                            SmokedPillButton(
+                                label = "+1f",
+                                onClick = { stepFrame(forward = true) },
+                                height = 38.dp,
                             )
                         }
 
@@ -1955,6 +2156,10 @@ fun FullScreenVideoPlayer(
                 showToolsDrawer = false
                 sendPlayerFeedbackEmail(context, video.displayName.ifBlank { video.title })
             },
+            onScreenshotClick = {
+                showToolsDrawer = false
+                takeCleanScreenshot()
+            },
         )
 
         // ---------- Supporting Real Sheets ----------
@@ -1979,6 +2184,10 @@ fun FullScreenVideoPlayer(
                 showSubtitleSection = true,
                 subtitleFontSizeSp = userPrefs.subtitleFontSizeSp,
                 subtitleColorHex = userPrefs.subtitleColorHex,
+                subtitleBgOpacity = userPrefs.subtitleBgOpacity,
+                subtitleBottomMarginFraction = userPrefs.subtitleBottomMarginFraction,
+                subtitleSyncOffsetMs = subtitleSyncOffsetMs,
+                hasExternalSubtitle = activeExternalSubUri != null,
                 onSubtitleFontSizeChange = { size ->
                     scope.launch {
                         repository.updatePrefs {
@@ -1993,6 +2202,34 @@ fun FullScreenVideoPlayer(
                         }
                     }
                 },
+                onSubtitleBgOpacityChange = { alpha ->
+                    scope.launch {
+                        repository.updatePrefs {
+                            it.copy(subtitleCustomizationEnabled = true, subtitleBgOpacity = alpha)
+                        }
+                    }
+                },
+                onSubtitleBottomMarginChange = { margin ->
+                    scope.launch {
+                        repository.updatePrefs {
+                            it.copy(subtitleCustomizationEnabled = true, subtitleBottomMarginFraction = margin.coerceIn(0.04f, 0.40f))
+                        }
+                    }
+                },
+                onSubtitleSyncOffsetChange = { newOffset ->
+                    val clamped = newOffset.coerceIn(-10_000, 10_000)
+                    subtitleSyncOffsetMs = clamped
+                    val extUri = activeExternalSubUri
+                    val extMime = activeExternalSubMime
+                    val extLabel = activeExternalSubLabel
+                    if (extUri != null && extMime != null && extLabel != null) {
+                        applyExternalSubtitle(extUri, extMime, extLabel, clamped)
+                    } else if (clamped < 0) {
+                        showTransientBanner("Negative delay requires an external .srt/.vtt/.ass file")
+                    } else {
+                        showTransientBanner(if (clamped == 0) "Subtitle sync reset" else "Subtitle delay: +$clamped ms")
+                    }
+                },
                 onSelectAudio = { },
                 onSelectSubtitle = { option ->
                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
@@ -2004,11 +2241,15 @@ fun FullScreenVideoPlayer(
                             .setOverrideForType(
                                 TrackSelectionOverride(option.mediaTrackGroup, option.trackIndex),
                             )
+                        // If switching to an embedded track, clear activeExternalSubUri marker
+                        if (activeExternalSubUri != null && option.label != activeExternalSubLabel) {
+                            activeExternalSubUri = null
+                        }
                         showTransientBanner("Subtitle: ${option.label}")
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
                 },
-                onImportExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+                onImportExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
                 onDismiss = { showSubtitleSheet = false },
             )
         }
@@ -2173,20 +2414,27 @@ fun FullScreenVideoPlayer(
     }
 }
 
+@OptIn(UnstableApi::class)
 private fun applySubtitleStyle(
     view: PlayerView,
     userPrefs: UserPrefsEntity,
     subtitleTextColor: Int,
+    hideNativeView: Boolean = false,
 ) {
+    val subView = view.subtitleView ?: return
+    subView.alpha = if (hideNativeView) 0f else 1f
+    subView.setBottomPaddingFraction(userPrefs.subtitleBottomMarginFraction.coerceIn(0.04f, 0.40f))
     if (userPrefs.subtitleCustomizationEnabled) {
-        view.subtitleView?.setFixedTextSize(
+        val bgAlpha = (userPrefs.subtitleBgOpacity.coerceIn(0f, 1f) * 255f).toInt()
+        val bgColor = AndroidColor.argb(bgAlpha, 0, 0, 0)
+        subView.setFixedTextSize(
             TypedValue.COMPLEX_UNIT_SP,
             userPrefs.subtitleFontSizeSp,
         )
-        view.subtitleView?.setStyle(
+        subView.setStyle(
             CaptionStyleCompat(
                 subtitleTextColor,
-                AndroidColor.TRANSPARENT,
+                bgColor,
                 AndroidColor.TRANSPARENT,
                 CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
                 AndroidColor.BLACK,
@@ -2194,8 +2442,8 @@ private fun applySubtitleStyle(
             ),
         )
     } else {
-        view.subtitleView?.setUserDefaultTextSize()
-        view.subtitleView?.setUserDefaultStyle()
+        subView.setUserDefaultTextSize()
+        subView.setUserDefaultStyle()
     }
 }
 
@@ -2204,17 +2452,24 @@ private fun VerticalLevelOsd(
     icon: ImageVector,
     fraction: Float,
     percentLabel: String,
+    barColor: Color = PrimaryWhite,
 ) {
+    val isBoosted = percentLabel.startsWith("Boost")
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(18.dp))
             .background(SmokedGlassFill)
-            .border(1.dp, SmokedDrawerBorder, RoundedCornerShape(18.dp))
+            .border(1.dp, if (isBoosted) barColor.copy(alpha = 0.55f) else SmokedDrawerBorder, RoundedCornerShape(18.dp))
             .padding(horizontal = 12.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(icon, null, tint = PrimaryWhite, modifier = Modifier.size(20.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = percentLabel,
+            tint = if (isBoosted) barColor else PrimaryWhite,
+            modifier = Modifier.size(20.dp),
+        )
         Box(
             modifier = Modifier
                 .width(5.dp)
@@ -2228,10 +2483,16 @@ private fun VerticalLevelOsd(
                     .fillMaxWidth()
                     .fillMaxHeight(fraction.coerceIn(0f, 1f))
                     .clip(CircleShape)
-                    .background(PrimaryWhite),
+                    .background(barColor),
             )
         }
-        Text(percentLabel, color = PrimaryWhite, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = percentLabel,
+            color = if (isBoosted) barColor else PrimaryWhite,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 

@@ -32,6 +32,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,6 +54,7 @@ import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.DividerSubtle
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.PrimaryWhite
+import com.xplay.media.ui.theme.ProgressTrack
 import com.xplay.media.ui.theme.SurfaceGlassControl
 import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.SurfaceGlassSubtle
@@ -155,15 +159,22 @@ fun TrackSelectorSheet(
     showSubtitleSection: Boolean = true,
     subtitleFontSizeSp: Float = 18f,
     subtitleColorHex: String = "#FFFFFF",
+    subtitleBgOpacity: Float = 0.40f,
+    subtitleBottomMarginFraction: Float = 0.08f,
+    subtitleSyncOffsetMs: Int = 0,
+    hasExternalSubtitle: Boolean = false,
     onSubtitleFontSizeChange: ((Float) -> Unit)? = null,
     onSubtitleColorChange: ((String) -> Unit)? = null,
+    onSubtitleBgOpacityChange: ((Float) -> Unit)? = null,
+    onSubtitleBottomMarginChange: ((Float) -> Unit)? = null,
+    onSubtitleSyncOffsetChange: ((Int) -> Unit)? = null,
 ) {
     val accent = XPlayThemeValues.tokens.accent
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = androidx.compose.ui.graphics.Color(0xFF16161B),
+        containerColor = Color(0xFF16161B),
         contentColor = PrimaryWhite,
         dragHandle = { SheetDragHandle() },
     ) {
@@ -267,7 +278,7 @@ fun TrackSelectorSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Subtitles,
-                            contentDescription = null,
+                            contentDescription = "Subtitles",
                             tint = accent,
                             modifier = Modifier.size(16.dp),
                         )
@@ -292,67 +303,6 @@ fun TrackSelectorSheet(
                     }
                 }
 
-                if (onSubtitleFontSizeChange != null || onSubtitleColorChange != null) {
-                    HorizontalDivider(color = DividerSubtle)
-                    Text(
-                        text = "Subtitle Style",
-                        color = accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (onSubtitleFontSizeChange != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Size", color = TextSecondary, fontSize = 12.5.sp)
-                            Text("${subtitleFontSizeSp.toInt()} sp", color = PrimaryWhite, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(14f, 16f, 18f, 22f, 26f).forEach { size ->
-                                val selected = kotlin.math.abs(subtitleFontSizeSp - size) < 0.5f
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) PrimaryWhite else SurfaceGlassControl)
-                                        .clickable { onSubtitleFontSizeChange(size) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = "${size.toInt()}",
-                                        color = if (selected) OnPrimaryBlack else PrimaryWhite,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (onSubtitleColorChange != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Color", color = TextSecondary, fontSize = 12.5.sp, modifier = Modifier.width(44.dp))
-                            listOf("#FFFFFF" to "White", "#FFE066" to "Yellow", "#7DD3FC" to "Cyan", "#86EFAC" to "Mint").forEach { (hex, label) ->
-                                val selected = subtitleColorHex.equals(hex, ignoreCase = true)
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) accent else SurfaceGlassControl)
-                                        .clickable { onSubtitleColorChange(hex) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = PrimaryWhite,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Button(
                     onClick = {
                         onDismiss()
@@ -369,18 +319,242 @@ fun TrackSelectorSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.UploadFile,
-                        contentDescription = null,
+                        contentDescription = "Load external subtitle",
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Load External Subtitle (.srt / .vtt / .ass)",
+                        text = "Load external subtitle (.srt / .vtt / .ass)",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
+
+                if (onSubtitleSyncOffsetChange != null) {
+                    HorizontalDivider(color = DividerSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Subtitle Sync (Delay)",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (hasExternalSubtitle) "Full ± sync" else "Embedded + delay",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(-500 to "-500", -100 to "-100").forEach { (delta, lbl) ->
+                            SyncChip(
+                                label = lbl,
+                                onClick = { onSubtitleSyncOffsetChange((subtitleSyncOffsetMs + delta).coerceIn(-10_000, 10_000)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(if (subtitleSyncOffsetMs != 0) accent.copy(alpha = 0.2f) else SurfaceGlassControl)
+                                .border(
+                                    1.dp,
+                                    if (subtitleSyncOffsetMs != 0) accent else BorderGlassControl,
+                                    CircleShape,
+                                )
+                                .clickable { onSubtitleSyncOffsetChange(0) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (subtitleSyncOffsetMs > 0) "+$subtitleSyncOffsetMs ms" else "$subtitleSyncOffsetMs ms",
+                                color = PrimaryWhite,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                        listOf(100 to "+100", 500 to "+500").forEach { (delta, lbl) ->
+                            SyncChip(
+                                label = lbl,
+                                onClick = { onSubtitleSyncOffsetChange((subtitleSyncOffsetMs + delta).coerceIn(-10_000, 10_000)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                if (
+                    onSubtitleFontSizeChange != null ||
+                    onSubtitleColorChange != null ||
+                    onSubtitleBgOpacityChange != null ||
+                    onSubtitleBottomMarginChange != null
+                ) {
+                    HorizontalDivider(color = DividerSubtle)
+                    Text(
+                        text = "Subtitle Style & Position",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (onSubtitleFontSizeChange != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Size", color = TextSecondary, fontSize = 12.5.sp, modifier = Modifier.width(56.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                listOf(
+                                    14f to "Small",
+                                    18f to "Medium",
+                                    22f to "Large",
+                                    26f to "XL",
+                                ).forEach { (size, label) ->
+                                    val selected = kotlin.math.abs(subtitleFontSizeSp - size) < 1f
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (selected) PrimaryWhite else SurfaceGlassControl)
+                                            .clickable { onSubtitleFontSizeChange(size) }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) OnPrimaryBlack else PrimaryWhite,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (onSubtitleColorChange != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Color", color = TextSecondary, fontSize = 12.5.sp, modifier = Modifier.width(56.dp))
+                            listOf(
+                                "#FFFFFF" to "White",
+                                "#FFE066" to "Yellow",
+                                "#7DD3FC" to "Cyan",
+                            ).forEach { (hex, label) ->
+                                val selected = subtitleColorHex.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) accent else SurfaceGlassControl)
+                                        .clickable { onSubtitleColorChange(hex) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = PrimaryWhite,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (onSubtitleBgOpacityChange != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Backdrop", color = TextSecondary, fontSize = 12.5.sp, modifier = Modifier.width(56.dp))
+                            listOf(
+                                0f to "0%",
+                                0.40f to "40%",
+                                0.75f to "75%",
+                            ).forEach { (alpha, label) ->
+                                val selected = kotlin.math.abs(subtitleBgOpacity - alpha) < 0.05f
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) accent else SurfaceGlassControl)
+                                        .clickable { onSubtitleBgOpacityChange(alpha) }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = PrimaryWhite,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (onSubtitleBottomMarginChange != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Bottom Margin", color = TextSecondary, fontSize = 12.5.sp)
+                                Text(
+                                    text = "${(subtitleBottomMarginFraction * 100f).toInt()}%",
+                                    color = PrimaryWhite,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Slider(
+                                value = subtitleBottomMarginFraction.coerceIn(0.04f, 0.40f),
+                                onValueChange = onSubtitleBottomMarginChange,
+                                valueRange = 0.04f..0.40f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = PrimaryWhite,
+                                    activeTrackColor = accent,
+                                    inactiveTrackColor = ProgressTrack,
+                                ),
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SyncChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(CircleShape)
+            .background(SurfaceGlassControl)
+            .border(1.dp, BorderGlassControl, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = PrimaryWhite,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 

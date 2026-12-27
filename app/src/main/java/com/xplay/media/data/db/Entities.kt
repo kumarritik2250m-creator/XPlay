@@ -192,6 +192,8 @@ data class UserPrefsEntity(
     val subtitleCustomizationEnabled: Boolean = true,
     val subtitleFontSizeSp: Float = 18f,
     val subtitleColorHex: String = "#FFFFFF",
+    val subtitleBgOpacity: Float = 0.40f,         // 0f, 0.40f, 0.75f
+    val subtitleBottomMarginFraction: Float = 0.08f, // 0.04f..0.40f
     val autoResumeEnabled: Boolean = true,
     val gestureOperationEnabled: Boolean = true,
     val continuousPlayEnabled: Boolean = true,
@@ -202,6 +204,7 @@ data class UserPrefsEntity(
     val longPressPlaybackSpeed: Float = 2.0f,
     val longPressVibration: Boolean = true,
     val zoomAndPanEnabled: Boolean = true,
+    val volumeBoostEnabled: Boolean = true,
     val decoderMode: String = "FFMPEG",           // AUTO, HARDWARE, FFMPEG
     val defaultPlaybackSpeed: Float = 1.0f,
     val defaultAspectMode: String = "FIT",
@@ -231,6 +234,7 @@ data class UserPrefsEntity(
     val playerShowLockButton: Boolean = true,
     val playerShowCutButton: Boolean = true,
     val playerShowRotateButton: Boolean = true,
+    val playerShowScreenshotButton: Boolean = true,
     val playerShowSpeedPill: Boolean = true,
     val playerShowAspectButton: Boolean = true,
     val playerShowPipButton: Boolean = true,

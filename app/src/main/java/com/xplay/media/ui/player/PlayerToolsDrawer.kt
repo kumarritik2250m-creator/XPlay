@@ -59,6 +59,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Nightlight
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.Share
@@ -273,6 +274,7 @@ fun PlayerToolsDrawer(
     onTutorialsClick: () -> Unit,
     onFileInfoClick: () -> Unit,
     onFeedbackClick: () -> Unit,
+    onScreenshotClick: () -> Unit = {},
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.screenWidthDp >= configuration.screenHeightDp
@@ -330,6 +332,7 @@ fun PlayerToolsDrawer(
                     onTutorialsClick = onTutorialsClick,
                     onFileInfoClick = onFileInfoClick,
                     onFeedbackClick = onFeedbackClick,
+                    onScreenshotClick = onScreenshotClick,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = (configuration.screenHeightDp * 0.78f).dp)
@@ -423,6 +426,7 @@ fun PlayerToolsDrawer(
                     onTutorialsClick = onTutorialsClick,
                     onFileInfoClick = onFileInfoClick,
                     onFeedbackClick = onFeedbackClick,
+                    onScreenshotClick = onScreenshotClick,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -470,6 +474,7 @@ private fun DrawerInnerContent(
     onTutorialsClick: () -> Unit,
     onFileInfoClick: () -> Unit,
     onFeedbackClick: () -> Unit,
+    onScreenshotClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val accent = XPlayThemeValues.tokens.accent
@@ -481,6 +486,35 @@ private fun DrawerInnerContent(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Quick 1-Tap Clean Screenshot pill (raw frame, zero HUD)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(SmokedGlassFill)
+                .border(1.dp, SmokedSpecularBrush, CircleShape)
+                .clickable(onClick = onScreenshotClick)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PhotoCamera,
+                contentDescription = "Take clean screenshot",
+                tint = PrimaryWhite,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Clean Screenshot",
+                color = PrimaryWhite,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+
         // Section 1: 4×2 Circular Tools Grid
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             DrawerToolTile(
@@ -1378,6 +1412,9 @@ fun EditPlayerSheet(
             EditToggleRow("Rotate Orientation", prefs.playerShowRotateButton, accent) { v ->
                 onUpdatePrefs { it.copy(playerShowRotateButton = v) }
             }
+            EditToggleRow("Clean Screenshot Button", prefs.playerShowScreenshotButton, accent) { v ->
+                onUpdatePrefs { it.copy(playerShowScreenshotButton = v) }
+            }
             EditToggleRow("Speed Pill", prefs.playerShowSpeedPill, accent) { v ->
                 onUpdatePrefs { it.copy(playerShowSpeedPill = v) }
             }
@@ -1390,6 +1427,9 @@ fun EditPlayerSheet(
             HorizontalDivider(color = MatteHairline, modifier = Modifier.padding(vertical = 4.dp))
             EditToggleRow("Gesture Controls", prefs.gestureOperationEnabled, accent) { v ->
                 onUpdatePrefs { it.copy(gestureOperationEnabled = v) }
+            }
+            EditToggleRow("200% Volume Boost", prefs.volumeBoostEnabled, accent) { v ->
+                onUpdatePrefs { it.copy(volumeBoostEnabled = v) }
             }
             EditToggleRow("Battery & Clock Overlay", prefs.displayBatteryAndTime, accent) { v ->
                 onUpdatePrefs { it.copy(displayBatteryAndTime = v) }
