@@ -98,7 +98,7 @@ private data class PinFailureRecord(
 /**
  * Pure-Kotlin local HTTP/1.1 Wi-Fi Drop server using [ServerSocket] on ports 8080..8090.
  * - Protected by a per-session 4-digit Access PIN and QR one-scan auto-login token.
- * - All protected endpoints (`/api/files`, `/download/*`, `/upload`) strictly require
+ * - All protected endpoints (`/api/files`, `/download/{id}`, `/upload`) strictly require
  *   a valid `XPlaySession` HttpOnly SameSite=Strict cookie or `X-XPlay-Token` header.
  * - Brute-force protection blocks an IP for 30s after 5 failed PIN attempts (`HTTP 429`).
  * - Streams multipart uploads directly into MediaStore without buffering entire files in memory,
