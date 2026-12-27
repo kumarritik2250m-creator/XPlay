@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" role="img" aria-label="XPlay: your videos and music, on your device">
+  <rect width="1280" height="360" rx="24" fill="#09090B"/>
+  <rect x="80" y="100" width="160" height="160" rx="36" fill="#141418" stroke="#1C1C22" stroke-width="2"/>
+  <path d="M135 140 L200 180 L135 220 Z" fill="#FFFFFF"/>
+  <circle cx="208" cy="134" r="11" fill="#E50914"/>
+  <g font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="290" y="185" font-size="96" font-weight="800" fill="#FFFFFF">XPlay<tspan fill="#E50914">•</tspan></text>
+    <text x="294" y="235" font-size="30" fill="#B3B3B8">Your videos and music, on your own device.</text>
+    <text x="294" y="280" font-size="22" fill="#8E8E93">Video player  ·  Music  ·  Vault  ·  Wi-Fi Drop</text>
+  </g>
+  <rect x="80" y="318" width="1120" height="4" rx="2" fill="#232329"/>
+  <rect x="80" y="318" width="430" height="4" rx="2" fill="#E50914"/>
+</svg>
