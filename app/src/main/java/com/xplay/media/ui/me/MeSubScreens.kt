@@ -523,8 +523,10 @@ fun MediaManageSubScreen(
     folders: List<ManagedFolderEntry>,
     onToggleFolderHidden: (String) -> Unit,
     onBack: () -> Unit,
+    onShowAllFolders: () -> Unit = {},
 ) {
     val accent = XPlayThemeValues.tokens.accent
+    val hiddenCount = remember(folders) { folders.count { it.isHidden } }
     MatteSubScreenScaffold(title = "Media Manage", onBack = onBack) {
         if (folders.isEmpty()) {
             EmptyMatteState("No local folders scanned yet.")
@@ -534,12 +536,39 @@ fun MediaManageSubScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {
-                    Text(
-                        text = "Toggle folders off to hide them from Videos and Music tabs without deleting any files.",
-                        color = TextMuted,
-                        fontSize = 12.5.sp,
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(bottom = 4.dp),
-                    )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Hidden & Visible Folders",
+                                color = accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.4.sp,
+                            )
+                            if (hiddenCount > 0) {
+                                TextButton(onClick = onShowAllFolders) {
+                                    Text(
+                                        text = "Show all ($hiddenCount)",
+                                        color = PrimaryWhite,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Toggle folders off to hide them from Videos and Music tabs without deleting any files.",
+                            color = TextMuted,
+                            fontSize = 12.5.sp,
+                        )
+                    }
                 }
                 items(folders, key = { it.bucketName }) { folder ->
                     Row(

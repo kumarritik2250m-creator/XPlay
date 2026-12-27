@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Rational
 import androidx.activity.ComponentActivity
@@ -45,9 +46,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -143,6 +148,14 @@ private sealed interface PlaylistTarget {
     data class Audio(val item: AudioItem) : PlaylistTarget
 }
 
+private data class ExternalMediaEvent(
+    val uri: Uri,
+    val mimeType: String?,
+    val titleExtra: String?,
+    val positionExtraMs: Long,
+    val id: Long,
+)
+
 /**
  * XPlay root activity wiring all production surfaces end-to-end:
  * - Universal edge-to-edge flat matte bottom navigation bar (Videos | Music | Vault | Me)
@@ -164,7 +177,9 @@ class MainActivity : ComponentActivity() {
     private val isInPipModeState = mutableStateOf(false)
     private val pipCommandEventState = mutableStateOf<PipCommandEvent?>(null)
     private val vaultUnlockedState = mutableStateOf(false)
+    private val externalMediaEventState = mutableStateOf<ExternalMediaEvent?>(null)
     private var pipCommandCounter = 0L
+    private var externalEventCounter = 0L
 
     private var hasActiveVideoPlayer = false
     private var autoEnterPipEnabled = false
@@ -209,6 +224,10 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
+        if (savedInstanceState == null) {
+            handleIncomingViewIntent(intent)
+        }
+
         setContent {
             val userPrefsOrNull by repository.userPrefs.collectAsStateWithLifecycle(initialValue = null)
             val userPrefs = userPrefsOrNull ?: remember { UserPrefsEntity() }
@@ -234,6 +253,8 @@ class MainActivity : ComponentActivity() {
                     userPrefs = userPrefs,
                     isInPipMode = isInPipModeState.value,
                     pipCommandEvent = pipCommandEventState.value,
+                    externalMediaEvent = externalMediaEventState.value,
+                    onExternalMediaConsumed = { externalMediaEventState.value = null },
                     isVaultUnlocked = vaultUnlockedState.value,
                     onVaultUnlockedChanged = { unlocked ->
                         vaultUnlockedState.value = unlocked
@@ -271,6 +292,32 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingViewIntent(intent)
+    }
+
+    private fun handleIncomingViewIntent(incoming: Intent?) {
+        if (incoming == null || incoming.action != Intent.ACTION_VIEW) return
+        val uri = incoming.data ?: return
+        val titleExtra = incoming.getStringExtra("title")?.takeIf { it.isNotBlank() }
+        val positionExtraMs = incoming.getIntExtra("position", -1)
+            .takeIf { it > 0 }?.toLong()
+            ?: incoming.getLongExtra("position", 0L).coerceAtLeast(0L)
+        externalEventCounter++
+        externalMediaEventState.value = ExternalMediaEvent(
+            uri = uri,
+            mimeType = incoming.type,
+            titleExtra = titleExtra,
+            positionExtraMs = positionExtraMs,
+            id = externalEventCounter,
+        )
+        // Consume intent action/data so config changes / rotations never replay it
+        incoming.action = null
+        incoming.data = null
     }
 
     override fun onResume() {
@@ -404,6 +451,8 @@ private fun XPlayRootShell(
     userPrefs: UserPrefsEntity,
     isInPipMode: Boolean,
     pipCommandEvent: PipCommandEvent?,
+    externalMediaEvent: ExternalMediaEvent?,
+    onExternalMediaConsumed: () -> Unit,
     isVaultUnlocked: Boolean,
     onVaultUnlockedChanged: (Boolean) -> Unit,
     onActivePlayerChanged: (active: Boolean, autoPip: Boolean) -> Unit,
@@ -666,6 +715,110 @@ private fun XPlayRootShell(
         onActivePlayerChanged(activePlayerVideo != null, userPrefs.autoEnterPip)
     }
 
+    LaunchedEffect(externalMediaEvent?.id) {
+        val event = externalMediaEvent ?: return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            val queriedName = runCatching {
+                context.contentResolver.query(
+                    event.uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+
+            val fallbackName = event.uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: "External Media"
+            val displayName = queriedName ?: fallbackName
+            val cleanTitle = event.titleExtra
+                ?: displayName.substringBeforeLast('.').ifBlank { displayName }
+
+            val mimeFromResolver = runCatching {
+                context.contentResolver.getType(event.uri)
+            }.getOrNull()
+            val candidateMime = (event.mimeType ?: mimeFromResolver)
+                ?.lowercase(java.util.Locale.US)
+                ?.takeIf { it.isNotBlank() && it != "*/*" }
+            val ext = displayName.substringAfterLast('.', "")
+                .lowercase(java.util.Locale.US)
+            val audioExtensions = setOf(
+                "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "amr", "alac", "mid", "midi",
+            )
+            val isAudio = candidateMime?.startsWith("audio/") == true ||
+                (candidateMime?.startsWith("video/") != true && ext in audioExtensions)
+            val finalMime = candidateMime ?: if (isAudio) "audio/*" else "video/*"
+            Triple(isAudio, displayName to cleanTitle, finalMime)
+        }
+
+        val (isAudio, names, finalMime) = resolved
+        val (displayName, cleanTitle) = names
+        val ephemeralId = -(10_000L + event.id)
+        val nowSec = System.currentTimeMillis() / 1000L
+
+        if (isAudio) {
+            val externalTrack = AudioItem(
+                mediaStoreId = ephemeralId,
+                contentUri = event.uri.toString(),
+                displayName = displayName,
+                title = cleanTitle,
+                artist = "External",
+                album = "Open With",
+                albumId = 0L,
+                bucketName = "External",
+                sizeBytes = 0L,
+                durationMs = 0L,
+                mimeType = finalMime,
+                dateModifiedSec = nowSec,
+            )
+            overlayRoute = OverlayRoute.None
+            activeDetailVideo = null
+            activePlayerVideo = null
+            if (XPlayDestination.MUSIC !in visitedTabs) {
+                visitedTabs = visitedTabs + XPlayDestination.MUSIC
+            }
+            selectedDestination = XPlayDestination.MUSIC
+            ensureNotificationPermission()
+            audioController.playAudioTrack(externalTrack, listOf(externalTrack))
+            if (event.positionExtraMs > 0L) {
+                audioController.seekTo(event.positionExtraMs)
+            }
+            showNowPlayingSheet = true
+        } else {
+            val externalVideo = VideoItem(
+                mediaStoreId = ephemeralId,
+                contentUri = event.uri.toString(),
+                displayName = displayName,
+                title = cleanTitle,
+                bucketId = "external",
+                bucketName = "External",
+                relativePath = "",
+                sizeBytes = 0L,
+                durationMs = 0L,
+                width = 0,
+                height = 0,
+                mimeType = finalMime,
+                dateModifiedSec = nowSec,
+                dateAddedSec = nowSec,
+                progressMs = event.positionExtraMs.coerceAtLeast(0L),
+            )
+            overlayRoute = OverlayRoute.None
+            activeDetailVideo = null
+            launchVideoPlayer(externalVideo, startInPip = false)
+        }
+        onExternalMediaConsumed()
+    }
+
+
     val isRootVisible = overlayRoute == OverlayRoute.None &&
         activeDetailVideo == null &&
         activePlayerVideo == null &&
@@ -707,6 +860,18 @@ private fun XPlayRootShell(
                         contentColor = PrimaryWhite,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.border(1.dp, MatteHairline, RoundedCornerShape(14.dp)),
+                        action = data.visuals.actionLabel?.let { label ->
+                            {
+                                TextButton(onClick = { data.performAction() }) {
+                                    Text(
+                                        text = label,
+                                        color = XPlayThemeValues.tokens.accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        },
                     ) {
                         Text(text = data.visuals.message, fontSize = 13.sp)
                     }
@@ -798,6 +963,20 @@ private fun XPlayRootShell(
                                                 scope.launch {
                                                     repository.deletePlaylist(playlist)
                                                     showInfo("Deleted playlist \"${playlist.name}\".")
+                                                }
+                                            },
+                                            onHideFolder = { bucketName ->
+                                                scope.launch {
+                                                    repository.toggleFolderHidden(bucketName)
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = "Hid folder \"$bucketName\"",
+                                                        actionLabel = "Undo",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                        repository.toggleFolderHidden(bucketName)
+                                                    }
                                                 }
                                             },
                                         )
@@ -1022,6 +1201,12 @@ private fun XPlayRootShell(
                 folders = scanState.managedFolders,
                 onToggleFolderHidden = { bucketName ->
                     scope.launch { repository.toggleFolderHidden(bucketName) }
+                },
+                onShowAllFolders = {
+                    scope.launch {
+                        repository.showAllFolders()
+                        showInfo("All folders are now visible.")
+                    }
                 },
                 onBack = { overlayRoute = OverlayRoute.None },
             )

@@ -52,12 +52,15 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -143,6 +146,7 @@ fun HomeScreen(
     onHeroPipClick: (VideoItem) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
+    onHideFolder: (String) -> Unit = {},
     showVideoName: Boolean = true,
     hideHistory: Boolean = false,
     hasMiniPlayer: Boolean = false,
@@ -377,6 +381,7 @@ fun HomeScreen(
                                         MatteFolderListRow(
                                             folder = folder,
                                             onClick = { openedFolderId = folder.bucketId },
+                                            onHideFolder = { onHideFolder(folder.bucketName) },
                                         )
                                     }
                                 }
@@ -1166,12 +1171,14 @@ private fun HomeVideoGridCard(
 private fun MatteFolderListRow(
     folder: VideoFolderSummary,
     onClick: () -> Unit,
+    onHideFolder: () -> Unit = {},
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1196,6 +1203,43 @@ private fun MatteFolderListRow(
                 fontSize = 12.5.sp,
                 maxLines = 1,
             )
+        }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = "Folder actions for ${folder.bucketName}",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                modifier = Modifier.background(Color(0xFF1A1A22)),
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Hide folder",
+                            color = PrimaryWhite,
+                            fontSize = 13.5.sp,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.VisibilityOff,
+                            contentDescription = "Hide folder",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onHideFolder()
+                    },
+                )
+            }
         }
     }
     HorizontalDivider(

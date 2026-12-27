@@ -151,6 +151,7 @@ fun SmokedCircleButton(
     iconSize: Dp = 20.dp,
     isActive: Boolean = false,
     activeTint: Color = XPlayThemeValues.tokens.accent,
+    enabled: Boolean = true,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val borderBrush = if (isActive) {
@@ -163,6 +164,7 @@ fun SmokedCircleButton(
             .size(maxOf(46.dp, visualSize))
             .pressScale(interaction, pressedScale = 0.92f)
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
@@ -197,6 +199,7 @@ fun SmokedPillButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     height: Dp = 40.dp,
+    enabled: Boolean = true,
 ) {
     val interaction = remember { MutableInteractionSource() }
     Row(
@@ -207,6 +210,7 @@ fun SmokedPillButton(
             .background(SmokedGlassFill)
             .border(1.dp, SmokedSpecularBrush, CircleShape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
@@ -218,7 +222,7 @@ fun SmokedPillButton(
         if (icon != null) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = label,
                 tint = PrimaryWhite,
                 modifier = Modifier.size(16.dp),
             )

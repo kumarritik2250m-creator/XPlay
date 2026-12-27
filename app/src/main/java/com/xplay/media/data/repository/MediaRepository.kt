@@ -720,6 +720,12 @@ class MediaRepository(
         }
     }
 
+    suspend fun showAllFolders() {
+        updatePrefs { current ->
+            current.copy(hiddenFoldersSerialized = "")
+        }
+    }
+
     private suspend fun ensureDefaultPrefs() {
         prefsMutex.withLock {
             val dao = database.userPrefsDao()
