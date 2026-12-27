@@ -107,10 +107,8 @@ import com.xplay.media.ui.components.VideoCarouselCard
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.AccentRed
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassControl
-import com.xplay.media.ui.theme.CanvasHome
 import com.xplay.media.ui.theme.DividerSubtle
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.OnWhiteMuted
@@ -122,6 +120,7 @@ import com.xplay.media.ui.theme.SurfaceGlassSubtle
 import com.xplay.media.ui.theme.TextMetadata
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
+import com.xplay.media.ui.theme.XPlayThemeValues
 
 enum class HomeSubTab(val label: String) {
     RECENT("Recent"),
@@ -143,6 +142,9 @@ fun HomeScreen(
     onHeroPipClick: (VideoItem) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
+    showVideoName: Boolean = true,
+    hideHistory: Boolean = false,
+    hasMiniPlayer: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by remember { mutableStateOf(HomeSubTab.RECENT) }
@@ -174,7 +176,7 @@ fun HomeScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(CanvasHome),
+            .background(XPlayThemeValues.tokens.canvas),
     ) {
         val screenHeight = maxHeight
         val screenWidth = maxWidth
@@ -201,7 +203,7 @@ fun HomeScreen(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 110.dp),
+                contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 86.dp else 24.dp),
             ) {
                 // Hero Section (~44% height) with embedded Top Bar overlay
                 if (heroVideo != null) {
@@ -210,6 +212,7 @@ fun HomeScreen(
                             video = heroVideo,
                             heroHeight = heroHeight,
                             isScanning = scanState.isScanning,
+                            hideHistory = hideHistory,
                             onSearchClick = { showSearchOverlay = true },
                             onRescanClick = onRescan,
                             onHeroClick = { onOpenVideoDetail(heroVideo) },
@@ -259,6 +262,7 @@ fun HomeScreen(
                                     videos = filteredVideos,
                                     folders = scanState.videoFolders,
                                     carouselCardWidth = carouselCardWidth,
+                                    showVideoName = showVideoName,
                                     onVideoClick = onOpenVideoDetail,
                                     onQuickMenu = onQuickMenu,
                                     onSeeAllFolders = {
@@ -299,11 +303,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                }
-
-                // Explicit 110dp navigation dock clearance accounted via contentPadding + safe inset
-                item(key = "nav_inset") {
-                    Spacer(modifier = Modifier.navigationBarsPadding())
                 }
             }
         }
@@ -355,6 +354,7 @@ private fun HomeHeroSection(
     onPlayClick: () -> Unit,
     onAudioClick: () -> Unit,
     onPipClick: () -> Unit,
+    hideHistory: Boolean = false,
 ) {
     val context = LocalContext.current
     val heroInteraction = remember { MutableInteractionSource() }
@@ -428,7 +428,7 @@ private fun HomeHeroSection(
                         0.32f to Color(0x2809090B),
                         0.60f to Color(0xB809090B),
                         0.84f to Color(0xED09090B),
-                        1.0f to CanvasHome,
+                        1.0f to XPlayThemeValues.tokens.canvas,
                     ),
                 ),
         )
@@ -475,8 +475,8 @@ private fun HomeHeroSection(
                 .padding(bottom = 12.dp),
         ) {
             Text(
-                text = if (video.isResumable) "Continue watching" else "Recently added",
-                color = AccentRed,
+                text = if (!hideHistory && video.isResumable) "Continue watching" else "Recently added",
+                color = XPlayThemeValues.tokens.accent,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -668,7 +668,7 @@ private fun HomeTabsAndFilterRow(
                             .width(indicatorWidth)
                             .height(2.dp)
                             .clip(CircleShape)
-                            .background(AccentRed),
+                            .background(XPlayThemeValues.tokens.accent),
                     )
                 }
             }
@@ -693,6 +693,7 @@ private fun RecentTabContent(
     videos: List<VideoItem>,
     folders: List<VideoFolderSummary>,
     carouselCardWidth: Dp,
+    showVideoName: Boolean,
     onVideoClick: (VideoItem) -> Unit,
     onQuickMenu: (VideoItem) -> Unit,
     onSeeAllFolders: () -> Unit,
@@ -732,6 +733,7 @@ private fun RecentTabContent(
                         cardWidth = carouselCardWidth,
                         insetProgressBar = true,
                         showQuickMenu = true,
+                        showTitle = showVideoName,
                         onClick = { onVideoClick(video) },
                         onQuickMenuClick = { onQuickMenu(video) },
                     )
@@ -1125,7 +1127,7 @@ private fun VideoListRow(
                         modifier = Modifier
                             .fillMaxWidth(video.progressFraction.coerceAtLeast(0.05f))
                             .height(3.dp)
-                            .background(AccentRed),
+                            .background(XPlayThemeValues.tokens.accent),
                     )
                 }
             }
@@ -1208,7 +1210,7 @@ private fun HomePermissionEmptyView(
 ) {
     Column(
         modifier = modifier
-            .background(CanvasHome)
+            .background(XPlayThemeValues.tokens.canvas)
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(bottom = 120.dp),
@@ -1234,7 +1236,7 @@ private fun HomePermissionEmptyView(
         ) {
             Text(
                 text = "Local Media Access",
-                color = AccentRed,
+                color = XPlayThemeValues.tokens.accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1294,7 +1296,7 @@ private fun HomeNoVideosView(
 ) {
     Column(
         modifier = modifier
-            .background(CanvasHome)
+            .background(XPlayThemeValues.tokens.canvas)
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(bottom = 120.dp),
@@ -1398,7 +1400,7 @@ private fun LocalSearchOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CanvasHome.copy(alpha = 0.98f))
+            .background(XPlayThemeValues.tokens.canvas.copy(alpha = 0.98f))
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -1442,7 +1444,7 @@ private fun LocalSearchOverlay(
                     unfocusedContainerColor = SurfaceGlassSubtle,
                     focusedTextColor = PrimaryWhite,
                     unfocusedTextColor = PrimaryWhite,
-                    cursorColor = AccentRed,
+                    cursorColor = XPlayThemeValues.tokens.accent,
                 ),
                 modifier = Modifier.weight(1f),
             )
@@ -1537,7 +1539,7 @@ private fun CreatePlaylistDialog(
                     unfocusedBorderColor = BorderGlassControl,
                     focusedTextColor = PrimaryWhite,
                     unfocusedTextColor = PrimaryWhite,
-                    cursorColor = AccentRed,
+                    cursorColor = XPlayThemeValues.tokens.accent,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )

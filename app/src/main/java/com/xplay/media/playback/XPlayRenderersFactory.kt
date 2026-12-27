@@ -8,23 +8,21 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.RenderersFactory
 
 /**
- * Shared Media3 RenderersFactory configured with FFmpeg audio decoding:
- * - preferHardware = false (default): EXTENSION_RENDERER_MODE_PREFER ensures
- *   FFmpeg decodes AC3/EAC3/DTS/TrueHD/FLAC reliably with zero silent-audio bugs.
- * - preferHardware = true: EXTENSION_RENDERER_MODE_ON uses hardware MediaCodec first
- *   and falls back to FFmpeg when unsupported or failing.
+ * Shared Media3 RenderersFactory honoring UserPrefs decoderMode:
+ * - "FFMPEG" (default): EXTENSION_RENDERER_MODE_PREFER (rock-solid AC3/EAC3/DTS/FLAC parity)
+ * - "HARDWARE": EXTENSION_RENDERER_MODE_OFF/ON (platform MediaCodec first, FFmpeg fallback)
+ * - "AUTO": EXTENSION_RENDERER_MODE_ON (platform when reliable, FFmpeg extension fallback)
  */
 object XPlayRenderersFactory {
 
     @OptIn(UnstableApi::class)
     fun create(
         context: Context,
-        preferHardware: Boolean = false,
+        decoderMode: String = "FFMPEG",
     ): RenderersFactory {
-        val mode = if (preferHardware) {
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-        } else {
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+        val mode = when (decoderMode.uppercase()) {
+            "HARDWARE", "AUTO" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
         }
         return DefaultRenderersFactory(context.applicationContext)
             .setExtensionRendererMode(mode)

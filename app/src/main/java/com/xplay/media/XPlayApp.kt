@@ -9,6 +9,9 @@ import coil.memory.MemoryCache
 import com.xplay.media.data.db.XPlayDatabase
 import com.xplay.media.data.mediastore.MediaStoreScanner
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.data.vault.VaultManager
+import com.xplay.media.playback.AudioEqualizerManager
+import com.xplay.media.playback.AudioExtractor
 import com.xplay.media.playback.AudioPlaybackController
 
 class XPlayApp : Application(), ImageLoaderFactory {
@@ -22,9 +25,10 @@ class XPlayApp : Application(), ImageLoaderFactory {
             scanner = mediaStoreScanner,
         )
     }
-    val audioController: AudioPlaybackController by lazy {
-        AudioPlaybackController(this)
-    }
+    val audioController: AudioPlaybackController by lazy { AudioPlaybackController(this) }
+    val equalizerManager: AudioEqualizerManager by lazy { AudioEqualizerManager() }
+    val audioExtractor: AudioExtractor by lazy { AudioExtractor(this) }
+    val vaultManager: VaultManager by lazy { VaultManager(this, database) }
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)

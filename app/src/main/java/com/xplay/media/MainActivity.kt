@@ -1,6 +1,7 @@
 package com.xplay.media
 
 import android.Manifest
+import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -11,10 +12,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
-import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Rational
 import androidx.activity.ComponentActivity
@@ -22,6 +23,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -35,9 +37,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -57,54 +59,103 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.Coil
+import com.xplay.media.data.db.TrashItemEntity
 import com.xplay.media.data.db.UserPrefsEntity
+import com.xplay.media.data.db.VaultItemEntity
+import com.xplay.media.data.model.AudioItem
+import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.permission.MediaPermissionHelper
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.data.vault.VaultManager
+import com.xplay.media.playback.AudioEqualizerManager
+import com.xplay.media.playback.AudioExtractor
 import com.xplay.media.playback.AudioPlaybackController
 import com.xplay.media.ui.components.AddToPlaylistSheet
-import com.xplay.media.ui.components.FloatingNavCapsule
 import com.xplay.media.ui.components.QuickMenuSheet
+import com.xplay.media.ui.components.XPlayBottomBar
 import com.xplay.media.ui.components.XPlayDestination
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.detail.VideoDetailOverlay
 import com.xplay.media.ui.home.HomeScreen
+import com.xplay.media.ui.me.AboutSubScreen
+import com.xplay.media.ui.me.CleanSubScreen
+import com.xplay.media.ui.me.DownloadsSubScreen
+import com.xplay.media.ui.me.FileTransferSubScreen
+import com.xplay.media.ui.me.HelpFeedbackSubScreen
+import com.xplay.media.ui.me.HistorySubScreen
+import com.xplay.media.ui.me.MeAction
+import com.xplay.media.ui.me.MeScreen
+import com.xplay.media.ui.me.MediaManageSubScreen
+import com.xplay.media.ui.me.Mp3ConverterSubScreen
+import com.xplay.media.ui.me.PlaylistsManagerSubScreen
+import com.xplay.media.ui.me.RecycleBinSubScreen
+import com.xplay.media.ui.me.ThemePickerSheet
+import com.xplay.media.ui.music.AudioEqualizerSheet
+import com.xplay.media.ui.music.ExpandedNowPlayingSheet
 import com.xplay.media.ui.music.FloatingAudioMiniPlayer
 import com.xplay.media.ui.music.MusicScreen
-import com.xplay.media.ui.placeholders.VaultPlaceholderScreen
 import com.xplay.media.ui.player.FullScreenVideoPlayer
 import com.xplay.media.ui.player.PipCommand
 import com.xplay.media.ui.player.PipCommandEvent
-import com.xplay.media.ui.settings.SettingsScreen
-import com.xplay.media.ui.theme.BorderGlass
-import com.xplay.media.ui.theme.CanvasHome
+import com.xplay.media.ui.settings.SettingsFlowScreen
+import com.xplay.media.ui.settings.SettingsSubRoute
+import com.xplay.media.ui.theme.MatteHairline
+import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.PrimaryWhite
-import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.XPlayTheme
+import com.xplay.media.ui.theme.XPlayThemeValues
+import com.xplay.media.ui.vault.VaultScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private sealed interface OverlayRoute {
+    data object None : OverlayRoute
+    data object Downloads : OverlayRoute
+    data object Mp3Converter : OverlayRoute
+    data object FileTransfer : OverlayRoute
+    data object MediaManage : OverlayRoute
+    data object History : OverlayRoute
+    data object Clean : OverlayRoute
+    data object Playlists : OverlayRoute
+    data object RecycleBin : OverlayRoute
+    data object HelpFeedback : OverlayRoute
+    data object About : OverlayRoute
+    data class Settings(val sub: SettingsSubRoute = SettingsSubRoute.HUB) : OverlayRoute
+}
+
+private sealed interface PlaylistTarget {
+    data class Video(val item: VideoItem) : PlaylistTarget
+    data class Audio(val item: AudioItem) : PlaylistTarget
+}
+
 /**
- * XPlay root activity hosting:
- * - Home Screen (00_home_screen.png) + floating bottom navigation capsule
- * - Video Preview / Swipe-Up Blurred Detail Sheet (01-03)
+ * XPlay root activity wiring all production surfaces end-to-end:
+ * - Universal edge-to-edge flat matte bottom navigation bar (Videos | Music | Vault | Me)
+ * - Home Screen (00_home_screen.png) + Video Detail Swipe-Up Sheet (01-03)
+ * - Music Screen (04_music_screen.png) + 5-band Equalizer + Expanded Now-Playing Sheet
+ * - AES-256-GCM PIN-locked Private Vault
+ * - Matte OLED Dark Me Tab (05_me_screen.png) + all 13 real tools & sub-screens
+ * - Settings Hub (06_settings_hub.png) + Video Settings (07_video_settings.png) + all sub-screens
  * - Full-Screen FFmpeg Gesture Video Player + Native PiP Floating Window
- * - Background Audio MediaSessionService + Music Tab & Sleep Timer
- * - Settings Tab backed by Room UserPrefs
  */
 class MainActivity : ComponentActivity() {
 
     private val repository by lazy { (application as XPlayApp).mediaRepository }
     private val audioController by lazy { (application as XPlayApp).audioController }
+    private val equalizerManager by lazy { (application as XPlayApp).equalizerManager }
+    private val audioExtractor by lazy { (application as XPlayApp).audioExtractor }
+    private val vaultManager by lazy { (application as XPlayApp).vaultManager }
 
     private val isInPipModeState = mutableStateOf(false)
     private val pipCommandEventState = mutableStateOf<PipCommandEvent?>(null)
+    private val vaultUnlockedState = mutableStateOf(false)
     private var pipCommandCounter = 0L
 
     private var hasActiveVideoPlayer = false
-    private var autoEnterPipEnabled = true
+    private var autoEnterPipEnabled = false
+    private var vaultAutoLockEnabled = true
     private var currentVideoWidth = 16
     private var currentVideoHeight = 9
     private var currentVideoPlaying = false
@@ -146,12 +197,35 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            XPlayTheme {
+            val userPrefsOrNull by repository.userPrefs.collectAsStateWithLifecycle(initialValue = null)
+            val userPrefs = userPrefsOrNull ?: remember { UserPrefsEntity() }
+
+            LaunchedEffect(userPrefs.vaultAutoLockOnBackground) {
+                vaultAutoLockEnabled = userPrefs.vaultAutoLockOnBackground
+            }
+            LaunchedEffect(userPrefs.maxConcurrentTasks) {
+                audioExtractor.setMaxConcurrentTasks(userPrefs.maxConcurrentTasks)
+            }
+
+            XPlayTheme(
+                surfaceMode = userPrefs.themeSurfaceMode,
+                accentKey = userPrefs.themeAccentKey,
+                listDensity = userPrefs.listDensity,
+            ) {
                 XPlayRootShell(
                     repository = repository,
                     audioController = audioController,
+                    equalizerManager = equalizerManager,
+                    audioExtractor = audioExtractor,
+                    vaultManager = vaultManager,
+                    userPrefs = userPrefs,
                     isInPipMode = isInPipModeState.value,
                     pipCommandEvent = pipCommandEventState.value,
+                    isVaultUnlocked = vaultUnlockedState.value,
+                    onVaultUnlockedChanged = { unlocked ->
+                        vaultUnlockedState.value = unlocked
+                        if (!unlocked) vaultManager.clearTempDecryptedFiles()
+                    },
                     onActivePlayerChanged = { active, autoPip ->
                         hasActiveVideoPlayer = active
                         autoEnterPipEnabled = autoPip
@@ -192,9 +266,16 @@ class MainActivity : ComponentActivity() {
         audioController.ensureConnected()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer) {
+            vaultUnlockedState.value = false
+            vaultManager.clearTempDecryptedFiles()
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Auto-PiP on Home press (handles API 26–30 reliably alongside setAutoEnterEnabled on API 31+)
         if (hasActiveVideoPlayer && autoEnterPipEnabled && currentVideoPlaying && !isInPictureInPictureMode) {
             enterXPlayPipMode()
         }
@@ -209,6 +290,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        vaultManager.clearTempDecryptedFiles()
         runCatching { unregisterReceiver(pipReceiver) }
         super.onDestroy()
     }
@@ -234,7 +316,6 @@ class MainActivity : ComponentActivity() {
 
     private fun buildPipParams(width: Int, height: Int, isPlaying: Boolean): PictureInPictureParams {
         val rawRatio = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 16f / 9f
-        // Android PiP requires ratio within [0.418410, 2.390000]
         val safeRatio = rawRatio.coerceIn(0.45f, 2.35f)
         val rational = Rational((safeRatio * 1000).toInt(), 1000)
 
@@ -304,31 +385,49 @@ class MainActivity : ComponentActivity() {
 private fun XPlayRootShell(
     repository: MediaRepository,
     audioController: AudioPlaybackController,
+    equalizerManager: AudioEqualizerManager,
+    audioExtractor: AudioExtractor,
+    vaultManager: VaultManager,
+    userPrefs: UserPrefsEntity,
     isInPipMode: Boolean,
     pipCommandEvent: PipCommandEvent?,
+    isVaultUnlocked: Boolean,
+    onVaultUnlockedChanged: (Boolean) -> Unit,
     onActivePlayerChanged: (active: Boolean, autoPip: Boolean) -> Unit,
     onPipStateChanged: (isPlaying: Boolean, width: Int, height: Int) -> Unit,
     onEnterPip: (width: Int, height: Int, isPlaying: Boolean) -> Unit,
     onOpenAppSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val canvas = XPlayThemeValues.tokens.canvas
+
     val scanState by repository.state.collectAsStateWithLifecycle()
     val playlists by repository.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
-    val userPrefsOrNull by repository.userPrefs.collectAsStateWithLifecycle(initialValue = null)
-    val userPrefs = userPrefsOrNull ?: remember { UserPrefsEntity() }
+    val trashItems by repository.trashItems.collectAsStateWithLifecycle(initialValue = emptyList())
+    val vaultItems by repository.vaultItems.collectAsStateWithLifecycle(initialValue = emptyList())
+    val historyItems by repository.historyItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val audioState by audioController.state.collectAsStateWithLifecycle()
     val sleepTimerState by audioController.sleepTimerState.collectAsStateWithLifecycle()
+    val eqState by equalizerManager.state.collectAsStateWithLifecycle()
+    val extractionTasks by audioExtractor.tasks.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
+    var overlayRoute by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     var activeDetailVideo by remember { mutableStateOf<VideoItem?>(null) }
     var activePlayerVideo by remember { mutableStateOf<VideoItem?>(null) }
     var enterPipOnLaunch by remember { mutableStateOf(false) }
+
     var quickMenuVideo by remember { mutableStateOf<VideoItem?>(null) }
-    var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var playlistTarget by remember { mutableStateOf<PlaylistTarget?>(null) }
+    var showEqualizerSheet by remember { mutableStateOf(false) }
+    var showNowPlayingSheet by remember { mutableStateOf(false) }
+    var showThemeSheet by remember { mutableStateOf(false) }
+    var isVaultBusy by remember { mutableStateOf(false) }
     var permissionRequested by remember { mutableStateOf(false) }
+    var pendingDeleteTrashItem by remember { mutableStateOf<TrashItemEntity?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -338,9 +437,53 @@ private fun XPlayRootShell(
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { /* MediaSession notification gracefully adapts */ }
+    ) { }
+
+    val deleteRequestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val item = pendingDeleteTrashItem
+        pendingDeleteTrashItem = null
+        if (result.resultCode == Activity.RESULT_OK && item != null) {
+            scope.launch {
+                repository.removeTrashRecord(item.mediaKey)
+                snackbarHostState.showSnackbar("Deleted \"${item.title}\" permanently.")
+            }
+        }
+    }
+
+    val exportFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val display = uri.lastPathSegment?.substringAfter(':')?.ifBlank { null } ?: uri.toString()
+            scope.launch {
+                repository.updatePrefs {
+                    it.copy(
+                        exportFolderUri = uri.toString(),
+                        exportFolderDisplay = display,
+                    )
+                }
+                snackbarHostState.showSnackbar("Export path updated to $display")
+            }
+        }
+    }
+
+    fun showInfo(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
     fun ensureNotificationPermission() {
+        if (!userPrefs.receiveNotifications) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -348,6 +491,142 @@ private fun XPlayRootShell(
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun launchVideoPlayer(video: VideoItem, startInPip: Boolean = false) {
+        if (audioState.isPlaying) {
+            audioController.togglePlayPause()
+        }
+        enterPipOnLaunch = startInPip
+        activePlayerVideo = video
+    }
+
+    fun triggerAudioExtraction(video: VideoItem) {
+        showInfo("Extracting audio from \"${video.title}\"…")
+        audioExtractor.extractAudio(video) { _, success, message ->
+            scope.launch {
+                if (success) repository.rescan()
+                showInfo(message)
+            }
+        }
+    }
+
+    fun moveVideoToVault(video: VideoItem) {
+        if (userPrefs.vaultPinHash == null) {
+            selectedDestination = XPlayDestination.VAULT
+            overlayRoute = OverlayRoute.None
+            activeDetailVideo = null
+            showInfo("Create a 4-digit PIN first to lock media in Private Vault.")
+            return
+        }
+        scope.launch {
+            isVaultBusy = true
+            val result = vaultManager.lockVideo(video)
+            isVaultBusy = false
+            result.onSuccess {
+                repository.moveVideoToTrash(video)
+                activeDetailVideo = null
+                showInfo("Encrypted \"${video.title}\" in Private Vault.")
+            }.onFailure { err ->
+                showInfo(err.localizedMessage ?: "Could not lock video.")
+            }
+        }
+    }
+
+    fun moveAudioToVault(track: AudioItem) {
+        if (userPrefs.vaultPinHash == null) {
+            selectedDestination = XPlayDestination.VAULT
+            overlayRoute = OverlayRoute.None
+            showInfo("Create a 4-digit PIN first to lock media in Private Vault.")
+            return
+        }
+        scope.launch {
+            isVaultBusy = true
+            val result = vaultManager.lockAudio(track)
+            isVaultBusy = false
+            result.onSuccess {
+                repository.moveAudioToTrash(track)
+                showInfo("Encrypted \"${track.title}\" in Private Vault.")
+            }.onFailure { err ->
+                showInfo(err.localizedMessage ?: "Could not lock audio.")
+            }
+        }
+    }
+
+    fun playVaultItem(item: VaultItemEntity) {
+        scope.launch {
+            isVaultBusy = true
+            val result = vaultManager.decryptToTempFile(item)
+            isVaultBusy = false
+            result.onSuccess { tempFile ->
+                val uriStr = Uri.fromFile(tempFile).toString()
+                if (item.mediaType == MediaKind.VIDEO.name) {
+                    launchVideoPlayer(
+                        VideoItem(
+                            mediaStoreId = -item.id,
+                            contentUri = uriStr,
+                            displayName = item.originalDisplayName,
+                            title = item.originalDisplayName.substringBeforeLast('.'),
+                            bucketId = "vault",
+                            bucketName = "Private Vault",
+                            relativePath = "",
+                            sizeBytes = item.sizeBytes,
+                            durationMs = item.durationMs,
+                            width = item.width,
+                            height = item.height,
+                            mimeType = item.originalMimeType,
+                            dateModifiedSec = item.lockedAtMs / 1000L,
+                            dateAddedSec = item.lockedAtMs / 1000L,
+                        ),
+                    )
+                } else {
+                    val tempAudio = AudioItem(
+                        mediaStoreId = -item.id,
+                        contentUri = uriStr,
+                        displayName = item.originalDisplayName,
+                        title = item.originalDisplayName.substringBeforeLast('.'),
+                        artist = "Private Vault",
+                        album = "Encrypted",
+                        albumId = 0L,
+                        bucketName = "Vault",
+                        sizeBytes = item.sizeBytes,
+                        durationMs = item.durationMs,
+                        mimeType = item.originalMimeType,
+                        dateModifiedSec = item.lockedAtMs / 1000L,
+                    )
+                    audioController.playAudioTrack(tempAudio, listOf(tempAudio))
+                }
+            }.onFailure { err ->
+                showInfo(err.localizedMessage ?: "Failed to decrypt Vault item.")
+            }
+        }
+    }
+
+    fun permanentlyDeleteTrashItem(item: TrashItemEntity) {
+        val uri = Uri.parse(item.contentUri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                pendingDeleteTrashItem = item
+                val pending = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+                deleteRequestLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            }.onFailure {
+                pendingDeleteTrashItem = null
+                showInfo("Could not request device delete permission.")
+            }
+        } else {
+            scope.launch {
+                val deleted = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }.getOrDefault(0)
+                }
+                if (deleted > 0) {
+                    repository.removeTrashRecord(item.mediaKey)
+                    showInfo("Deleted \"${item.title}\" permanently.")
+                } else {
+                    repository.removeTrashRecord(item.mediaKey)
+                    showInfo("Removed \"${item.title}\" from Recycle Bin.")
+                }
             }
         }
     }
@@ -363,194 +642,402 @@ private fun XPlayRootShell(
         onActivePlayerChanged(activePlayerVideo != null, userPrefs.autoEnterPip)
     }
 
-    fun showInfo(message: String) {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message)
-        }
-    }
-
-    fun launchVideoPlayer(video: VideoItem, startInPip: Boolean = false) {
-        // Pause background audio service so sound never overlaps video playback
-        if (audioState.isPlaying) {
-            audioController.togglePlayPause()
-        }
-        enterPipOnLaunch = startInPip
-        activePlayerVideo = video
-    }
-
-    val showMiniPlayer = audioState.hasActiveItem &&
+    val isRootVisible = overlayRoute == OverlayRoute.None &&
         activeDetailVideo == null &&
         activePlayerVideo == null &&
         !isInPipMode
 
+    val showMiniPlayer = isRootVisible &&
+        audioState.hasActiveItem &&
+        (selectedDestination == XPlayDestination.VIDEOS || selectedDestination == XPlayDestination.MUSIC)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CanvasHome),
+            .background(canvas),
     ) {
-        // Primary tab content behind floating mini-player + bottom navigation capsule
-        AnimatedContent(
-            targetState = selectedDestination,
-            transitionSpec = {
-                fadeIn(tween(200, easing = XPlayEaseOutStrong)) togetherWith
-                    fadeOut(tween(130, easing = XPlayEaseOutStrong))
-            },
-            label = "rootDestination",
-        ) { destination ->
-            when (destination) {
-                XPlayDestination.VIDEOS -> {
-                    HomeScreen(
-                        scanState = scanState,
-                        playlists = playlists,
-                        onRequestPermission = {
-                            permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                        },
-                        onOpenSettingsForPermission = onOpenAppSettings,
-                        onRescan = { repository.rescan() },
-                        onOpenVideoDetail = { video -> activeDetailVideo = video },
-                        onQuickMenu = { video -> quickMenuVideo = video },
-                        onHeroPlayClick = { video -> launchVideoPlayer(video, startInPip = false) },
-                        onHeroAudioClick = { video ->
-                            ensureNotificationPermission()
-                            val startPos = if (userPrefs.autoResumeEnabled && video.isResumable) {
-                                video.progressMs
-                            } else {
-                                0L
-                            }
-                            audioController.playVideoAsAudio(video, startPos)
-                            showInfo("Playing \"${video.title}\" in background audio.")
-                        },
-                        onHeroPipClick = { video -> launchVideoPlayer(video, startInPip = true) },
-                        onCreatePlaylist = { name ->
-                            scope.launch {
-                                repository.createPlaylist(name)
-                                showInfo("Created playlist \"$name\".")
-                            }
-                        },
-                        onDeletePlaylist = { playlist ->
-                            scope.launch {
-                                repository.deletePlaylist(playlist)
-                                showInfo("Deleted playlist \"${playlist.name}\".")
-                            }
-                        },
+        Scaffold(
+            containerColor = canvas,
+            bottomBar = {
+                if (isRootVisible) {
+                    XPlayBottomBar(
+                        selectedDestination = selectedDestination,
+                        onSelect = { selectedDestination = it },
                     )
                 }
-
-                XPlayDestination.MUSIC -> {
-                    MusicScreen(
-                        scanState = scanState,
-                        audioState = audioState,
-                        sleepTimerState = sleepTimerState,
-                        onRequestPermission = {
-                            permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                        },
-                        onPlayTrack = { track, queue ->
-                            ensureNotificationPermission()
-                            audioController.playAudioTrack(track, queue)
-                        },
-                        onTogglePlayPause = { audioController.togglePlayPause() },
-                        onToggleShuffle = {
-                            audioController.toggleShuffle()
-                            showInfo(
-                                if (!audioState.isShuffleEnabled) "Shuffle enabled." else "Shuffle off.",
-                            )
-                        },
-                        onEqualizerClick = {
-                            val eqIntent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                            }
-                            runCatching {
-                                context.startActivity(eqIntent)
-                            }.onFailure {
-                                showInfo("System audio equalizer unavailable on this device.")
-                            }
-                        },
-                        onSelectSleepTimer = { option ->
-                            audioController.setSleepTimer(option)
-                            showInfo(
-                                if (option.label == "Off") {
-                                    "Sleep timer turned off."
-                                } else {
-                                    "Sleep timer set: ${option.label}"
+            },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = if (showMiniPlayer) 74.dp else 12.dp),
+                ) { data ->
+                    Snackbar(
+                        containerColor = MatteSurface,
+                        contentColor = PrimaryWhite,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.border(1.dp, MatteHairline, RoundedCornerShape(14.dp)),
+                    ) {
+                        Text(text = data.visuals.message, fontSize = 13.sp)
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding()),
+            ) {
+                AnimatedContent(
+                    targetState = selectedDestination,
+                    transitionSpec = {
+                        fadeIn(tween(180, easing = XPlayEaseOutStrong)) togetherWith
+                            fadeOut(tween(120, easing = XPlayEaseOutStrong))
+                    },
+                    label = "rootDestination",
+                ) { destination ->
+                    when (destination) {
+                        XPlayDestination.VIDEOS -> {
+                            HomeScreen(
+                                scanState = scanState,
+                                playlists = playlists,
+                                showVideoName = userPrefs.showVideoName,
+                                hideHistory = userPrefs.hideHistory,
+                                hasMiniPlayer = showMiniPlayer,
+                                onRequestPermission = {
+                                    permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+                                },
+                                onOpenSettingsForPermission = onOpenAppSettings,
+                                onRescan = { repository.rescan() },
+                                onOpenVideoDetail = { video -> activeDetailVideo = video },
+                                onQuickMenu = { video -> quickMenuVideo = video },
+                                onHeroPlayClick = { video -> launchVideoPlayer(video, startInPip = false) },
+                                onHeroAudioClick = { video ->
+                                    ensureNotificationPermission()
+                                    val startPos = if (userPrefs.autoResumeEnabled && video.isResumable) {
+                                        video.progressMs
+                                    } else {
+                                        0L
+                                    }
+                                    audioController.playVideoAsAudio(video, startPos)
+                                    showInfo("Playing \"${video.title}\" in background audio.")
+                                },
+                                onHeroPipClick = { video -> launchVideoPlayer(video, startInPip = true) },
+                                onCreatePlaylist = { name ->
+                                    scope.launch {
+                                        repository.createPlaylist(name)
+                                        showInfo("Created playlist \"$name\".")
+                                    }
+                                },
+                                onDeletePlaylist = { playlist ->
+                                    scope.launch {
+                                        repository.deletePlaylist(playlist)
+                                        showInfo("Deleted playlist \"${playlist.name}\".")
+                                    }
                                 },
                             )
-                        },
-                    )
+                        }
+
+                        XPlayDestination.MUSIC -> {
+                            MusicScreen(
+                                scanState = scanState,
+                                audioState = audioState,
+                                sleepTimerState = sleepTimerState,
+                                onRequestPermission = {
+                                    permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+                                },
+                                onPlayTrack = { track, queue ->
+                                    ensureNotificationPermission()
+                                    audioController.playAudioTrack(track, queue)
+                                },
+                                onPlayNext = { track ->
+                                    ensureNotificationPermission()
+                                    audioController.playNextInQueue(track)
+                                    showInfo("Queued \"${track.title}\" to play next.")
+                                },
+                                onAddToPlaylist = { track ->
+                                    playlistTarget = PlaylistTarget.Audio(track)
+                                },
+                                onMoveToVault = { track -> moveAudioToVault(track) },
+                                onMoveToRecycleBin = { track ->
+                                    scope.launch {
+                                        repository.moveAudioToTrash(track)
+                                        showInfo("Moved \"${track.title}\" to Recycle Bin.")
+                                    }
+                                },
+                                onTogglePlayPause = { audioController.togglePlayPause() },
+                                onToggleShuffle = {
+                                    audioController.toggleShuffle()
+                                    showInfo(if (!audioState.isShuffleEnabled) "Shuffle enabled." else "Shuffle off.")
+                                },
+                                onEqualizerClick = { showEqualizerSheet = true },
+                                onSelectSleepTimer = { option ->
+                                    audioController.setSleepTimer(option)
+                                    showInfo(
+                                        if (option.label == "Off") "Sleep timer turned off."
+                                        else "Sleep timer set: ${option.label}",
+                                    )
+                                },
+                            )
+                        }
+
+                        XPlayDestination.VAULT -> {
+                            VaultScreen(
+                                isPinConfigured = userPrefs.vaultPinHash != null && userPrefs.vaultPinSalt != null,
+                                isUnlocked = isVaultUnlocked,
+                                isBusy = isVaultBusy,
+                                vaultItems = vaultItems,
+                                availableVideos = scanState.videos,
+                                availableAudio = scanState.audioTracks,
+                                onSetPin = { pin ->
+                                    val (hash, salt) = vaultManager.hashPin(pin)
+                                    scope.launch {
+                                        repository.updatePrefs {
+                                            it.copy(vaultPinHash = hash, vaultPinSalt = salt)
+                                        }
+                                        onVaultUnlockedChanged(true)
+                                        showInfo("Vault PIN created.")
+                                    }
+                                },
+                                onVerifyPin = { pin ->
+                                    val h = userPrefs.vaultPinHash
+                                    val s = userPrefs.vaultPinSalt
+                                    h != null && s != null && vaultManager.verifyPin(pin, h, s)
+                                },
+                                onUnlocked = { onVaultUnlockedChanged(true) },
+                                onLockNow = {
+                                    onVaultUnlockedChanged(false)
+                                    showInfo("Vault locked.")
+                                },
+                                onLockVideo = { video -> moveVideoToVault(video) },
+                                onLockAudio = { track -> moveAudioToVault(track) },
+                                onPlayVaultItem = { item -> playVaultItem(item) },
+                                onRestoreVaultItem = { item ->
+                                    scope.launch {
+                                        isVaultBusy = true
+                                        val res = vaultManager.restoreToPublicMedia(item)
+                                        isVaultBusy = false
+                                        res.onSuccess {
+                                            repository.rescan()
+                                            showInfo("Restored \"${item.originalDisplayName}\" to library.")
+                                        }.onFailure { err ->
+                                            showInfo(err.localizedMessage ?: "Failed to restore item.")
+                                        }
+                                    }
+                                },
+                                onDeleteVaultItem = { item ->
+                                    scope.launch {
+                                        vaultManager.deletePermanently(item)
+                                        showInfo("Deleted \"${item.originalDisplayName}\" permanently.")
+                                    }
+                                },
+                            )
+                        }
+
+                        XPlayDestination.ME -> {
+                            MeScreen(
+                                scanState = scanState,
+                                onRescanClick = {
+                                    repository.rescan()
+                                    showInfo("Rescanning local MediaStore…")
+                                },
+                                onAction = { action ->
+                                    when (action) {
+                                        MeAction.DOWNLOADS -> overlayRoute = OverlayRoute.Downloads
+                                        MeAction.MP3_CONVERTER -> overlayRoute = OverlayRoute.Mp3Converter
+                                        MeAction.PRIVACY -> selectedDestination = XPlayDestination.VAULT
+                                        MeAction.FILE_TRANSFER -> overlayRoute = OverlayRoute.FileTransfer
+                                        MeAction.MEDIA_MANAGE -> overlayRoute = OverlayRoute.MediaManage
+                                        MeAction.THEME -> showThemeSheet = true
+                                        MeAction.HISTORY -> overlayRoute = OverlayRoute.History
+                                        MeAction.CLEAN -> overlayRoute = OverlayRoute.Clean
+                                        MeAction.PLAYLISTS -> overlayRoute = OverlayRoute.Playlists
+                                        MeAction.SETTINGS -> overlayRoute = OverlayRoute.Settings(SettingsSubRoute.HUB)
+                                        MeAction.RECYCLE_BIN -> overlayRoute = OverlayRoute.RecycleBin
+                                        MeAction.HELP_FEEDBACK -> overlayRoute = OverlayRoute.HelpFeedback
+                                        MeAction.ABOUT -> overlayRoute = OverlayRoute.About
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
 
-                XPlayDestination.VAULT -> VaultPlaceholderScreen()
-
-                XPlayDestination.SETTINGS -> {
-                    SettingsScreen(
-                        prefs = userPrefs,
-                        scanState = scanState,
-                        hasMiniPlayer = audioState.hasActiveItem,
-                        onSetAutoResume = { enabled ->
-                            scope.launch { repository.setAutoResumeEnabled(enabled) }
-                        },
-                        onSetDefaultSpeed = { speed ->
-                            scope.launch { repository.setDefaultPlaybackSpeed(speed) }
-                        },
-                        onSetPreferHardware = { preferHw ->
-                            scope.launch { repository.setPreferHardwareDecoding(preferHw) }
-                        },
-                        onSetAutoEnterPip = { enabled ->
-                            scope.launch { repository.setAutoEnterPip(enabled) }
-                        },
-                        onSetSubtitleStyle = { fontSizeSp, colorHex ->
-                            scope.launch { repository.setSubtitleStyle(fontSizeSp, colorHex) }
-                        },
-                        onVaultPinClick = {
-                            showInfo("PIN setup & encrypted Vault arrive in Milestone 5.")
-                        },
-                        onRescanMedia = {
-                            repository.rescan()
-                            showInfo("Rescanning local MediaStore…")
-                        },
-                        onClearThumbnailCache = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    val loader = Coil.imageLoader(context)
-                                    loader.memoryCache?.clear()
-                                    loader.diskCache?.clear()
-                                }
-                                showInfo("Thumbnail cache cleared.")
-                            }
-                        },
+                // Now-Playing Mini-Player Bar sitting 8.dp above the docked universal bottom bar
+                AnimatedVisibility(
+                    visible = showMiniPlayer,
+                    enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
+                    exit = fadeOut(tween(140, easing = XPlayEaseOutStrong)),
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    FloatingAudioMiniPlayer(
+                        audioState = audioState,
+                        onTogglePlayPause = { audioController.togglePlayPause() },
+                        onNext = { audioController.skipNext() },
+                        onClickBar = { showNowPlayingSheet = true },
                     )
                 }
             }
         }
 
-        // Synced Floating Now-Playing Mini-Player Bar hovering cleanly above the dock
-        AnimatedVisibility(
-            visible = showMiniPlayer,
-            enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
-            exit = fadeOut(tween(140, easing = XPlayEaseOutStrong)),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            FloatingAudioMiniPlayer(
-                audioState = audioState,
-                onTogglePlayPause = { audioController.togglePlayPause() },
-                onNext = { audioController.skipNext() },
-                onClickBar = { selectedDestination = XPlayDestination.MUSIC },
-            )
-        }
+        // Full-screen Me / Settings Sub-screens (docked bar hidden)
+        when (val route = overlayRoute) {
+            OverlayRoute.None -> Unit
 
-        // Floating frosted-glass bottom navigation capsule
-        AnimatedVisibility(
-            visible = activeDetailVideo == null && activePlayerVideo == null && !isInPipMode,
-            enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)) +
-                scaleIn(initialScale = 0.95f, animationSpec = tween(220, easing = XPlayEaseOutStrong)),
-            exit = fadeOut(tween(120, easing = XPlayEaseOutStrong)) +
-                scaleOut(targetScale = 0.95f, animationSpec = tween(140, easing = XPlayEaseOutStrong)),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            FloatingNavCapsule(
-                selectedDestination = selectedDestination,
-                onSelect = { selectedDestination = it },
+            OverlayRoute.Downloads -> DownloadsSubScreen(
+                scanState = scanState,
+                onPlayVideo = { launchVideoPlayer(it) },
+                onPlayAudio = { track, queue ->
+                    ensureNotificationPermission()
+                    audioController.playAudioTrack(track, queue)
+                },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.Mp3Converter -> Mp3ConverterSubScreen(
+                videos = scanState.videos,
+                extractedAudio = scanState.allAudioRaw.filter { it.isExtracted },
+                tasks = extractionTasks,
+                onExtractVideo = { triggerAudioExtraction(it) },
+                onPlayAudio = { track, queue ->
+                    ensureNotificationPermission()
+                    audioController.playAudioTrack(track, queue)
+                },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.FileTransfer -> FileTransferSubScreen(
+                scanState = scanState,
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.MediaManage -> MediaManageSubScreen(
+                folders = scanState.managedFolders,
+                onToggleFolderHidden = { bucketName ->
+                    scope.launch { repository.toggleFolderHidden(bucketName) }
+                },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.History -> HistorySubScreen(
+                history = historyItems,
+                scanState = scanState,
+                onResumeVideo = { launchVideoPlayer(it) },
+                onResumeAudio = { track ->
+                    ensureNotificationPermission()
+                    audioController.playAudioTrack(track, listOf(track))
+                },
+                onDeleteEntry = { key -> scope.launch { repository.deleteHistoryItem(key) } },
+                onClearAll = {
+                    scope.launch {
+                        repository.clearHistory()
+                        showInfo("History cleared.")
+                    }
+                },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.Clean -> CleanSubScreen(
+                scanState = scanState,
+                onMoveVideoToTrash = { video ->
+                    scope.launch {
+                        repository.moveVideoToTrash(video)
+                        showInfo("Moved \"${video.title}\" to Recycle Bin.")
+                    }
+                },
+                onMoveAudioToTrash = { track ->
+                    scope.launch {
+                        repository.moveAudioToTrash(track)
+                        showInfo("Moved \"${track.title}\" to Recycle Bin.")
+                    }
+                },
+                onMessage = { showInfo(it) },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.Playlists -> PlaylistsManagerSubScreen(
+                playlists = playlists,
+                scanState = scanState,
+                onCreatePlaylist = { name ->
+                    scope.launch { repository.createPlaylist(name) }
+                },
+                onRenamePlaylist = { id, name ->
+                    scope.launch { repository.renamePlaylist(id, name) }
+                },
+                onDeletePlaylist = { pl ->
+                    scope.launch { repository.deletePlaylist(pl) }
+                },
+                onAddVideoToPlaylist = { id, video ->
+                    scope.launch {
+                        repository.addVideoToPlaylist(id, video)
+                        showInfo("Added \"${video.title}\" to playlist.")
+                    }
+                },
+                onAddAudioToPlaylist = { id, track ->
+                    scope.launch {
+                        repository.addAudioToPlaylist(id, track)
+                        showInfo("Added \"${track.title}\" to playlist.")
+                    }
+                },
+                onRemoveFromPlaylist = { id, key ->
+                    scope.launch { repository.removeItemFromPlaylist(id, key) }
+                },
+                onPlayVideo = { launchVideoPlayer(it) },
+                onPlayAudio = { track, queue ->
+                    ensureNotificationPermission()
+                    audioController.playAudioTrack(track, queue)
+                },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.RecycleBin -> RecycleBinSubScreen(
+                trashItems = trashItems,
+                onRestore = { item ->
+                    scope.launch {
+                        repository.restoreFromTrash(item.mediaKey)
+                        showInfo("Restored \"${item.title}\".")
+                    }
+                },
+                onDeletePermanently = { item -> permanentlyDeleteTrashItem(item) },
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.HelpFeedback -> HelpFeedbackSubScreen(
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            OverlayRoute.About -> AboutSubScreen(
+                onBack = { overlayRoute = OverlayRoute.None },
+            )
+
+            is OverlayRoute.Settings -> SettingsFlowScreen(
+                route = route.sub,
+                prefs = userPrefs,
+                onNavigate = { nextSub -> overlayRoute = OverlayRoute.Settings(nextSub) },
+                onUpdatePrefs = { transform -> scope.launch { repository.updatePrefs(transform) } },
+                onClearHistory = {
+                    scope.launch {
+                        repository.clearHistory()
+                        showInfo("Watch history cleared.")
+                    }
+                },
+                onOpenMediaManage = { overlayRoute = OverlayRoute.MediaManage },
+                onOpenVault = {
+                    overlayRoute = OverlayRoute.None
+                    selectedDestination = XPlayDestination.VAULT
+                },
+                onResetVaultPin = {
+                    scope.launch {
+                        repository.updatePrefs { it.copy(vaultPinHash = null, vaultPinSalt = null) }
+                        onVaultUnlockedChanged(false)
+                    }
+                },
+                onOpenClean = { overlayRoute = OverlayRoute.Clean },
+                onOpenRecycleBin = { overlayRoute = OverlayRoute.RecycleBin },
+                onOpenAbout = { overlayRoute = OverlayRoute.About },
+                onPickExportFolder = { exportFolderLauncher.launch(null) },
+                onBack = { overlayRoute = OverlayRoute.None },
             )
         }
 
@@ -571,12 +1058,8 @@ private fun XPlayRootShell(
                     folders = scanState.videoFolders,
                     onDismiss = { activeDetailVideo = null },
                     onPlayVideo = { target -> launchVideoPlayer(target, startInPip = false) },
-                    onExtractMp3 = {
-                        showInfo("One-tap MP4-to-MP3 extraction arrives in Milestone 5.")
-                    },
-                    onMoveToVault = {
-                        showInfo("PIN-locked Private Vault arrives in Milestone 5.")
-                    },
+                    onExtractMp3 = { triggerAudioExtraction(freshVideo) },
+                    onMoveToVault = { moveVideoToVault(freshVideo) },
                     onQuickMenu = { item -> quickMenuVideo = item },
                 )
             }
@@ -590,6 +1073,11 @@ private fun XPlayRootShell(
         ) {
             activePlayerVideo?.let { video ->
                 val freshVideo = scanState.videos.firstOrNull { it.mediaKey == video.mediaKey } ?: video
+                val nextFolderVideo = remember(freshVideo, scanState.videos) {
+                    val folderList = scanState.videos.filter { it.bucketId == freshVideo.bucketId }
+                    val idx = folderList.indexOfFirst { it.mediaKey == freshVideo.mediaKey }
+                    if (idx >= 0 && idx + 1 < folderList.size) folderList[idx + 1] else null
+                }
                 FullScreenVideoPlayer(
                     video = freshVideo,
                     repository = repository,
@@ -606,6 +1094,11 @@ private fun XPlayRootShell(
                         enterPipOnLaunch = false
                         showInfo("Switched \"${freshVideo.title}\" to background audio.")
                     },
+                    onPlayNextVideo = if (nextFolderVideo != null) {
+                        { launchVideoPlayer(nextFolderVideo, startInPip = false) }
+                    } else {
+                        null
+                    },
                     onDismiss = {
                         activePlayerVideo = null
                         enterPipOnLaunch = false
@@ -614,77 +1107,97 @@ private fun XPlayRootShell(
             }
         }
 
-        // Dark obsidian snackbar positioned cleanly above mini-player & floating dock
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(
-                    bottom = when {
-                        showMiniPlayer -> 164.dp
-                        activeDetailVideo == null && activePlayerVideo == null -> 88.dp
-                        else -> 20.dp
-                    },
-                ),
-        ) { data ->
-            Snackbar(
-                containerColor = SurfaceGlassSheet,
-                contentColor = PrimaryWhite,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.border(1.dp, BorderGlass, RoundedCornerShape(14.dp)),
-            ) {
-                Text(
-                    text = data.visuals.message,
-                    fontSize = 13.sp,
-                )
-            }
-        }
-
-        // Home card "..." Quick Menu Bottom Sheet
+        // Home card "..." Quick Menu Bottom Sheet (5 real actions)
         quickMenuVideo?.let { video ->
             QuickMenuSheet(
                 video = video,
                 onDismiss = { quickMenuVideo = null },
-                onExtractMp3 = {
-                    showInfo("One-tap MP4-to-MP3 extraction arrives in Milestone 5.")
-                },
-                onMoveToVault = {
-                    showInfo("PIN-locked Private Vault arrives in Milestone 5.")
-                },
-                onAddToPlaylist = {
-                    playlistTargetVideo = video
-                },
-                onShowInfo = {
-                    activeDetailVideo = video
+                onExtractMp3 = { triggerAudioExtraction(video) },
+                onMoveToVault = { moveVideoToVault(video) },
+                onAddToPlaylist = { playlistTarget = PlaylistTarget.Video(video) },
+                onShowInfo = { activeDetailVideo = video },
+                onMoveToRecycleBin = {
+                    scope.launch {
+                        repository.moveVideoToTrash(video)
+                        showInfo("Moved \"${video.title}\" to Recycle Bin.")
+                    }
                 },
             )
         }
 
-        // Real Room Playlist picker & creator sheet
-        playlistTargetVideo?.let { video ->
+        // Shared Add to Playlist Sheet (Videos & Audio)
+        playlistTarget?.let { target ->
+            val title = when (target) {
+                is PlaylistTarget.Video -> target.item.title
+                is PlaylistTarget.Audio -> target.item.title
+            }
             AddToPlaylistSheet(
-                video = video,
+                targetTitle = title,
                 playlists = playlists,
-                onDismiss = { playlistTargetVideo = null },
+                onDismiss = { playlistTarget = null },
                 onCreateAndAdd = { name ->
                     scope.launch {
                         val id = repository.createPlaylist(name)
                         if (id > 0L) {
-                            repository.addVideoToPlaylist(id, video)
+                            when (target) {
+                                is PlaylistTarget.Video -> repository.addVideoToPlaylist(id, target.item)
+                                is PlaylistTarget.Audio -> repository.addAudioToPlaylist(id, target.item)
+                            }
                             showInfo("Added to \"$name\".")
                         }
                     }
                 },
                 onAddToExisting = { playlistId ->
                     scope.launch {
-                        repository.addVideoToPlaylist(playlistId, video)
-                        val name = playlists.firstOrNull { it.playlist.id == playlistId }?.playlist?.name
-                            ?: "playlist"
+                        when (target) {
+                            is PlaylistTarget.Video -> repository.addVideoToPlaylist(playlistId, target.item)
+                            is PlaylistTarget.Audio -> repository.addAudioToPlaylist(playlistId, target.item)
+                        }
+                        val name = playlists.firstOrNull { it.playlist.id == playlistId }?.playlist?.name ?: "playlist"
                         showInfo("Added to \"$name\".")
                     }
                 },
+            )
+        }
+
+        // Real 5-band Equalizer & Bass Boost Sheet
+        if (showEqualizerSheet) {
+            AudioEqualizerSheet(
+                eqState = eqState,
+                onToggleEnabled = { equalizerManager.setEnabled(it) },
+                onSelectPreset = { equalizerManager.applyPreset(it) },
+                onBandChange = { idx, frac -> equalizerManager.setBandLevel(idx, frac) },
+                onBassBoostChange = { equalizerManager.setBassBoost(it) },
+                onDismiss = { showEqualizerSheet = false },
+            )
+        }
+
+        // Expanded Now-Playing Audio Sheet (Seek, Repeat/Shuffle, Speed, Queue)
+        if (showNowPlayingSheet) {
+            ExpandedNowPlayingSheet(
+                audioState = audioState,
+                onSeekTo = { audioController.seekTo(it) },
+                onTogglePlayPause = { audioController.togglePlayPause() },
+                onSkipPrevious = { audioController.skipPrevious() },
+                onSkipNext = { audioController.skipNext() },
+                onToggleShuffle = { audioController.toggleShuffle() },
+                onToggleRepeat = { audioController.toggleRepeatMode() },
+                onSetSpeed = { audioController.setPlaybackSpeed(it) },
+                onSelectQueueIndex = { audioController.jumpToQueueIndex(it) },
+                onOpenEqualizer = {
+                    showNowPlayingSheet = false
+                    showEqualizerSheet = true
+                },
+                onDismiss = { showNowPlayingSheet = false },
+            )
+        }
+
+        // Live Theme & Appearance Picker Sheet
+        if (showThemeSheet) {
+            ThemePickerSheet(
+                prefs = userPrefs,
+                onUpdatePrefs = { transform -> scope.launch { repository.updatePrefs(transform) } },
+                onDismiss = { showThemeSheet = false },
             )
         }
     }

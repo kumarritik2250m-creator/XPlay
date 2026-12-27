@@ -35,17 +35,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.PlaylistAdd
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,7 +73,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -91,48 +92,48 @@ import coil.request.SuccessResult
 import com.xplay.media.data.db.PlaylistWithItems
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
-import com.xplay.media.ui.theme.AccentRed
-import com.xplay.media.ui.theme.BorderDockBottom
-import com.xplay.media.ui.theme.BorderDockTop
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.CanvasDetail
 import com.xplay.media.ui.theme.DividerSubtle
-import com.xplay.media.ui.theme.DockBottomScrimEnd
+import com.xplay.media.ui.theme.MatteBar
+import com.xplay.media.ui.theme.MatteHairline
+import com.xplay.media.ui.theme.MatteNavInactive
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.ProgressTrack
 import com.xplay.media.ui.theme.SurfaceGlassBadge
 import com.xplay.media.ui.theme.SurfaceGlassControl
-import com.xplay.media.ui.theme.SurfaceGlassDock
 import com.xplay.media.ui.theme.SurfaceGlassOverlay
 import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.SurfaceGlassSubtle
 import com.xplay.media.ui.theme.TextMuted
-import com.xplay.media.ui.theme.TextNavInactive
 import com.xplay.media.ui.theme.TextSecondary
+import com.xplay.media.ui.theme.XPlayThemeValues
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Primary app destinations shown in the floating bottom navigation capsule.
+ * Primary app destinations shown in the universal flat matte bottom navigation bar.
  */
 enum class XPlayDestination(
     val label: String,
     val icon: ImageVector,
+    val activeIcon: ImageVector = icon,
 ) {
     VIDEOS("Videos", Icons.Outlined.SmartDisplay),
     MUSIC("Music", Icons.Outlined.MusicNote),
     VAULT("Vault", Icons.Outlined.Lock),
-    SETTINGS("Settings", Icons.Outlined.Settings),
+    ME("Me", Icons.Outlined.Person, Icons.Rounded.Person),
 }
 
 /**
- * Crisp white XPlay wordmark with signature raised #E50914 dot.
+ * Crisp white XPlay wordmark with signature raised accent dot.
  */
 @Composable
 fun XPlayWordmark(modifier: Modifier = Modifier) {
+    val accent = XPlayThemeValues.tokens.accent
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -148,7 +149,7 @@ fun XPlayWordmark(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .offset(x = 2.dp, y = (-7).dp)
                 .size(6.dp)
-                .background(AccentRed, CircleShape),
+                .background(accent, CircleShape),
         )
     }
 }
@@ -277,6 +278,7 @@ fun FolderDropdownPill(
             )
         }
 
+        val accent = XPlayThemeValues.tokens.accent
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
@@ -288,7 +290,7 @@ fun FolderDropdownPill(
                 text = {
                     Text(
                         text = allLabel,
-                        color = if (selectedFolderId == null) AccentRed else PrimaryWhite,
+                        color = if (selectedFolderId == null) accent else PrimaryWhite,
                         fontSize = 13.sp,
                         fontWeight = if (selectedFolderId == null) FontWeight.SemiBold else FontWeight.Normal,
                     )
@@ -298,7 +300,7 @@ fun FolderDropdownPill(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = AccentRed,
+                            tint = accent,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -320,7 +322,7 @@ fun FolderDropdownPill(
                         Column {
                             Text(
                                 text = folder.bucketName,
-                                color = if (isSelected) AccentRed else PrimaryWhite,
+                                color = if (isSelected) accent else PrimaryWhite,
                                 fontSize = 13.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
@@ -338,7 +340,7 @@ fun FolderDropdownPill(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = AccentRed,
+                                tint = accent,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -368,8 +370,10 @@ fun VideoCarouselCard(
     cardWidth: Dp = 176.dp,
     insetProgressBar: Boolean = true,
     showQuickMenu: Boolean = true,
+    showTitle: Boolean = true,
 ) {
     val context = LocalContext.current
+    val accent = XPlayThemeValues.tokens.accent
     val cardInteraction = remember { MutableInteractionSource() }
     val menuInteraction = remember { MutableInteractionSource() }
     val progress = video.progressFraction.coerceIn(0f, 1f)
@@ -466,7 +470,7 @@ fun VideoCarouselCard(
                                 .fillMaxHeight()
                                 .fillMaxWidth(progress.coerceAtLeast(0.05f))
                                 .clip(CircleShape)
-                                .background(AccentRed),
+                                .background(accent),
                         )
                     }
                 } else {
@@ -481,7 +485,7 @@ fun VideoCarouselCard(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(progress.coerceAtLeast(0.05f))
-                                .background(AccentRed),
+                                .background(accent),
                         )
                     }
                 }
@@ -490,16 +494,17 @@ fun VideoCarouselCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = video.title,
-            color = PrimaryWhite,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        Spacer(modifier = Modifier.height(2.dp))
+        if (showTitle) {
+            Text(
+                text = video.title,
+                color = PrimaryWhite,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+        }
 
         Text(
             text = "${video.formattedSize} · ${video.formattedDuration}",
@@ -639,113 +644,79 @@ private fun MosaicCell(uri: String?, modifier: Modifier = Modifier) {
 }
 
 /**
- * Floating smoked-obsidian bottom navigation capsule matching design_refs/04_music_screen.png.
- * Includes a non-blocking ~110dp vertical gradient scrim behind the dock so scrolling items fade
- * cleanly beneath the capsule without intercepting taps.
+ * Universal edge-to-edge flat matte bottom navigation bar matching design_refs/05_me_screen.png.
+ * Solid #111116 surface extends seamlessly behind the system gesture bar with a crisp 1.dp
+ * #1C1C22 top hairline divider. No pill, no side margins, no blur, no shadow.
  */
 @Composable
-fun FloatingNavCapsule(
+fun XPlayBottomBar(
     selectedDestination: XPlayDestination,
     onSelect: (XPlayDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.BottomCenter,
+    val accent = XPlayThemeValues.tokens.accent
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MatteBar),
     ) {
-        // Non-blocking vertical gradient scrim behind the bottom dock zone
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(110.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.55f to DockBottomScrimEnd.copy(alpha = 0.65f),
-                        1.0f to DockBottomScrimEnd,
-                    ),
-                ),
-        )
-
-        Box(
+        HorizontalDivider(thickness = 1.dp, color = MatteHairline)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
+                .height(60.dp)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 420.dp)
-                    .shadow(
-                        elevation = 16.dp,
-                        shape = RoundedCornerShape(36.dp),
-                        ambientColor = Color.Black.copy(alpha = 0.72f),
-                        spotColor = Color.Black.copy(alpha = 0.72f),
-                    )
-                    .clip(RoundedCornerShape(36.dp))
-                    .background(SurfaceGlassDock)
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(BorderDockTop, BorderDockBottom),
+            XPlayDestination.entries.forEach { destination ->
+                val isSelected = destination == selectedDestination
+                val interactionSource = remember { MutableInteractionSource() }
+                val tint by animateColorAsState(
+                    targetValue = if (isSelected) PrimaryWhite else MatteNavInactive,
+                    animationSpec = tween(160, easing = XPlayEaseOutStrong),
+                    label = "navTint",
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pressScale(interactionSource, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = { onSelect(destination) },
                         ),
-                        shape = RoundedCornerShape(36.dp),
-                    )
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                XPlayDestination.entries.forEach { destination ->
-                    val isSelected = destination == selectedDestination
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val tint by animateColorAsState(
-                        targetValue = if (isSelected) PrimaryWhite else TextNavInactive,
-                        animationSpec = tween(180, easing = XPlayEaseOutStrong),
-                        label = "navTint",
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) destination.activeIcon else destination.icon,
+                        contentDescription = destination.label,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
                     )
 
-                    Column(
+                    Spacer(modifier = Modifier.height(3.dp))
+
+                    Text(
+                        text = destination.label,
+                        color = tint,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+
+                    Spacer(modifier = Modifier.height(3.dp))
+
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp)
-                            .pressScale(interactionSource, pressedScale = 0.93f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = { onSelect(destination) },
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = destination.icon,
-                            contentDescription = destination.label,
-                            tint = tint,
-                            modifier = Modifier.size(21.dp),
-                        )
-
-                        Spacer(modifier = Modifier.height(3.dp))
-
-                        Text(
-                            text = destination.label,
-                            color = tint,
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-
-                        Spacer(modifier = Modifier.height(3.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) AccentRed else Color.Transparent),
-                        )
-                    }
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) accent else Color.Transparent),
+                    )
                 }
             }
         }
@@ -880,6 +851,7 @@ fun QuickMenuSheet(
     onMoveToVault: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShowInfo: () -> Unit,
+    onMoveToRecycleBin: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -978,6 +950,15 @@ fun QuickMenuSheet(
                     onShowInfo()
                 },
             )
+            QuickActionRow(
+                icon = Icons.Outlined.DeleteOutline,
+                label = "Move to Recycle Bin",
+                subtitle = "Hide from library until restored or deleted",
+                onClick = {
+                    onDismiss()
+                    onMoveToRecycleBin()
+                },
+            )
         }
     }
 }
@@ -1042,12 +1023,13 @@ private fun QuickActionRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddToPlaylistSheet(
-    video: VideoItem,
+    targetTitle: String,
     playlists: List<PlaylistWithItems>,
     onDismiss: () -> Unit,
     onCreateAndAdd: (String) -> Unit,
     onAddToExisting: (Long) -> Unit,
 ) {
+    val accent = XPlayThemeValues.tokens.accent
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var newName by remember { mutableStateOf("") }
 
@@ -1072,7 +1054,7 @@ fun AddToPlaylistSheet(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = video.title,
+                text = targetTitle,
                 color = TextMuted,
                 fontSize = 12.5.sp,
                 maxLines = 1,
@@ -1094,7 +1076,7 @@ fun AddToPlaylistSheet(
                         unfocusedBorderColor = BorderGlassControl,
                         focusedTextColor = PrimaryWhite,
                         unfocusedTextColor = PrimaryWhite,
-                        cursorColor = AccentRed,
+                        cursorColor = accent,
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),

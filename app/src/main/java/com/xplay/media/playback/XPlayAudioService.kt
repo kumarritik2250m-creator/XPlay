@@ -13,30 +13,39 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.xplay.media.MainActivity
+import com.xplay.media.XPlayApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * Foreground Media3 MediaSessionService powering background Music & Video-as-Audio playback.
- * Handles:
- * - Rich lock-screen & notification controls (via Media3 DefaultMediaNotificationProvider)
- * - Automatic audio focus handling
- * - Auto-pause when headphones / Bluetooth disconnect (setHandleAudioBecomingNoisy)
- * - Shared Sleep Timer auto-pause (timed countdown + End of track)
+ * Attaches AudioEqualizerManager directly to the live ExoPlayer audioSessionId and honors
+ * UserPrefs.pauseOnHeadphoneUnplug.
  */
 @OptIn(UnstableApi::class)
 class XPlayAudioService : MediaSessionService() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
 
     override fun onCreate() {
         super.onCreate()
+        val app = application as XPlayApp
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val exoPlayer = ExoPlayer.Builder(this, XPlayRenderersFactory.create(this, preferHardware = false))
+        val exoPlayer = ExoPlayer.Builder(
+            this,
+            XPlayRenderersFactory.create(this, decoderMode = "FFMPEG"),
+        )
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -51,6 +60,10 @@ class XPlayAudioService : MediaSessionService() {
                 }
             }
 
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                app.equalizerManager.attachToSession(audioSessionId)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     if (SleepTimerManager.onTrackEnded()) {
@@ -59,6 +72,18 @@ class XPlayAudioService : MediaSessionService() {
                 }
             }
         })
+
+        // Attach EQ immediately if session ID already assigned
+        if (exoPlayer.audioSessionId > 0) {
+            app.equalizerManager.attachToSession(exoPlayer.audioSessionId)
+        }
+
+        // Reactively honor pauseOnHeadphoneUnplug from Room UserPrefs
+        serviceScope.launch {
+            app.mediaRepository.userPrefs.collectLatest { prefs ->
+                exoPlayer.setHandleAudioBecomingNoisy(prefs?.pauseOnHeadphoneUnplug ?: true)
+            }
+        }
 
         SleepTimerManager.attachExpireCallback {
             exoPlayer.pause()
@@ -99,6 +124,8 @@ class XPlayAudioService : MediaSessionService() {
 
     override fun onDestroy() {
         SleepTimerManager.attachExpireCallback(null)
+        serviceScope.cancel()
+        (application as XPlayApp).equalizerManager.release()
         mediaSession?.run {
             player.release()
             release()

@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -23,6 +24,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class QueueEntry(
+    val index: Int,
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+    val artworkUri: String?,
+)
+
 data class AudioPlaybackUiState(
     val hasActiveItem: Boolean = false,
     val mediaId: String = "",
@@ -36,14 +45,18 @@ data class AudioPlaybackUiState(
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
     val isShuffleEnabled: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val playbackSpeed: Float = 1.0f,
+    val currentIndex: Int = 0,
+    val queue: List<QueueEntry> = emptyList(),
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
 /**
- * Singleton MediaController bridge connecting XPlay UI (Home Headphones button,
- * Player "Play as Audio", and Music tab mini-player) to XPlayAudioService.
+ * Singleton MediaController bridge connecting XPlay UI to XPlayAudioService.
+ * Supports play queue, Play Next, Repeat/Shuffle, Playback Speed, Seek, and Sleep Timer.
  */
 class AudioPlaybackController(private val appContext: Context) {
 
@@ -77,6 +90,14 @@ class AudioPlaybackController(private val appContext: Context) {
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            syncFromController()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            syncFromController()
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
             syncFromController()
         }
     }
@@ -117,35 +138,62 @@ class AudioPlaybackController(private val appContext: Context) {
         )
     }
 
+    private fun AudioItem.toMediaItem(): MediaItem {
+        val artworkUri = if (albumId > 0L) {
+            Uri.parse("content://media/external/audio/albumart/$albumId")
+        } else {
+            null
+        }
+        return MediaItem.Builder()
+            .setMediaId(mediaKey)
+            .setUri(Uri.parse(contentUri))
+            .setMimeType(mimeType.ifBlank { null })
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setArtworkUri(artworkUri)
+                    .build(),
+            )
+            .build()
+    }
+
     fun playAudioTrack(selected: AudioItem, queue: List<AudioItem>) {
         val effectiveQueue = queue.ifEmpty { listOf(selected) }
         val startIndex = effectiveQueue.indexOfFirst { it.mediaKey == selected.mediaKey }.coerceAtLeast(0)
-        val mediaItems = effectiveQueue.map { track ->
-            val artworkUri = if (track.albumId > 0L) {
-                Uri.parse("content://media/external/audio/albumart/${track.albumId}")
-            } else {
-                null
-            }
-            MediaItem.Builder()
-                .setMediaId(track.mediaKey)
-                .setUri(Uri.parse(track.contentUri))
-                .setMimeType(track.mimeType.ifBlank { null })
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(track.title)
-                        .setArtist(track.artist)
-                        .setAlbumTitle(track.album)
-                        .setArtworkUri(artworkUri)
-                        .build(),
-                )
-                .build()
-        }
+        val mediaItems = effectiveQueue.map { it.toMediaItem() }
 
         ensureConnected { ctrl ->
             ctrl.setMediaItems(mediaItems, startIndex, 0L)
             ctrl.prepare()
             ctrl.play()
             syncFromController()
+        }
+    }
+
+    fun playNextInQueue(track: AudioItem) {
+        val mediaItem = track.toMediaItem()
+        ensureConnected { ctrl ->
+            if (ctrl.mediaItemCount == 0) {
+                ctrl.setMediaItem(mediaItem)
+                ctrl.prepare()
+                ctrl.play()
+            } else {
+                val insertIndex = (ctrl.currentMediaItemIndex + 1).coerceAtMost(ctrl.mediaItemCount)
+                ctrl.addMediaItem(insertIndex, mediaItem)
+            }
+            syncFromController()
+        }
+    }
+
+    fun jumpToQueueIndex(index: Int) {
+        controller?.let { ctrl ->
+            if (index in 0 until ctrl.mediaItemCount) {
+                ctrl.seekToDefaultPosition(index)
+                ctrl.play()
+                syncFromController()
+            }
         }
     }
 
@@ -193,6 +241,30 @@ class AudioPlaybackController(private val appContext: Context) {
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
     }
 
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        controller?.playbackParameters = PlaybackParameters(clamped)
+        _state.update { it.copy(playbackSpeed = clamped) }
+    }
+
+    fun toggleShuffle() {
+        ensureConnected { ctrl ->
+            ctrl.shuffleModeEnabled = !ctrl.shuffleModeEnabled
+            syncFromController()
+        }
+    }
+
+    fun toggleRepeatMode() {
+        ensureConnected { ctrl ->
+            ctrl.repeatMode = when (ctrl.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            syncFromController()
+        }
+    }
+
     fun stopAndClear() {
         SleepTimerManager.cancel()
         controller?.let { ctrl ->
@@ -205,13 +277,6 @@ class AudioPlaybackController(private val appContext: Context) {
 
     fun setSleepTimer(option: SleepTimerOption) {
         SleepTimerManager.start(option)
-    }
-
-    fun toggleShuffle() {
-        ensureConnected { ctrl ->
-            ctrl.shuffleModeEnabled = !ctrl.shuffleModeEnabled
-            syncFromController()
-        }
     }
 
     private fun startProgressPolling() {
@@ -233,8 +298,26 @@ class AudioPlaybackController(private val appContext: Context) {
         val ctrl = controller ?: return
         val item = ctrl.currentMediaItem
         if (item == null || ctrl.mediaItemCount == 0) {
-            _state.value = AudioPlaybackUiState(isShuffleEnabled = ctrl.shuffleModeEnabled)
+            _state.value = AudioPlaybackUiState(
+                isShuffleEnabled = ctrl.shuffleModeEnabled,
+                repeatMode = ctrl.repeatMode,
+            )
             return
+        }
+        val queueSnapshot = buildList {
+            for (i in 0 until ctrl.mediaItemCount) {
+                val mi = ctrl.getMediaItemAt(i)
+                val md = mi.mediaMetadata
+                add(
+                    QueueEntry(
+                        index = i,
+                        mediaId = mi.mediaId,
+                        title = md.title?.toString().orEmpty().ifBlank { "Track ${i + 1}" },
+                        artist = md.artist?.toString().orEmpty(),
+                        artworkUri = md.artworkUri?.toString(),
+                    ),
+                )
+            }
         }
         val meta = item.mediaMetadata
         _state.value = AudioPlaybackUiState(
@@ -250,6 +333,10 @@ class AudioPlaybackController(private val appContext: Context) {
             hasNext = ctrl.hasNextMediaItem(),
             hasPrevious = ctrl.hasPreviousMediaItem(),
             isShuffleEnabled = ctrl.shuffleModeEnabled,
+            repeatMode = ctrl.repeatMode,
+            playbackSpeed = ctrl.playbackParameters.speed,
+            currentIndex = ctrl.currentMediaItemIndex,
+            queue = queueSnapshot,
         )
     }
 }

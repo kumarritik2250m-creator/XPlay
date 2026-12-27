@@ -20,7 +20,7 @@ import androidx.room.Relation
 )
 data class MediaMetadataEntity(
     @PrimaryKey
-    val mediaKey: String, // e.g., "VIDEO:12345" or "AUDIO:67890"
+    val mediaKey: String,
     val mediaStoreId: Long,
     val mediaType: String, // "VIDEO" or "AUDIO"
     val contentUri: String,
@@ -44,7 +44,7 @@ data class MediaMetadataEntity(
 )
 
 /**
- * Tracks real auto-resume playback progress and watch history per media item.
+ * Tracks real auto-resume playback progress and watch/listen history per media item.
  */
 @Entity(
     tableName = "playback_progress",
@@ -73,7 +73,7 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0L,
     val name: String,
-    val mediaType: String, // "VIDEO" or "AUDIO"
+    val mediaType: String, // "VIDEO", "AUDIO", or "MIXED"
     val createdAtMs: Long,
     val updatedAtMs: Long,
 )
@@ -141,23 +141,95 @@ data class VaultItemEntity(
 )
 
 /**
- * Singleton row storing persistent XPlay preferences (id = 1).
+ * Soft-deleted Recycle Bin entry hiding trashed local items from Home/Music
+ * until restored or permanently deleted from device storage.
+ */
+@Entity(
+    tableName = "trash_items",
+    indices = [Index(value = ["trashedAtMs"])],
+)
+data class TrashItemEntity(
+    @PrimaryKey
+    val mediaKey: String,
+    val mediaStoreId: Long,
+    val mediaType: String, // "VIDEO" or "AUDIO"
+    val contentUri: String,
+    val displayName: String,
+    val title: String,
+    val artist: String = "",
+    val bucketName: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mimeType: String,
+    val trashedAtMs: Long,
+)
+
+/**
+ * Singleton row storing all persistent XPlay production preferences (id = 1).
  */
 @Entity(tableName = "user_prefs")
 data class UserPrefsEntity(
     @PrimaryKey
     val id: Int = 1,
-    val autoResumeEnabled: Boolean = true,
-    val defaultPlaybackSpeed: Float = 1.0f,
-    val autoEnterPip: Boolean = true,
-    val defaultAspectMode: String = "FIT",
-    val preferHardwareDecoding: Boolean = false,
+    // Theme
+    val themeSurfaceMode: String = "PITCH_BLACK", // PITCH_BLACK, OBSIDIAN
+    val themeAccentKey: String = "CRIMSON",       // CRIMSON, AMBER, EMERALD, ICE_BLUE
+    val listDensity: String = "COMFORTABLE",      // COMFORTABLE, COMPACT
+    // General
+    val appLanguage: String = "SYSTEM",           // SYSTEM, EN, HI
+    val hideHistory: Boolean = false,
+    val receiveNotifications: Boolean = true,
+    // Video Display (07_video_settings.png)
+    val showVideoName: Boolean = true,
+    val videoOrientationMode: String = "AUTO",    // AUTO, LANDSCAPE, PORTRAIT, SENSOR
+    val keepOrientationLocked: Boolean = false,
+    val fixedScreenRatioEnabled: Boolean = false,
+    val fixedScreenRatioMode: String = "FIT",     // FIT, FILL, STRETCH, RATIO_16_9, RATIO_4_3
+    val displayBatteryAndTime: Boolean = false,
+    // Video Playback (07_video_settings.png)
+    val subtitleCustomizationEnabled: Boolean = true,
     val subtitleFontSizeSp: Float = 18f,
     val subtitleColorHex: String = "#FFFFFF",
+    val autoResumeEnabled: Boolean = true,
+    val gestureOperationEnabled: Boolean = true,
+    val continuousPlayEnabled: Boolean = true,
+    val autoEnterPip: Boolean = false,
+    val doubleTapSeekEnabled: Boolean = true,
+    val doubleTapSeekSeconds: Int = 10,
+    val longPressSpeedEnabled: Boolean = true,
+    val longPressPlaybackSpeed: Float = 2.0f,
+    val longPressVibration: Boolean = true,
+    val zoomAndPanEnabled: Boolean = true,
+    val decoderMode: String = "FFMPEG",           // AUTO, HARDWARE, FFMPEG
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val defaultAspectMode: String = "FIT",
+    val preferHardwareDecoding: Boolean = false,
+    // Audio
+    val audioFormatFilter: String = "ALL",        // ALL, MP3, M4A, FLAC, WAV
+    val ignoreShortAudioSeconds: Int = 0,         // 0, 30, 60
+    val ignoreNoMediaFolders: Boolean = true,
+    val pauseOnHeadphoneUnplug: Boolean = true,
     val sleepTimerDefaultMinutes: Int = 30,
+    // Downloads / Export
+    val exportFolderUri: String? = null,
+    val exportFolderDisplay: String = "Music/XPlay",
+    val maxConcurrentTasks: Int = 3,
+    val downloadWifiOnly: Boolean = true,
+    // Media Manage (hidden folder bucket names separated by \n)
+    val hiddenFoldersSerialized: String = "",
+    // Privacy & Vault
     val vaultPinHash: String? = null,
     val vaultPinSalt: String? = null,
     val vaultAutoLockOnBackground: Boolean = true,
     val lastSelectedFolderId: String? = null,
     val updatedAtMs: Long = 0L,
-)
+) {
+    val hiddenFolderSet: Set<String>
+        get() = hiddenFoldersSerialized
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+}

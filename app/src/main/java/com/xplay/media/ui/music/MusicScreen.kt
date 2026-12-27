@@ -46,11 +46,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
@@ -108,12 +112,10 @@ import com.xplay.media.ui.components.GlassCircleButton
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.AccentRed
 import com.xplay.media.ui.theme.BorderGlass
 import com.xplay.media.ui.theme.BorderGlassBadge
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.BorderGlassMiniPlayer
-import com.xplay.media.ui.theme.CanvasHome
 import com.xplay.media.ui.theme.DividerSubtle
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.OnWhiteMuted
@@ -128,6 +130,7 @@ import com.xplay.media.ui.theme.SurfaceTrackActive
 import com.xplay.media.ui.theme.TextMetadata
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
+import com.xplay.media.ui.theme.XPlayThemeValues
 
 private enum class MusicSubTab(val label: String) {
     TRACKS("Tracks"),
@@ -159,6 +162,10 @@ fun MusicScreen(
     sleepTimerState: SleepTimerState,
     onRequestPermission: () -> Unit,
     onPlayTrack: (AudioItem, List<AudioItem>) -> Unit,
+    onPlayNext: (AudioItem) -> Unit,
+    onAddToPlaylist: (AudioItem) -> Unit,
+    onMoveToVault: (AudioItem) -> Unit,
+    onMoveToRecycleBin: (AudioItem) -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleShuffle: () -> Unit,
     onEqualizerClick: () -> Unit,
@@ -166,6 +173,7 @@ fun MusicScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val canvas = XPlayThemeValues.tokens.canvas
     var selectedTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
     var selectedFolder by remember { mutableStateOf<String?>(null) } // null = All Audio
     var openedArtistName by remember { mutableStateOf<String?>(null) }
@@ -223,8 +231,8 @@ fun MusicScreen(
     val isFeaturedActive = featuredTrack != null && audioState.mediaId == featuredTrack.mediaKey
     val isFeaturedPlaying = isFeaturedActive && audioState.isPlaying
 
-    // Mandatory scroll clearance so bottom rows never hide behind mini-player or dock
-    val bottomClearance = if (audioState.hasActiveItem) 185.dp else 110.dp
+    // Scroll clearance above the docked mini-player (Scaffold already clears bottom bar)
+    val bottomClearance = if (audioState.hasActiveItem) 84.dp else 20.dp
 
     BackHandler(enabled = !showSearchOverlay && (openedArtistName != null || openedAlbumKey != null)) {
         openedArtistName = null
@@ -234,7 +242,7 @@ fun MusicScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(CanvasHome),
+            .background(canvas),
     ) {
         val heroHeight = (maxHeight * 0.36f).coerceIn(290.dp, 360.dp)
 
@@ -429,9 +437,6 @@ fun MusicScreen(
                     }
                 }
 
-                item(key = "music_nav_inset") {
-                    Spacer(modifier = Modifier.navigationBarsPadding())
-                }
             }
         }
 
@@ -470,9 +475,12 @@ fun MusicScreen(
         AudioQuickMenuSheet(
             track = track,
             onDismiss = { quickMenuTrack = null },
-            onPlayNow = { onPlayTrack(track, folderFilteredTracks) },
+            onPlayNext = { onPlayNext(track) },
+            onAddToPlaylist = { onAddToPlaylist(track) },
+            onMoveToVault = { onMoveToVault(track) },
             onShare = { shareAudio(context, track) },
             onShowInfo = { infoTrack = track },
+            onMoveToRecycleBin = { onMoveToRecycleBin(track) },
         )
     }
 
@@ -552,7 +560,7 @@ private fun MusicHeroSection(
                     Brush.verticalGradient(
                         0.0f to Color(0xFF1D222B),
                         0.55f to Color(0xFF121318),
-                        1.0f to CanvasHome,
+                        1.0f to XPlayThemeValues.tokens.canvas,
                     ),
                 ),
         )
@@ -589,7 +597,7 @@ private fun MusicHeroSection(
                         0.32f to Color(0x3009090B),
                         0.60f to Color(0xBC09090B),
                         0.84f to Color(0xF009090B),
-                        1.0f to CanvasHome,
+                        1.0f to XPlayThemeValues.tokens.canvas,
                     ),
                 ),
         )
@@ -657,13 +665,13 @@ private fun MusicHeroSection(
             ) {
                 AnimatedEqualizerBars(
                     isPlaying = isPlaying,
-                    color = AccentRed,
+                    color = XPlayThemeValues.tokens.accent,
                     barWidth = 2.5.dp,
                     maxHeight = 11.dp,
                 )
                 Text(
                     text = statusText,
-                    color = AccentRed,
+                    color = XPlayThemeValues.tokens.accent,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -759,7 +767,7 @@ private fun MusicHeroSection(
                     iconSize = 20.dp,
                     containerColor = if (isShuffleEnabled) SurfaceGlassControl else SurfaceGlassControl,
                     borderColor = if (isShuffleEnabled) PrimaryWhite.copy(alpha = 0.45f) else BorderGlassControl,
-                    iconTint = if (isShuffleEnabled) AccentRed else PrimaryWhite,
+                    iconTint = if (isShuffleEnabled) XPlayThemeValues.tokens.accent else PrimaryWhite,
                 )
                 GlassCircleButton(
                     icon = Icons.Outlined.Tune,
@@ -849,7 +857,7 @@ private fun MusicTabsAndFilterRow(
                             .width(indicatorWidth)
                             .height(2.dp)
                             .clip(CircleShape)
-                            .background(AccentRed),
+                            .background(XPlayThemeValues.tokens.accent),
                     )
                 }
             }
@@ -903,13 +911,13 @@ private fun MusicTabsAndFilterRow(
                         text = {
                             Text(
                                 text = "All Audio",
-                                color = if (selectedFolder == null) AccentRed else PrimaryWhite,
+                                color = if (selectedFolder == null) XPlayThemeValues.tokens.accent else PrimaryWhite,
                                 fontSize = 13.sp,
                                 fontWeight = if (selectedFolder == null) FontWeight.SemiBold else FontWeight.Normal,
                             )
                         },
                         trailingIcon = if (selectedFolder == null) {
-                            { Icon(Icons.Rounded.Check, null, tint = AccentRed, modifier = Modifier.size(16.dp)) }
+                            { Icon(Icons.Rounded.Check, null, tint = XPlayThemeValues.tokens.accent, modifier = Modifier.size(16.dp)) }
                         } else {
                             null
                         },
@@ -927,7 +935,7 @@ private fun MusicTabsAndFilterRow(
                             text = {
                                 Text(
                                     text = folder,
-                                    color = if (isSelected) AccentRed else PrimaryWhite,
+                                    color = if (isSelected) XPlayThemeValues.tokens.accent else PrimaryWhite,
                                     fontSize = 13.sp,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
@@ -935,7 +943,7 @@ private fun MusicTabsAndFilterRow(
                                 )
                             },
                             trailingIcon = if (isSelected) {
-                                { Icon(Icons.Rounded.Check, null, tint = AccentRed, modifier = Modifier.size(16.dp)) }
+                                { Icon(Icons.Rounded.Check, null, tint = XPlayThemeValues.tokens.accent, modifier = Modifier.size(16.dp)) }
                             } else {
                                 null
                             },
@@ -991,7 +999,7 @@ private fun MusicTrackRow(
         if (isActive) {
             AnimatedEqualizerBars(
                 isPlaying = isPlaying,
-                color = AccentRed,
+                color = XPlayThemeValues.tokens.accent,
                 barWidth = 2.5.dp,
                 maxHeight = 13.dp,
             )
@@ -1183,9 +1191,8 @@ fun FloatingAudioMiniPlayer(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .padding(horizontal = 16.dp)
-            .padding(bottom = 86.dp)
+            .padding(bottom = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(SurfaceGlassMiniPlayer)
             .border(1.dp, BorderGlassMiniPlayer, RoundedCornerShape(14.dp))
@@ -1297,7 +1304,7 @@ fun FloatingAudioMiniPlayer(
                 modifier = Modifier
                     .fillMaxWidth(audioState.progressFraction.coerceIn(0.01f, 1f))
                     .height(2.5.dp)
-                    .background(AccentRed),
+                    .background(XPlayThemeValues.tokens.accent),
             )
         }
     }
@@ -1351,7 +1358,7 @@ fun SleepTimerSheet(
                         } else {
                             "${currentState.badgeLabel} left"
                         },
-                        color = AccentRed,
+                        color = XPlayThemeValues.tokens.accent,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1408,9 +1415,12 @@ fun SleepTimerSheet(
 private fun AudioQuickMenuSheet(
     track: AudioItem,
     onDismiss: () -> Unit,
-    onPlayNow: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onMoveToVault: () -> Unit,
     onShare: () -> Unit,
     onShowInfo: () -> Unit,
+    onMoveToRecycleBin: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -1454,17 +1464,29 @@ private fun AudioQuickMenuSheet(
             HorizontalDivider(color = DividerSubtle)
             Spacer(modifier = Modifier.height(6.dp))
 
-            AudioActionRow(Icons.Rounded.PlayArrow, "Play Now", "Start playback in background audio") {
+            AudioActionRow(Icons.AutoMirrored.Outlined.PlaylistPlay, "Play Next", "Insert right after the current track") {
                 onDismiss()
-                onPlayNow()
+                onPlayNext()
             }
-            AudioActionRow(Icons.Outlined.Share, "Share Audio", "Send file using Android Share Sheet") {
+            AudioActionRow(Icons.AutoMirrored.Outlined.PlaylistAdd, "Add to Playlist", "Save to a local Room playlist") {
+                onDismiss()
+                onAddToPlaylist()
+            }
+            AudioActionRow(Icons.Outlined.Lock, "Move to Vault", "Encrypt and hide behind your PIN") {
+                onDismiss()
+                onMoveToVault()
+            }
+            AudioActionRow(Icons.Outlined.Share, "Share", "Send audio file via Android Share Sheet") {
                 onDismiss()
                 onShare()
             }
-            AudioActionRow(Icons.Outlined.Info, "File Info", "View format, folder, and file size") {
+            AudioActionRow(Icons.Outlined.Info, "Track Details", "View format, folder, and file size") {
                 onDismiss()
                 onShowInfo()
+            }
+            AudioActionRow(Icons.Outlined.DeleteOutline, "Move to Recycle Bin", "Hide from Music until restored or deleted") {
+                onDismiss()
+                onMoveToRecycleBin()
             }
         }
     }
@@ -1587,7 +1609,7 @@ private fun MusicSearchOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CanvasHome.copy(alpha = 0.98f))
+            .background(XPlayThemeValues.tokens.canvas.copy(alpha = 0.98f))
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -1613,7 +1635,7 @@ private fun MusicSearchOverlay(
                     unfocusedContainerColor = SurfaceGlassSubtle,
                     focusedTextColor = PrimaryWhite,
                     unfocusedTextColor = PrimaryWhite,
-                    cursorColor = AccentRed,
+                    cursorColor = XPlayThemeValues.tokens.accent,
                 ),
                 modifier = Modifier.weight(1f),
             )
@@ -1660,7 +1682,7 @@ private fun MusicPermissionView(
 ) {
     Column(
         modifier = modifier
-            .background(CanvasHome)
+            .background(XPlayThemeValues.tokens.canvas)
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(top = 12.dp, bottom = 120.dp),
@@ -1676,7 +1698,7 @@ private fun MusicPermissionView(
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(text = "Local Audio Access", color = AccentRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = "Local Audio Access", color = XPlayThemeValues.tokens.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 text = "Allow audio access to browse your real music",
                 color = PrimaryWhite,
@@ -1716,7 +1738,7 @@ private fun MusicEmptyView(
 ) {
     Column(
         modifier = modifier
-            .background(CanvasHome)
+            .background(XPlayThemeValues.tokens.canvas)
             .statusBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(top = 10.dp, bottom = 120.dp),
@@ -1730,7 +1752,7 @@ private fun MusicEmptyView(
                 contentDescription = "Sleep Timer",
                 onClick = onOpenSleepTimer,
                 visualSize = 40.dp,
-                iconTint = if (sleepTimerState.isActive) AccentRed else PrimaryWhite,
+                iconTint = if (sleepTimerState.isActive) XPlayThemeValues.tokens.accent else PrimaryWhite,
             )
         }
         EmptyMusicBanner(
@@ -1767,7 +1789,7 @@ private fun EmptyMusicBanner(
     }
 }
 
-private fun shareAudio(context: Context, track: AudioItem) {
+fun shareAudio(context: Context, track: AudioItem) {
     val shareIntent = Intent(Intent.ACTION_SEND).apply {
         type = track.mimeType.ifBlank { "audio/*" }
         putExtra(Intent.EXTRA_STREAM, Uri.parse(track.contentUri))

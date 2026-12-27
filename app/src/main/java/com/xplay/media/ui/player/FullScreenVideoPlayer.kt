@@ -89,8 +89,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -172,9 +174,11 @@ fun FullScreenVideoPlayer(
     onEnterPip: (width: Int, height: Int, isPlaying: Boolean) -> Unit,
     onPlayAsAudio: (positionMs: Long) -> Unit,
     onDismiss: () -> Unit,
+    onPlayNextVideo: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -185,6 +189,7 @@ fun FullScreenVideoPlayer(
         audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     }
     val ffmpegAvailable = remember { XPlayRenderersFactory.isFfmpegAudioAvailable() }
+    val isVaultTemp = remember(video.contentUri) { video.contentUri.startsWith("file:") }
 
     // Video dimensions for accurate PiP aspect-ratio Rational
     var videoWidth by remember { mutableIntStateOf(video.width.coerceAtLeast(0)) }
@@ -209,8 +214,20 @@ fun FullScreenVideoPlayer(
     var isLocked by remember { mutableStateOf(false) }
     var lockHintVisible by remember { mutableStateOf(false) }
     var lastInteractionTick by remember { mutableIntStateOf(0) }
-    var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
-    var orientationMode by remember { mutableStateOf(PlayerOrientationMode.AUTO) }
+    var aspectMode by remember(userPrefs.fixedScreenRatioEnabled, userPrefs.fixedScreenRatioMode) {
+        val target = if (userPrefs.fixedScreenRatioEnabled) userPrefs.fixedScreenRatioMode else userPrefs.defaultAspectMode
+        mutableStateOf(
+            AspectMode.entries.firstOrNull { it.name == target } ?: AspectMode.FIT,
+        )
+    }
+    var orientationMode by remember(userPrefs.videoOrientationMode) {
+        val mapped = when (userPrefs.videoOrientationMode) {
+            "LANDSCAPE" -> PlayerOrientationMode.LANDSCAPE
+            "PORTRAIT" -> PlayerOrientationMode.PORTRAIT
+            else -> PlayerOrientationMode.AUTO
+        }
+        mutableStateOf(mapped)
+    }
     var currentSpeed by remember { mutableFloatStateOf(userPrefs.defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)) }
     var isSpeedBoostActive by remember { mutableStateOf(false) }
 
@@ -246,13 +263,17 @@ fun FullScreenVideoPlayer(
     var doubleTapCueLeft by remember { mutableStateOf(false) }
     var statusBannerText by remember { mutableStateOf<String?>(null) }
 
-    val exoPlayer = remember(context) {
+    val doubleTapSkipMs = remember(userPrefs.doubleTapSeekSeconds) {
+        userPrefs.doubleTapSeekSeconds.coerceIn(5, 30) * 1_000L
+    }
+
+    val exoPlayer = remember(context, userPrefs.decoderMode) {
         ExoPlayer.Builder(
             context,
-            XPlayRenderersFactory.create(context, preferHardware = userPrefs.preferHardwareDecoding),
+            XPlayRenderersFactory.create(context, decoderMode = userPrefs.decoderMode),
         )
-            .setSeekBackIncrementMs(10_000L)
-            .setSeekForwardIncrementMs(10_000L)
+            .setSeekBackIncrementMs(doubleTapSkipMs)
+            .setSeekForwardIncrementMs(doubleTapSkipMs)
             .build()
     }
 
@@ -282,6 +303,7 @@ fun FullScreenVideoPlayer(
     }
 
     fun persistProgress(pos: Long, dur: Long) {
+        if (isVaultTemp) return
         val safeDur = if (dur > 0L) dur else video.durationMs
         if (safeDur <= 0L) return
         scope.launch(NonCancellable) {
@@ -414,7 +436,11 @@ fun FullScreenVideoPlayer(
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     persistProgress(exoPlayer.duration, exoPlayer.duration)
-                    controlsVisible = true
+                    if (userPrefs.continuousPlayEnabled && onPlayNextVideo != null) {
+                        onPlayNextVideo()
+                    } else {
+                        controlsVisible = true
+                    }
                 }
             }
 
@@ -457,9 +483,9 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Apply speed (normal or press-and-hold 2.0x boost)
-    LaunchedEffect(currentSpeed, isSpeedBoostActive) {
-        val effectiveSpeed = if (isSpeedBoostActive) 2.0f else currentSpeed
+    // Apply speed (normal or press-and-hold boost speed from Settings)
+    LaunchedEffect(currentSpeed, isSpeedBoostActive, userPrefs.longPressPlaybackSpeed) {
+        val effectiveSpeed = if (isSpeedBoostActive) userPrefs.longPressPlaybackSpeed.coerceIn(1.5f, 3.0f) else currentSpeed
         exoPlayer.playbackParameters = PlaybackParameters(effectiveSpeed)
     }
 
@@ -530,7 +556,7 @@ fun FullScreenVideoPlayer(
                 scope.launch {
                     withContext(NonCancellable) {
                         val safeDur = if (finalDur > 0L) finalDur else video.durationMs
-                        if (safeDur > 0L) {
+                        if (safeDur > 0L && !isVaultTemp) {
                             repository.savePlaybackProgress(
                                 mediaKey = video.mediaKey,
                                 mediaStoreId = video.mediaStoreId,
@@ -560,6 +586,12 @@ fun FullScreenVideoPlayer(
 
     val latestIsLocked by rememberUpdatedState(isLocked)
     val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestGesturesEnabled by rememberUpdatedState(userPrefs.gestureOperationEnabled)
+    val latestZoomEnabled by rememberUpdatedState(userPrefs.zoomAndPanEnabled)
+    val latestDoubleTapEnabled by rememberUpdatedState(userPrefs.doubleTapSeekEnabled)
+    val latestDoubleTapSeconds by rememberUpdatedState(userPrefs.doubleTapSeekSeconds.coerceIn(5, 30))
+    val latestLongPressEnabled by rememberUpdatedState(userPrefs.longPressSpeedEnabled)
+    val latestLongPressVibration by rememberUpdatedState(userPrefs.longPressVibration)
 
     Box(
         modifier = modifier
@@ -599,20 +631,25 @@ fun FullScreenVideoPlayer(
                         keepScreenOn = true
                         resizeMode = aspectMode.resizeMode
                         player = exoPlayer
-                        subtitleView?.setFixedTextSize(
-                            TypedValue.COMPLEX_UNIT_SP,
-                            userPrefs.subtitleFontSizeSp,
-                        )
-                        subtitleView?.setStyle(
-                            CaptionStyleCompat(
-                                subtitleTextColor,
-                                AndroidColor.TRANSPARENT,
-                                AndroidColor.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                AndroidColor.BLACK,
-                                null,
-                            ),
-                        )
+                        if (userPrefs.subtitleCustomizationEnabled) {
+                            subtitleView?.setFixedTextSize(
+                                TypedValue.COMPLEX_UNIT_SP,
+                                userPrefs.subtitleFontSizeSp,
+                            )
+                            subtitleView?.setStyle(
+                                CaptionStyleCompat(
+                                    subtitleTextColor,
+                                    AndroidColor.TRANSPARENT,
+                                    AndroidColor.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                    AndroidColor.BLACK,
+                                    null,
+                                ),
+                            )
+                        } else {
+                            subtitleView?.setUserDefaultTextSize()
+                            subtitleView?.setUserDefaultStyle()
+                        }
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -624,20 +661,25 @@ fun FullScreenVideoPlayer(
                     if (view.resizeMode != aspectMode.resizeMode) {
                         view.resizeMode = aspectMode.resizeMode
                     }
-                    view.subtitleView?.setFixedTextSize(
-                        TypedValue.COMPLEX_UNIT_SP,
-                        userPrefs.subtitleFontSizeSp,
-                    )
-                    view.subtitleView?.setStyle(
-                        CaptionStyleCompat(
-                            subtitleTextColor,
-                            AndroidColor.TRANSPARENT,
-                            AndroidColor.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                            AndroidColor.BLACK,
-                            null,
-                        ),
-                    )
+                    if (userPrefs.subtitleCustomizationEnabled) {
+                        view.subtitleView?.setFixedTextSize(
+                            TypedValue.COMPLEX_UNIT_SP,
+                            userPrefs.subtitleFontSizeSp,
+                        )
+                        view.subtitleView?.setStyle(
+                            CaptionStyleCompat(
+                                subtitleTextColor,
+                                AndroidColor.TRANSPARENT,
+                                AndroidColor.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                AndroidColor.BLACK,
+                                null,
+                            ),
+                        )
+                    } else {
+                        view.subtitleView?.setUserDefaultTextSize()
+                        view.subtitleView?.setUserDefaultStyle()
+                    }
                 },
                 modifier = viewModifier,
             )
@@ -665,12 +707,15 @@ fun FullScreenVideoPlayer(
                         val startSeekPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         var boostStarted = false
 
-                        val longPressJob = if (!latestIsLocked) {
+                        val longPressJob = if (!latestIsLocked && latestLongPressEnabled) {
                             scope.launch {
                                 delay(380L)
                                 if (!isDragging && !isPinching && !latestIsLocked) {
                                     boostStarted = true
                                     isSpeedBoostActive = true
+                                    if (latestLongPressVibration) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
                                 }
                             }
                         } else {
@@ -682,7 +727,7 @@ fun FullScreenVideoPlayer(
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
 
-                                if (pressedCount >= 2 && !latestIsLocked) {
+                                if (pressedCount >= 2 && !latestIsLocked && latestZoomEnabled) {
                                     longPressJob?.cancel()
                                     if (boostStarted) {
                                         isSpeedBoostActive = false
@@ -720,7 +765,8 @@ fun FullScreenVideoPlayer(
                                         longPressJob?.cancel()
                                         isDragging = true
                                         dragMode = when {
-                                            zoomScale > 1.05f -> ActiveOsd.NONE // pan when zoomed
+                                            latestZoomEnabled && zoomScale > 1.05f -> ActiveOsd.NONE // pan when zoomed
+                                            !latestGesturesEnabled -> ActiveOsd.NONE
                                             abs(cumulativeDx) > abs(cumulativeDy) * 1.15f -> ActiveOsd.SEEK
                                             startX < widthPx * 0.45f -> ActiveOsd.BRIGHTNESS
                                             startX > widthPx * 0.55f -> ActiveOsd.VOLUME
@@ -795,16 +841,16 @@ fun FullScreenVideoPlayer(
                             } else {
                                 val now = System.currentTimeMillis()
                                 val tappedLeft = startX < widthPx * 0.5f
-                                if (now - lastTapTimeMs < 260L && lastTapOnLeft == tappedLeft) {
+                                if (latestDoubleTapEnabled && now - lastTapTimeMs < 260L && lastTapOnLeft == tappedLeft) {
                                     pendingSingleTapJob?.cancel()
                                     lastTapTimeMs = 0L
-                                    val deltaMs = if (tappedLeft) -10_000L else 10_000L
+                                    val deltaMs = if (tappedLeft) -(latestDoubleTapSeconds * 1_000L) else (latestDoubleTapSeconds * 1_000L)
                                     val target = (exoPlayer.currentPosition + deltaMs)
                                         .coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                                     exoPlayer.seekTo(target)
                                     positionMs = target
                                     doubleTapCueLeft = tappedLeft
-                                    doubleTapCueText = if (tappedLeft) "−10s" else "+10s"
+                                    doubleTapCueText = if (tappedLeft) "−${latestDoubleTapSeconds}s" else "+${latestDoubleTapSeconds}s"
                                 } else {
                                     lastTapTimeMs = now
                                     lastTapOnLeft = tappedLeft
@@ -832,7 +878,34 @@ fun FullScreenVideoPlayer(
             )
         }
 
-        // Top-center 2.0x Hold Boost pill
+        // Live Battery & Time overlay when controls are hidden (07_video_settings.png)
+        if (userPrefs.displayBatteryAndTime && !controlsVisible && !isInPipMode) {
+            val batteryPercent = remember(positionMs / 30_000L) {
+                runCatching {
+                    val bm = context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+                    bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+                }.getOrDefault(0)
+            }
+            val clockText = remember(positionMs / 15_000L) {
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 14.dp, end = 18.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(clockText, color = PrimaryWhite, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("$batteryPercent%", color = TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        // Top-center Hold Boost speed pill
         AnimatedVisibility(
             visible = isSpeedBoostActive,
             enter = fadeIn(tween(120, easing = XPlayEaseOutStrong)),
@@ -858,7 +931,7 @@ fun FullScreenVideoPlayer(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "2.0× Speed",
+                    text = String.format(java.util.Locale.US, "%.1f× Speed", userPrefs.longPressPlaybackSpeed.coerceIn(1.5f, 3.0f)),
                     color = PrimaryWhite,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,

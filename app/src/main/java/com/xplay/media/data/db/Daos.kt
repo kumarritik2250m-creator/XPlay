@@ -40,7 +40,7 @@ interface PlaybackProgressDao {
     @Upsert
     suspend fun upsert(progress: PlaybackProgressEntity)
 
-    @Query("SELECT * FROM playback_progress")
+    @Query("SELECT * FROM playback_progress ORDER BY lastPlayedAtMs DESC")
     fun observeAll(): Flow<List<PlaybackProgressEntity>>
 
     @Query("SELECT * FROM playback_progress WHERE mediaType = :mediaType ORDER BY lastPlayedAtMs DESC")
@@ -54,6 +54,9 @@ interface PlaybackProgressDao {
 
     @Query("DELETE FROM playback_progress WHERE mediaKey = :mediaKey")
     suspend fun deleteByKey(mediaKey: String)
+
+    @Query("DELETE FROM playback_progress")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -106,6 +109,25 @@ interface VaultDao {
 }
 
 @Dao
+interface TrashDao {
+
+    @Upsert
+    suspend fun upsert(item: TrashItemEntity)
+
+    @Query("SELECT * FROM trash_items ORDER BY trashedAtMs DESC")
+    fun observeAll(): Flow<List<TrashItemEntity>>
+
+    @Query("SELECT COUNT(*) FROM trash_items")
+    fun observeCount(): Flow<Int>
+
+    @Query("DELETE FROM trash_items WHERE mediaKey = :mediaKey")
+    suspend fun deleteByKey(mediaKey: String)
+
+    @Query("DELETE FROM trash_items")
+    suspend fun clearAll()
+}
+
+@Dao
 interface UserPrefsDao {
 
     @Query("SELECT * FROM user_prefs WHERE id = 1 LIMIT 1")
@@ -116,25 +138,4 @@ interface UserPrefsDao {
 
     @Upsert
     suspend fun upsert(prefs: UserPrefsEntity)
-
-    @Query("UPDATE user_prefs SET lastSelectedFolderId = :folderId, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setLastSelectedFolder(folderId: String?, updatedAtMs: Long)
-
-    @Query("UPDATE user_prefs SET defaultPlaybackSpeed = :speed, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setDefaultSpeed(speed: Float, updatedAtMs: Long)
-
-    @Query("UPDATE user_prefs SET autoResumeEnabled = :enabled, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setAutoResume(enabled: Boolean, updatedAtMs: Long)
-
-    @Query("UPDATE user_prefs SET autoEnterPip = :enabled, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setAutoEnterPip(enabled: Boolean, updatedAtMs: Long)
-
-    @Query("UPDATE user_prefs SET preferHardwareDecoding = :preferHardware, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setPreferHardwareDecoding(preferHardware: Boolean, updatedAtMs: Long)
-
-    @Query("UPDATE user_prefs SET subtitleFontSizeSp = :fontSizeSp, subtitleColorHex = :colorHex, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setSubtitleStyle(fontSizeSp: Float, colorHex: String, updatedAtMs: Long)
-
-    @Query("UPDATE user_prefs SET sleepTimerDefaultMinutes = :minutes, updatedAtMs = :updatedAtMs WHERE id = 1")
-    suspend fun setSleepTimerDefault(minutes: Int, updatedAtMs: Long)
 }

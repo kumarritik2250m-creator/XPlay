@@ -221,6 +221,7 @@ class MediaStoreScanner(context: Context) {
                     album = album,
                     albumId = cursor.getLong(albumIdCol).coerceAtLeast(0L),
                     bucketName = bucketName,
+                    relativePath = relativePath,
                     sizeBytes = size,
                     durationMs = cursor.getLong(durationCol).coerceAtLeast(0L),
                     mimeType = cursor.getString(mimeTypeCol).orEmpty().ifBlank { "audio/*" },

@@ -85,6 +85,7 @@ data class AudioItem(
     val album: String,
     val albumId: Long,
     val bucketName: String,
+    val relativePath: String = "",
     val sizeBytes: Long,
     val durationMs: Long,
     val mimeType: String,
@@ -117,8 +118,9 @@ data class AudioItem(
             mimeType.contains("wav", ignoreCase = true)
 
     val isExtracted: Boolean
-        get() = bucketName.contains("XPlay", ignoreCase = true) ||
-            displayName.contains("xplay", ignoreCase = true)
+        get() = relativePath.contains("Music/XPlay", ignoreCase = true) ||
+            bucketName.equals("XPlay", ignoreCase = true) ||
+            bucketName.contains("XPlay", ignoreCase = true)
 }
 
 data class VideoFolderSummary(
@@ -137,13 +139,33 @@ data class VideoFolderSummary(
         }
 }
 
+data class ManagedFolderEntry(
+    val bucketName: String,
+    val videoCount: Int,
+    val audioCount: Int,
+    val totalSizeBytes: Long,
+    val isHidden: Boolean,
+) {
+    val formattedSize: String get() = MediaFormatters.formatBytes(totalSizeBytes)
+    val summary: String
+        get() = buildString {
+            if (videoCount > 0) append("$videoCount ${if (videoCount == 1) "video" else "videos"}")
+            if (videoCount > 0 && audioCount > 0) append(" · ")
+            if (audioCount > 0) append("$audioCount audio")
+            append(" · $formattedSize")
+        }
+}
+
 data class MediaScanState(
     val hasVideoPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val isScanning: Boolean = false,
     val videos: List<VideoItem> = emptyList(),
     val audioTracks: List<AudioItem> = emptyList(),
+    val allVideosRaw: List<VideoItem> = emptyList(),
+    val allAudioRaw: List<AudioItem> = emptyList(),
     val videoFolders: List<VideoFolderSummary> = emptyList(),
+    val managedFolders: List<ManagedFolderEntry> = emptyList(),
     val lastWatchedVideo: VideoItem? = null,
     val lastScannedAtMs: Long = 0L,
     val isDbSynced: Boolean = false,
@@ -151,6 +173,11 @@ data class MediaScanState(
 ) {
     val hasAnyPermission: Boolean get() = hasVideoPermission || hasAudioPermission
     val hasAllPermissions: Boolean get() = hasVideoPermission && hasAudioPermission
+    val totalVideoBytes: Long get() = videos.sumOf { it.sizeBytes }
+    val totalAudioBytes: Long get() = audioTracks.sumOf { it.sizeBytes }
+    val totalMediaBytes: Long get() = totalVideoBytes + totalAudioBytes
+    val totalFolderCount: Int
+        get() = (videos.map { it.bucketName } + audioTracks.map { it.bucketName }).distinct().size
 }
 
 object MediaFormatters {

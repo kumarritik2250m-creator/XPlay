@@ -4,8 +4,6 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -14,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistEntity::class,
         PlaylistItemCrossRef::class,
         VaultItemEntity::class,
+        TrashItemEntity::class,
         UserPrefsEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class XPlayDatabase : RoomDatabase() {
@@ -25,21 +24,11 @@ abstract class XPlayDatabase : RoomDatabase() {
     abstract fun playbackProgressDao(): PlaybackProgressDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun vaultDao(): VaultDao
+    abstract fun trashDao(): TrashDao
     abstract fun userPrefsDao(): UserPrefsDao
 
     companion object {
         private const val DB_NAME = "xplay.db"
-
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    "ALTER TABLE user_prefs ADD COLUMN subtitleFontSizeSp REAL NOT NULL DEFAULT 18.0",
-                )
-                db.execSQL(
-                    "ALTER TABLE user_prefs ADD COLUMN subtitleColorHex TEXT NOT NULL DEFAULT '#FFFFFF'",
-                )
-            }
-        }
 
         @Volatile
         private var instance: XPlayDatabase? = null
@@ -51,7 +40,6 @@ abstract class XPlayDatabase : RoomDatabase() {
                     XPlayDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

@@ -1,15 +1,19 @@
 package com.xplay.media.data.repository
 
 import android.content.Context
+import android.os.Environment
 import com.xplay.media.data.db.MediaMetadataEntity
 import com.xplay.media.data.db.PlaybackProgressEntity
 import com.xplay.media.data.db.PlaylistEntity
 import com.xplay.media.data.db.PlaylistItemCrossRef
 import com.xplay.media.data.db.PlaylistWithItems
+import com.xplay.media.data.db.TrashItemEntity
 import com.xplay.media.data.db.UserPrefsEntity
+import com.xplay.media.data.db.VaultItemEntity
 import com.xplay.media.data.db.XPlayDatabase
 import com.xplay.media.data.mediastore.MediaStoreScanner
 import com.xplay.media.data.model.AudioItem
+import com.xplay.media.data.model.ManagedFolderEntry
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoItem
@@ -29,9 +33,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 /**
- * Single source of truth combining real MediaStore scans with Room DB state.
+ * Single source of truth combining real MediaStore scans with Room DB progress,
+ * Recycle Bin soft-deletes, hidden folders, audio filters, playlists, Vault, and UserPrefs.
  */
 @OptIn(FlowPreview::class)
 class MediaRepository(
@@ -41,6 +47,7 @@ class MediaRepository(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanMutex = Mutex()
+    private val prefsMutex = Mutex()
 
     private val rawVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     private val rawAudio = MutableStateFlow<List<AudioItem>>(emptyList())
@@ -49,24 +56,51 @@ class MediaRepository(
     private val _state = MutableStateFlow(MediaScanState())
     val state: StateFlow<MediaScanState> = _state.asStateFlow()
 
+    val playlists: Flow<List<PlaylistWithItems>> =
+        database.playlistDao().observePlaylistsWithItems()
+
+    val trashItems: Flow<List<TrashItemEntity>> =
+        database.trashDao().observeAll()
+
+    val vaultItems: Flow<List<VaultItemEntity>> =
+        database.vaultDao().observeAll()
+
+    val historyItems: Flow<List<PlaybackProgressEntity>> =
+        database.playbackProgressDao().observeAll()
+
+    val userPrefs: Flow<UserPrefsEntity?> =
+        database.userPrefsDao().observePrefs()
+
     private var observerJob: Job? = null
 
     init {
-        scope.launch {
-            ensureDefaultPrefs()
-        }
+        scope.launch { ensureDefaultPrefs() }
 
-        // Reactively merge raw MediaStore results with Room playback progress.
         scope.launch {
             combine(
                 rawVideos,
                 rawAudio,
                 database.playbackProgressDao().observeAll(),
+                database.trashDao().observeAll(),
+                database.userPrefsDao().observePrefs(),
                 metaState,
-            ) { videos, audio, progressList, meta ->
-                val progressByKey = progressList.associateBy { it.mediaKey }
+            ) { values ->
+                @Suppress("UNCHECKED_CAST")
+                val videos = values[0] as List<VideoItem>
+                @Suppress("UNCHECKED_CAST")
+                val audio = values[1] as List<AudioItem>
+                @Suppress("UNCHECKED_CAST")
+                val progressList = values[2] as List<PlaybackProgressEntity>
+                @Suppress("UNCHECKED_CAST")
+                val trashed = values[3] as List<TrashItemEntity>
+                val prefs = (values[4] as UserPrefsEntity?) ?: UserPrefsEntity()
+                val meta = values[5] as ScanMeta
 
-                val mergedVideos = videos.map { video ->
+                val progressByKey = progressList.associateBy { it.mediaKey }
+                val trashedKeys = trashed.mapTo(mutableSetOf()) { it.mediaKey }
+                val hiddenFolders = prefs.hiddenFolderSet
+
+                val mergedAllVideos = videos.map { video ->
                     val progress = progressByKey[video.mediaKey]
                     if (progress != null) {
                         video.copy(
@@ -77,9 +111,9 @@ class MediaRepository(
                     } else {
                         video
                     }
-                }
+                }.filter { it.mediaKey !in trashedKeys }
 
-                val mergedAudio = audio.map { track ->
+                val mergedAllAudio = audio.map { track ->
                     val progress = progressByKey[track.mediaKey]
                     if (progress != null) {
                         track.copy(
@@ -89,20 +123,55 @@ class MediaRepository(
                     } else {
                         track
                     }
+                }.filter { it.mediaKey !in trashedKeys }
+
+                // Compute Media Manage folder list across ALL non-trashed media
+                val folderNames = (mergedAllVideos.map { it.bucketName } + mergedAllAudio.map { it.bucketName })
+                    .distinct()
+                    .sortedBy { it.lowercase() }
+                val managedFolders = folderNames.map { name ->
+                    val fv = mergedAllVideos.filter { it.bucketName == name }
+                    val fa = mergedAllAudio.filter { it.bucketName == name }
+                    ManagedFolderEntry(
+                        bucketName = name,
+                        videoCount = fv.size,
+                        audioCount = fa.size,
+                        totalSizeBytes = fv.sumOf { it.sizeBytes } + fa.sumOf { it.sizeBytes },
+                        isHidden = name in hiddenFolders,
+                    )
                 }
 
-                val lastWatched = mergedVideos
-                    .filter { it.isResumable }
-                    .maxByOrNull { it.lastPlayedAtMs }
-                    ?: mergedVideos.firstOrNull()
+                val visibleVideos = mergedAllVideos.filter { it.bucketName !in hiddenFolders }
+
+                val extFilter = prefs.audioFormatFilter.uppercase()
+                val minAudioMs = prefs.ignoreShortAudioSeconds * 1_000L
+                val visibleAudio = mergedAllAudio.filter { track ->
+                    val notHidden = track.bucketName !in hiddenFolders
+                    val matchesFormat = extFilter == "ALL" || track.formatBadge == extFilter
+                    val matchesDuration = minAudioMs <= 0L || track.durationMs >= minAudioMs
+                    val passesNoMedia = !prefs.ignoreNoMediaFolders || !hasNoMediaMarker(track.relativePath)
+                    notHidden && matchesFormat && matchesDuration && passesNoMedia
+                }
+
+                val lastWatched = if (prefs.hideHistory) {
+                    visibleVideos.firstOrNull()
+                } else {
+                    visibleVideos
+                        .filter { it.isResumable }
+                        .maxByOrNull { it.lastPlayedAtMs }
+                        ?: visibleVideos.firstOrNull()
+                }
 
                 MediaScanState(
                     hasVideoPermission = meta.hasVideoPermission,
                     hasAudioPermission = meta.hasAudioPermission,
                     isScanning = meta.isScanning,
-                    videos = mergedVideos,
-                    audioTracks = mergedAudio,
-                    videoFolders = scanner.groupVideoFolders(mergedVideos),
+                    videos = visibleVideos,
+                    audioTracks = visibleAudio,
+                    allVideosRaw = mergedAllVideos,
+                    allAudioRaw = mergedAllAudio,
+                    videoFolders = scanner.groupVideoFolders(visibleVideos),
+                    managedFolders = managedFolders,
                     lastWatchedVideo = lastWatched,
                     lastScannedAtMs = meta.lastScannedAtMs,
                     isDbSynced = meta.isDbSynced,
@@ -114,6 +183,15 @@ class MediaRepository(
         }
 
         refreshPermissionStatus()
+    }
+
+    private fun hasNoMediaMarker(relativePath: String): Boolean {
+        if (relativePath.isBlank()) return false
+        return runCatching {
+            val root = Environment.getExternalStorageDirectory()
+            val marker = File(root, "${relativePath.trimEnd('/')}/.nomedia")
+            marker.exists()
+        }.getOrDefault(false)
     }
 
     fun refreshPermissionStatus(triggerScanIfGranted: Boolean = true) {
@@ -267,6 +345,7 @@ class MediaRepository(
                     album = a.album,
                     bucketId = a.bucketName.lowercase(),
                     bucketName = a.bucketName,
+                    relativePath = a.relativePath,
                     sizeBytes = a.sizeBytes,
                     durationMs = a.durationMs,
                     mimeType = a.mimeType,
@@ -320,12 +399,68 @@ class MediaRepository(
         )
     }
 
-    val playlists: Flow<List<PlaylistWithItems>> =
-        database.playlistDao().observePlaylistsWithItems()
+    suspend fun deleteHistoryItem(mediaKey: String) {
+        database.playbackProgressDao().deleteByKey(mediaKey)
+    }
 
+    suspend fun clearHistory() {
+        database.playbackProgressDao().clearAll()
+    }
+
+    // Recycle Bin (soft-delete) operations
+    suspend fun moveVideoToTrash(video: VideoItem) {
+        database.trashDao().upsert(
+            TrashItemEntity(
+                mediaKey = video.mediaKey,
+                mediaStoreId = video.mediaStoreId,
+                mediaType = MediaKind.VIDEO.name,
+                contentUri = video.contentUri,
+                displayName = video.displayName,
+                title = video.title,
+                bucketName = video.bucketName,
+                sizeBytes = video.sizeBytes,
+                durationMs = video.durationMs,
+                width = video.width,
+                height = video.height,
+                mimeType = video.mimeType,
+                trashedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun moveAudioToTrash(track: AudioItem) {
+        database.trashDao().upsert(
+            TrashItemEntity(
+                mediaKey = track.mediaKey,
+                mediaStoreId = track.mediaStoreId,
+                mediaType = MediaKind.AUDIO.name,
+                contentUri = track.contentUri,
+                displayName = track.displayName,
+                title = track.title,
+                artist = track.artist,
+                bucketName = track.bucketName,
+                sizeBytes = track.sizeBytes,
+                durationMs = track.durationMs,
+                mimeType = track.mimeType,
+                trashedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun restoreFromTrash(mediaKey: String) {
+        database.trashDao().deleteByKey(mediaKey)
+    }
+
+    suspend fun removeTrashRecord(mediaKey: String) {
+        database.trashDao().deleteByKey(mediaKey)
+        database.playbackProgressDao().deleteByKey(mediaKey)
+        rescan()
+    }
+
+    // Playlists CRUD
     suspend fun createPlaylist(
         name: String,
-        mediaType: MediaKind = MediaKind.VIDEO,
+        mediaType: String = "MIXED",
     ): Long {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return -1L
@@ -333,7 +468,7 @@ class MediaRepository(
         return database.playlistDao().insertPlaylist(
             PlaylistEntity(
                 name = trimmed,
-                mediaType = mediaType.name,
+                mediaType = mediaType,
                 createdAtMs = nowMs,
                 updatedAtMs = nowMs,
             ),
@@ -363,47 +498,48 @@ class MediaRepository(
         )
     }
 
+    suspend fun addAudioToPlaylist(playlistId: Long, track: AudioItem) {
+        val dao = database.playlistDao()
+        val nextIndex = dao.nextPositionIndex(playlistId)
+        dao.addItemToPlaylist(
+            PlaylistItemCrossRef(
+                playlistId = playlistId,
+                mediaKey = track.mediaKey,
+                positionIndex = nextIndex,
+                addedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
     suspend fun removeItemFromPlaylist(playlistId: Long, mediaKey: String) {
         database.playlistDao().removeItemFromPlaylist(playlistId, mediaKey)
     }
 
-    val userPrefs: Flow<UserPrefsEntity?> =
-        database.userPrefsDao().observePrefs()
-
-    suspend fun setAutoResumeEnabled(enabled: Boolean) {
-        ensureDefaultPrefs()
-        database.userPrefsDao().setAutoResume(enabled, System.currentTimeMillis())
+    // Preferences updates (single safe serialized path)
+    suspend fun updatePrefs(transform: (UserPrefsEntity) -> UserPrefsEntity) {
+        prefsMutex.withLock {
+            val dao = database.userPrefsDao()
+            val current = dao.getPrefs() ?: UserPrefsEntity()
+            dao.upsert(transform(current).copy(id = 1, updatedAtMs = System.currentTimeMillis()))
+        }
     }
 
-    suspend fun setDefaultPlaybackSpeed(speed: Float) {
-        ensureDefaultPrefs()
-        database.userPrefsDao().setDefaultSpeed(speed, System.currentTimeMillis())
-    }
-
-    suspend fun setAutoEnterPip(enabled: Boolean) {
-        ensureDefaultPrefs()
-        database.userPrefsDao().setAutoEnterPip(enabled, System.currentTimeMillis())
-    }
-
-    suspend fun setPreferHardwareDecoding(preferHardware: Boolean) {
-        ensureDefaultPrefs()
-        database.userPrefsDao().setPreferHardwareDecoding(preferHardware, System.currentTimeMillis())
-    }
-
-    suspend fun setSubtitleStyle(fontSizeSp: Float, colorHex: String) {
-        ensureDefaultPrefs()
-        database.userPrefsDao().setSubtitleStyle(fontSizeSp, colorHex, System.currentTimeMillis())
-    }
-
-    suspend fun setSleepTimerDefaultMinutes(minutes: Int) {
-        ensureDefaultPrefs()
-        database.userPrefsDao().setSleepTimerDefault(minutes, System.currentTimeMillis())
+    suspend fun toggleFolderHidden(bucketName: String) {
+        updatePrefs { current ->
+            val set = current.hiddenFolderSet.toMutableSet()
+            if (!set.add(bucketName)) {
+                set.remove(bucketName)
+            }
+            current.copy(hiddenFoldersSerialized = set.sorted().joinToString("\n"))
+        }
     }
 
     private suspend fun ensureDefaultPrefs() {
-        val dao = database.userPrefsDao()
-        if (dao.getPrefs() == null) {
-            dao.upsert(UserPrefsEntity(updatedAtMs = System.currentTimeMillis()))
+        prefsMutex.withLock {
+            val dao = database.userPrefsDao()
+            if (dao.getPrefs() == null) {
+                dao.upsert(UserPrefsEntity(updatedAtMs = System.currentTimeMillis()))
+            }
         }
     }
 
