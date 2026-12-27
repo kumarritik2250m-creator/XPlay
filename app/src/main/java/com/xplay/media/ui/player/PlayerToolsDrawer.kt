@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.BrightnessHigh
@@ -279,6 +280,8 @@ fun PlayerToolsDrawer(
     onFileInfoClick: () -> Unit,
     onFeedbackClick: () -> Unit,
     onScreenshotClick: () -> Unit = {},
+    showStatsOverlay: Boolean = false,
+    onToggleStatsClick: () -> Unit = {},
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.screenWidthDp >= configuration.screenHeightDp
@@ -337,6 +340,8 @@ fun PlayerToolsDrawer(
                     onFileInfoClick = onFileInfoClick,
                     onFeedbackClick = onFeedbackClick,
                     onScreenshotClick = onScreenshotClick,
+                    showStatsOverlay = showStatsOverlay,
+                    onToggleStatsClick = onToggleStatsClick,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = (configuration.screenHeightDp * 0.78f).dp)
@@ -431,6 +436,8 @@ fun PlayerToolsDrawer(
                     onFileInfoClick = onFileInfoClick,
                     onFeedbackClick = onFeedbackClick,
                     onScreenshotClick = onScreenshotClick,
+                    showStatsOverlay = showStatsOverlay,
+                    onToggleStatsClick = onToggleStatsClick,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -479,6 +486,8 @@ private fun DrawerInnerContent(
     onFileInfoClick: () -> Unit,
     onFeedbackClick: () -> Unit,
     onScreenshotClick: () -> Unit = {},
+    showStatsOverlay: Boolean = false,
+    onToggleStatsClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val accent = XPlayThemeValues.tokens.accent
@@ -490,33 +499,70 @@ private fun DrawerInnerContent(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Quick 1-Tap Clean Screenshot pill (raw frame, zero HUD)
+        // Quick action pills: Clean Screenshot + Stats for Nerds toggle
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .clip(CircleShape)
-                .background(SmokedGlassFill)
-                .border(1.dp, SmokedSpecularBrush, CircleShape)
-                .clickable(onClick = onScreenshotClick)
-                .padding(horizontal = 14.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.PhotoCamera,
-                contentDescription = "Take clean screenshot",
-                tint = PrimaryWhite,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Clean Screenshot",
-                color = PrimaryWhite,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(SmokedGlassFill)
+                    .border(1.dp, SmokedSpecularBrush, CircleShape)
+                    .clickable(onClick = onScreenshotClick)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PhotoCamera,
+                    contentDescription = "Take clean screenshot",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Screenshot",
+                    color = PrimaryWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(0.85f)
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(if (showStatsOverlay) accent.copy(alpha = 0.22f) else SmokedGlassFill)
+                    .border(
+                        width = 1.dp,
+                        color = if (showStatsOverlay) accent else Color.White.copy(alpha = 0.16f),
+                        shape = CircleShape,
+                    )
+                    .clickable(onClick = onToggleStatsClick)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Analytics,
+                    contentDescription = "Toggle Stats for Nerds",
+                    tint = if (showStatsOverlay) accent else PrimaryWhite,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Stats",
+                    color = if (showStatsOverlay) accent else PrimaryWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
 
         // Section 1: 4×2 Circular Tools Grid

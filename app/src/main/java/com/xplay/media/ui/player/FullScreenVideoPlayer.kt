@@ -162,6 +162,7 @@ import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -352,6 +353,35 @@ fun FullScreenVideoPlayer(
         onDispose {
             pendingCueJob?.cancel()
             SubtitleSyncHelper.cleanupTempSubtitle(lastTempSubFile)
+        }
+    }
+
+    // Tier 2 Batch 1: Session-local Stats for Nerds toggle + isolated scrub thumbnail extractor
+    var showStatsOverlay by remember { mutableStateOf(false) }
+    val scrubPreviewState = remember { ScrubPreviewState() }
+    val scrubExtractor = remember(context, video.contentUri) {
+        VideoScrubThumbnailExtractor(context, video.contentUri, video.durationMs)
+    }
+    val scrubRequestChannel = remember(scrubExtractor) { Channel<Long>(Channel.CONFLATED) }
+
+    DisposableEffect(scrubExtractor) {
+        scrubPreviewState.thumbnail = null
+        scrubPreviewState.isVisible = false
+        scrubPreviewState.isNetworkStream = scrubExtractor.isNetworkStream
+        onDispose {
+            scrubRequestChannel.close()
+            scrubExtractor.release()
+        }
+    }
+
+    LaunchedEffect(scrubExtractor, scrubRequestChannel) {
+        if (scrubExtractor.isNetworkStream) return@LaunchedEffect
+        for (requestedPosMs in scrubRequestChannel) {
+            val frame = scrubExtractor.getThumbnail(requestedPosMs)
+            if (frame != null) {
+                scrubPreviewState.thumbnail = frame
+            }
+            delay(100L)
         }
     }
 
@@ -708,8 +738,16 @@ fun FullScreenVideoPlayer(
         activity?.requestedOrientation = orientationMode.activityOrientation
     }
 
+    // Lightweight Media3 AnalyticsListener state for Stats for Nerds (zero recompositions while hidden)
+    val telemetryState = remember(exoPlayer) { PlayerTelemetryState() }
+    LaunchedEffect(video.contentUri) {
+        telemetryState.reset()
+    }
+
     // ExoPlayer listener + lifecycle observer + guaranteed save
     DisposableEffect(exoPlayer, lifecycleOwner) {
+        val statsListener = createStatsAnalyticsListener(telemetryState)
+        exoPlayer.addAnalyticsListener(statsListener)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -829,6 +867,7 @@ fun FullScreenVideoPlayer(
             val finalDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
             persistProgress(finalPos, finalDur)
             lifecycleOwner.lifecycle.removeObserver(observer)
+            exoPlayer.removeAnalyticsListener(statsListener)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -1866,6 +1905,14 @@ fun FullScreenVideoPlayer(
                 val safeDuration = durationMs.coerceAtLeast(1L)
                 val remaining = (durationMs - displayedPos).coerceAtLeast(0L)
 
+                // Isolated leaf 16:9 scrub thumbnail preview (or timestamp-only pill for network streams)
+                VideoScrubPreviewOverlay(
+                    state = scrubPreviewState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 36.dp),
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1888,11 +1935,21 @@ fun FullScreenVideoPlayer(
                             value = (displayedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
                             enabled = overlayInteractive,
                             onValueChange = { frac ->
+                                val clampedFrac = frac.coerceIn(0f, 1f)
+                                val targetMs = (clampedFrac * safeDuration).toLong()
                                 isSliderDragging = true
-                                sliderDragMs = (frac * safeDuration).toLong()
+                                sliderDragMs = targetMs
+                                scrubPreviewState.isNetworkStream = scrubExtractor.isNetworkStream
+                                scrubPreviewState.fraction = clampedFrac
+                                scrubPreviewState.positionMs = targetMs
+                                scrubPreviewState.isVisible = true
+                                if (!scrubExtractor.isNetworkStream) {
+                                    scrubRequestChannel.trySend(targetMs)
+                                }
                                 lastInteractionTick++
                             },
                             onValueChangeFinished = {
+                                scrubPreviewState.isVisible = false
                                 isSliderDragging = false
                                 exoPlayer.seekTo(sliderDragMs)
                                 positionMs = sliderDragMs
@@ -2105,6 +2162,20 @@ fun FullScreenVideoPlayer(
             }
         }
 
+        // Live Stats for Nerds telemetry card anchored top-left below top title bar
+        StatsForNerdsOverlay(
+            visible = showStatsOverlay && !isInPipMode,
+            player = exoPlayer,
+            telemetry = telemetryState,
+            accent = accent,
+            onClose = { showStatsOverlay = false },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .padding(top = 66.dp, start = 16.dp),
+        )
+
         // Right-Side Tools Drawer (design_refs/09_video_player_drawer.png)
         PlayerToolsDrawer(
             visible = showToolsDrawer && !isInPipMode,
@@ -2119,6 +2190,8 @@ fun FullScreenVideoPlayer(
             repeatMode = repeatMode,
             brightness = drawerBrightness,
             decoderMode = activeDecoderMode,
+            showStatsOverlay = showStatsOverlay,
+            onToggleStatsClick = { showStatsOverlay = !showStatsOverlay },
             onDismiss = { showToolsDrawer = false },
             onAudioTrackClick = {
                 showToolsDrawer = false
