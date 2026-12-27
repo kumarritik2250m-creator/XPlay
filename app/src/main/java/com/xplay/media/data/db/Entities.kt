@@ -223,6 +223,17 @@ data class UserPrefsEntity(
     val vaultPinHash: String? = null,
     val vaultPinSalt: String? = null,
     val vaultAutoLockOnBackground: Boolean = true,
+    // Edit Player overlay customization (09_video_player_drawer.png)
+    val playerShowSubtitleButton: Boolean = true,
+    val playerShowAudioButton: Boolean = true,
+    val playerShowQueueButton: Boolean = true,
+    val playerShowMuteButton: Boolean = true,
+    val playerShowLockButton: Boolean = true,
+    val playerShowCutButton: Boolean = true,
+    val playerShowRotateButton: Boolean = true,
+    val playerShowSpeedPill: Boolean = true,
+    val playerShowAspectButton: Boolean = true,
+    val playerShowPipButton: Boolean = true,
     val lastSelectedFolderId: String? = null,
     val updatedAtMs: Long = 0L,
 ) {
@@ -233,3 +244,33 @@ data class UserPrefsEntity(
             .filter { it.isNotEmpty() }
             .toSet()
 }
+
+/**
+ * Favorited local videos or audio tracks stored in Room DB.
+ */
+@Entity(
+    tableName = "favorites",
+    indices = [Index(value = ["mediaType", "addedAtMs"])],
+)
+data class FavoriteEntity(
+    @PrimaryKey
+    val mediaKey: String,
+    val mediaType: String, // "VIDEO" or "AUDIO"
+    val addedAtMs: Long,
+)
+
+/**
+ * User-created timestamp bookmarks inside local videos.
+ */
+@Entity(
+    tableName = "bookmarks",
+    indices = [Index(value = ["mediaKey", "positionMs"])],
+)
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val mediaKey: String,
+    val positionMs: Long,
+    val label: String,
+    val createdAtMs: Long,
+)

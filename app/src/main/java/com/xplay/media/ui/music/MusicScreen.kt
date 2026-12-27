@@ -174,6 +174,7 @@ fun MusicScreen(
     onToggleShuffle: () -> Unit,
     onEqualizerClick: () -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
+    isTabActive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -188,9 +189,8 @@ fun MusicScreen(
     var quickMenuTrack by remember { mutableStateOf<AudioItem?>(null) }
     var infoTrack by remember { mutableStateOf<AudioItem?>(null) }
 
-    val audioFolders = remember(scanState.audioTracks) {
-        scanState.audioTracks.map { it.bucketName }.distinct().sorted()
-    }
+    // Use precomputed background-thread folders/groups when showing All Audio
+    val audioFolders = scanState.audioFolders
 
     val folderFilteredTracks = remember(scanState.audioTracks, selectedFolder) {
         if (selectedFolder == null) {
@@ -200,32 +200,44 @@ fun MusicScreen(
         }
     }
 
-    val artistGroups = remember(folderFilteredTracks) {
-        folderFilteredTracks
-            .groupBy { it.artist }
-            .map { (artist, items) ->
-                ArtistGroup(
-                    name = artist,
-                    tracks = items,
-                    artworkAlbumId = items.firstOrNull { it.albumId > 0L }?.albumId ?: 0L,
-                )
+    val artistGroups = remember(scanState.audioArtistGroups, folderFilteredTracks, selectedFolder) {
+        if (selectedFolder == null) {
+            scanState.audioArtistGroups.map {
+                ArtistGroup(name = it.name, tracks = it.tracks, artworkAlbumId = it.artworkAlbumId)
             }
-            .sortedBy { it.name.lowercase() }
+        } else {
+            folderFilteredTracks
+                .groupBy { it.artist }
+                .map { (artist, items) ->
+                    ArtistGroup(
+                        name = artist,
+                        tracks = items,
+                        artworkAlbumId = items.firstOrNull { it.albumId > 0L }?.albumId ?: 0L,
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
+        }
     }
 
-    val albumGroups = remember(folderFilteredTracks) {
-        folderFilteredTracks
-            .groupBy { "${it.albumId}_${it.album}" }
-            .map { (_, items) ->
-                val first = items.first()
-                AlbumGroup(
-                    albumId = first.albumId,
-                    name = first.album,
-                    artist = first.artist,
-                    tracks = items,
-                )
+    val albumGroups = remember(scanState.audioAlbumGroups, folderFilteredTracks, selectedFolder) {
+        if (selectedFolder == null) {
+            scanState.audioAlbumGroups.map {
+                AlbumGroup(albumId = it.albumId, name = it.name, artist = it.artist, tracks = it.tracks)
             }
-            .sortedBy { it.name.lowercase() }
+        } else {
+            folderFilteredTracks
+                .groupBy { "${it.albumId}_${it.album}" }
+                .map { (_, items) ->
+                    val first = items.first()
+                    AlbumGroup(
+                        albumId = first.albumId,
+                        name = first.album,
+                        artist = first.artist,
+                        tracks = items,
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
+        }
     }
 
     // Featured track: currently playing/loaded local audio, or most recent real track
@@ -234,12 +246,12 @@ fun MusicScreen(
     }
     val featuredTrack = activeTrack ?: folderFilteredTracks.firstOrNull() ?: scanState.audioTracks.firstOrNull()
     val isFeaturedActive = featuredTrack != null && audioState.mediaId == featuredTrack.mediaKey
-    val isFeaturedPlaying = isFeaturedActive && audioState.isPlaying
+    val isFeaturedPlaying = isTabActive && isFeaturedActive && audioState.isPlaying
 
     // Scroll clearance above the docked mini-player (Scaffold already clears bottom bar)
     val bottomClearance = if (audioState.hasActiveItem) 84.dp else 20.dp
 
-    BackHandler(enabled = !showSearchOverlay && (openedArtistName != null || openedAlbumKey != null)) {
+    BackHandler(enabled = isTabActive && !showSearchOverlay && (openedArtistName != null || openedAlbumKey != null)) {
         openedArtistName = null
         openedAlbumKey = null
     }
@@ -313,135 +325,172 @@ fun MusicScreen(
                     )
                 }
 
-                // Tab body
-                item(key = "music_tab_body", contentType = "music_tab_body") {
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            fadeIn(tween(180, easing = XPlayEaseOutStrong)) togetherWith
-                                fadeOut(tween(120, easing = XPlayEaseOutStrong))
-                        },
-                        label = "musicTabContent",
-                    ) { tab ->
-                        when (tab) {
-                            MusicSubTab.TRACKS -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    if (folderFilteredTracks.isEmpty()) {
-                                        EmptyMusicBanner(
-                                            title = "No tracks in this folder",
-                                            subtitle = "Switch the folder filter above to browse all local audio.",
-                                        )
-                                    } else {
-                                        folderFilteredTracks.forEach { track ->
-                                            val isCurrent = audioState.mediaId == track.mediaKey
-                                            MusicTrackRow(
-                                                track = track,
-                                                isActive = isCurrent,
-                                                isPlaying = isCurrent && audioState.isPlaying,
-                                                onClick = { onPlayTrack(track, folderFilteredTracks) },
-                                                onMoreClick = { quickMenuTrack = track },
-                                            )
-                                        }
-                                    }
+                // Fully virtualized LazyColumn items per tab (eliminates multi-second switch stalls)
+                when (selectedTab) {
+                    MusicSubTab.TRACKS -> {
+                        if (folderFilteredTracks.isEmpty()) {
+                            item(key = "tracks_empty", contentType = "empty_banner") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    EmptyMusicBanner(
+                                        title = "No tracks in this folder",
+                                        subtitle = "Switch the folder filter above to browse all local audio.",
+                                    )
                                 }
                             }
-
-                            MusicSubTab.ARTISTS -> {
-                                val opened = artistGroups.firstOrNull { it.name == openedArtistName }
-                                Column(
+                        } else {
+                            items(
+                                items = folderFilteredTracks,
+                                key = { it.mediaKey },
+                                contentType = { "music_track_row" },
+                            ) { track ->
+                                val isCurrent = audioState.mediaId == track.mediaKey
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        .padding(horizontal = 16.dp, vertical = 2.dp),
                                 ) {
-                                    if (opened != null) {
-                                        DrilldownHeader(
-                                            title = opened.name,
-                                            subtitle = "${opened.tracks.size} ${if (opened.tracks.size == 1) "track" else "tracks"}",
-                                            onBack = { openedArtistName = null },
-                                        )
-                                        opened.tracks.forEach { track ->
-                                            val isCurrent = audioState.mediaId == track.mediaKey
-                                            MusicTrackRow(
-                                                track = track,
-                                                isActive = isCurrent,
-                                                isPlaying = isCurrent && audioState.isPlaying,
-                                                onClick = { onPlayTrack(track, opened.tracks) },
-                                                onMoreClick = { quickMenuTrack = track },
-                                            )
-                                        }
-                                    } else if (artistGroups.isEmpty()) {
-                                        EmptyMusicBanner(
-                                            title = "No artists found",
-                                            subtitle = "Real MediaStore artists appear here automatically.",
-                                        )
-                                    } else {
-                                        artistGroups.forEach { group ->
-                                            val noun = if (group.tracks.size == 1) "track" else "tracks"
-                                            GroupBrowserRow(
-                                                title = group.name,
-                                                subtitle = "${group.tracks.size} $noun",
-                                                albumId = group.artworkAlbumId,
-                                                fallbackIcon = Icons.Outlined.Person,
-                                                onClick = { openedArtistName = group.name },
-                                            )
-                                        }
-                                    }
+                                    MusicTrackRow(
+                                        track = track,
+                                        isActive = isCurrent,
+                                        isPlaying = isTabActive && isCurrent && audioState.isPlaying,
+                                        onClick = { onPlayTrack(track, folderFilteredTracks) },
+                                        onMoreClick = { quickMenuTrack = track },
+                                    )
                                 }
                             }
+                        }
+                    }
 
-                            MusicSubTab.ALBUMS -> {
-                                val opened = albumGroups.firstOrNull { "${it.albumId}_${it.name}" == openedAlbumKey }
-                                Column(
+                    MusicSubTab.ARTISTS -> {
+                        val opened = artistGroups.firstOrNull { it.name == openedArtistName }
+                        if (opened != null) {
+                            item(key = "artist_header_${opened.name}", contentType = "drill_header") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                    DrilldownHeader(
+                                        title = opened.name,
+                                        subtitle = "${opened.tracks.size} ${if (opened.tracks.size == 1) "track" else "tracks"}",
+                                        onBack = { openedArtistName = null },
+                                    )
+                                }
+                            }
+                            items(
+                                items = opened.tracks,
+                                key = { "artist_${it.mediaKey}" },
+                                contentType = { "music_track_row" },
+                            ) { track ->
+                                val isCurrent = audioState.mediaId == track.mediaKey
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        .padding(horizontal = 16.dp, vertical = 2.dp),
                                 ) {
-                                    if (opened != null) {
-                                        DrilldownHeader(
-                                            title = opened.name,
-                                            subtitle = "${opened.artist} · ${opened.tracks.size} ${if (opened.tracks.size == 1) "track" else "tracks"}",
-                                            onBack = { openedAlbumKey = null },
-                                        )
-                                        opened.tracks.forEach { track ->
-                                            val isCurrent = audioState.mediaId == track.mediaKey
-                                            MusicTrackRow(
-                                                track = track,
-                                                isActive = isCurrent,
-                                                isPlaying = isCurrent && audioState.isPlaying,
-                                                onClick = { onPlayTrack(track, opened.tracks) },
-                                                onMoreClick = { quickMenuTrack = track },
-                                            )
-                                        }
-                                    } else if (albumGroups.isEmpty()) {
-                                        EmptyMusicBanner(
-                                            title = "No albums found",
-                                            subtitle = "Real MediaStore albums appear here automatically.",
-                                        )
-                                    } else {
-                                        albumGroups.forEach { group ->
-                                            val noun = if (group.tracks.size == 1) "track" else "tracks"
-                                            GroupBrowserRow(
-                                                title = group.name,
-                                                subtitle = "${group.artist} · ${group.tracks.size} $noun",
-                                                albumId = group.albumId,
-                                                fallbackIcon = Icons.Outlined.Album,
-                                                onClick = { openedAlbumKey = "${group.albumId}_${group.name}" },
-                                            )
-                                        }
-                                    }
+                                    MusicTrackRow(
+                                        track = track,
+                                        isActive = isCurrent,
+                                        isPlaying = isTabActive && isCurrent && audioState.isPlaying,
+                                        onClick = { onPlayTrack(track, opened.tracks) },
+                                        onMoreClick = { quickMenuTrack = track },
+                                    )
+                                }
+                            }
+                        } else if (artistGroups.isEmpty()) {
+                            item(key = "artists_empty", contentType = "empty_banner") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    EmptyMusicBanner(
+                                        title = "No artists found",
+                                        subtitle = "Real MediaStore artists appear here automatically.",
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = artistGroups,
+                                key = { "artist_group_${it.name}" },
+                                contentType = { "music_group_row" },
+                            ) { group ->
+                                val noun = if (group.tracks.size == 1) "track" else "tracks"
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    GroupBrowserRow(
+                                        title = group.name,
+                                        subtitle = "${group.tracks.size} $noun",
+                                        albumId = group.artworkAlbumId,
+                                        fallbackIcon = Icons.Outlined.Person,
+                                        onClick = { openedArtistName = group.name },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    MusicSubTab.ALBUMS -> {
+                        val opened = albumGroups.firstOrNull { "${it.albumId}_${it.name}" == openedAlbumKey }
+                        if (opened != null) {
+                            item(key = "album_header_${opened.albumId}_${opened.name}", contentType = "drill_header") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                    DrilldownHeader(
+                                        title = opened.name,
+                                        subtitle = "${opened.artist} · ${opened.tracks.size} ${if (opened.tracks.size == 1) "track" else "tracks"}",
+                                        onBack = { openedAlbumKey = null },
+                                    )
+                                }
+                            }
+                            items(
+                                items = opened.tracks,
+                                key = { "album_${it.mediaKey}" },
+                                contentType = { "music_track_row" },
+                            ) { track ->
+                                val isCurrent = audioState.mediaId == track.mediaKey
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                                ) {
+                                    MusicTrackRow(
+                                        track = track,
+                                        isActive = isCurrent,
+                                        isPlaying = isTabActive && isCurrent && audioState.isPlaying,
+                                        onClick = { onPlayTrack(track, opened.tracks) },
+                                        onMoreClick = { quickMenuTrack = track },
+                                    )
+                                }
+                            }
+                        } else if (albumGroups.isEmpty()) {
+                            item(key = "albums_empty", contentType = "empty_banner") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    EmptyMusicBanner(
+                                        title = "No albums found",
+                                        subtitle = "Real MediaStore albums appear here automatically.",
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = albumGroups,
+                                key = { "album_group_${it.albumId}_${it.name}" },
+                                contentType = { "music_group_row" },
+                            ) { group ->
+                                val noun = if (group.tracks.size == 1) "track" else "tracks"
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    GroupBrowserRow(
+                                        title = group.name,
+                                        subtitle = "${group.artist} · ${group.tracks.size} $noun",
+                                        albumId = group.albumId,
+                                        fallbackIcon = Icons.Outlined.Album,
+                                        onClick = { openedAlbumKey = "${group.albumId}_${group.name}" },
+                                    )
                                 }
                             }
                         }
                     }
                 }
-
             }
         }
 

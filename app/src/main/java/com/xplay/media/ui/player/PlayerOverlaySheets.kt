@@ -141,7 +141,7 @@ fun SpeedSelectorSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TrackSelectorSheet(
     audioTracks: List<TrackOption>,
@@ -151,12 +151,19 @@ fun TrackSelectorSheet(
     onSelectSubtitle: (TrackOption) -> Unit,
     onImportExternalSubtitle: () -> Unit,
     onDismiss: () -> Unit,
+    showAudioSection: Boolean = true,
+    showSubtitleSection: Boolean = true,
+    subtitleFontSizeSp: Float = 18f,
+    subtitleColorHex: String = "#FFFFFF",
+    onSubtitleFontSizeChange: ((Float) -> Unit)? = null,
+    onSubtitleColorChange: ((String) -> Unit)? = null,
 ) {
+    val accent = XPlayThemeValues.tokens.accent
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SurfaceGlassSheet,
+        containerColor = androidx.compose.ui.graphics.Color(0xFF16161B),
         contentColor = PrimaryWhite,
         dragHandle = { SheetDragHandle() },
     ) {
@@ -175,7 +182,11 @@ fun TrackSelectorSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Audio & Subtitles",
+                    text = when {
+                        showAudioSection && !showSubtitleSection -> "Audio Track"
+                        !showAudioSection && showSubtitleSection -> "Subtitles (CC)"
+                        else -> "Audio & Subtitles"
+                    },
                     color = PrimaryWhite,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -198,97 +209,176 @@ fun TrackSelectorSheet(
                 }
             }
 
-            // Audio Tracks Section
-            Text(
-                text = "Audio Track",
-                color = XPlayThemeValues.tokens.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (audioTracks.isEmpty()) {
+            if (showAudioSection) {
                 Text(
-                    text = "No embedded audio tracks detected.",
-                    color = TextMuted,
-                    fontSize = 13.sp,
+                    text = "Audio Track",
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            } else {
+                when {
+                    audioTracks.isEmpty() -> {
+                        Text(
+                            text = "No embedded audio tracks detected.",
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    audioTracks.size == 1 -> {
+                        TrackOptionRow(
+                            option = audioTracks.first(),
+                            onClick = { onDismiss() },
+                        )
+                        Text(
+                            text = "Single audio track available in this video.",
+                            color = TextMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            audioTracks.forEach { option ->
+                                TrackOptionRow(
+                                    option = option,
+                                    onClick = {
+                                        onSelectAudio(option)
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAudioSection && showSubtitleSection) {
+                HorizontalDivider(color = DividerSubtle)
+            }
+
+            if (showSubtitleSection) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Subtitles,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Subtitles",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    audioTracks.forEach { option ->
+                    subtitleTracks.forEach { option ->
                         TrackOptionRow(
                             option = option,
                             onClick = {
-                                onSelectAudio(option)
+                                onSelectSubtitle(option)
                                 onDismiss()
                             },
                         )
                     }
                 }
-            }
 
-            HorizontalDivider(color = DividerSubtle)
-
-            // Subtitle Tracks Section
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Subtitles,
-                        contentDescription = null,
-                        tint = XPlayThemeValues.tokens.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
+                if (onSubtitleFontSizeChange != null || onSubtitleColorChange != null) {
+                    HorizontalDivider(color = DividerSubtle)
                     Text(
-                        text = "Subtitles",
-                        color = XPlayThemeValues.tokens.accent,
+                        text = "Subtitle Style",
+                        color = accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    if (onSubtitleFontSizeChange != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Size", color = TextSecondary, fontSize = 12.5.sp)
+                            Text("${subtitleFontSizeSp.toInt()} sp", color = PrimaryWhite, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(14f, 16f, 18f, 22f, 26f).forEach { size ->
+                                val selected = kotlin.math.abs(subtitleFontSizeSp - size) < 0.5f
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) PrimaryWhite else SurfaceGlassControl)
+                                        .clickable { onSubtitleFontSizeChange(size) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = "${size.toInt()}",
+                                        color = if (selected) OnPrimaryBlack else PrimaryWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (onSubtitleColorChange != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Color", color = TextSecondary, fontSize = 12.5.sp, modifier = Modifier.width(44.dp))
+                            listOf("#FFFFFF" to "White", "#FFE066" to "Yellow", "#7DD3FC" to "Cyan", "#86EFAC" to "Mint").forEach { (hex, label) ->
+                                val selected = subtitleColorHex.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) accent else SurfaceGlassControl)
+                                        .clickable { onSubtitleColorChange(hex) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = PrimaryWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                subtitleTracks.forEach { option ->
-                    TrackOptionRow(
-                        option = option,
-                        onClick = {
-                            onSelectSubtitle(option)
-                            onDismiss()
-                        },
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onImportExternalSubtitle()
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryWhite,
+                        contentColor = OnPrimaryBlack,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Load External Subtitle (.srt / .vtt / .ass)",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
-            }
-
-            Button(
-                onClick = {
-                    onDismiss()
-                    onImportExternalSubtitle()
-                },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryWhite,
-                    contentColor = OnPrimaryBlack,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.UploadFile,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Load External Subtitle (.srt / .vtt / .ass)",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
             }
         }
     }

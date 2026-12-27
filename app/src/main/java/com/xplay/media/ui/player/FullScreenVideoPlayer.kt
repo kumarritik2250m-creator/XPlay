@@ -6,11 +6,15 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.BatteryManager
 import android.util.TypedValue
+import android.view.LayoutInflater
+import android.view.TextureView
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,12 +23,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,22 +52,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BrightnessHigh
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.ScreenRotation
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,10 +96,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +116,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -116,31 +129,38 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.xplay.media.R
 import com.xplay.media.data.db.UserPrefsEntity
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.playback.AudioEqualizerManager
+import com.xplay.media.playback.VideoTrimmer
 import com.xplay.media.playback.XPlayRenderersFactory
-import com.xplay.media.ui.components.GlassCircleButton
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.pressScale
-import com.xplay.media.ui.theme.XPlayThemeValues
-import com.xplay.media.ui.theme.BorderGlass
+import com.xplay.media.ui.components.shareVideo
+import com.xplay.media.ui.music.AudioEqualizerSheet
 import com.xplay.media.ui.theme.BorderGlassControl
 import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.ProgressTrack
+import com.xplay.media.ui.theme.SmokedDrawerBorder
+import com.xplay.media.ui.theme.SmokedGlassFill
 import com.xplay.media.ui.theme.SurfaceGlass
 import com.xplay.media.ui.theme.SurfaceGlassControl
-import com.xplay.media.ui.theme.SurfaceGlassOverlay
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
+import com.xplay.media.ui.theme.XPlayThemeValues
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 private enum class ActiveOsd {
@@ -174,7 +194,12 @@ fun FullScreenVideoPlayer(
     onEnterPip: (width: Int, height: Int, isPlaying: Boolean) -> Unit,
     onPlayAsAudio: (positionMs: Long) -> Unit,
     onDismiss: () -> Unit,
+    folderQueue: List<VideoItem> = emptyList(),
+    onPlayPrevVideo: (() -> Unit)? = null,
     onPlayNextVideo: (() -> Unit)? = null,
+    onSelectQueueVideo: ((VideoItem) -> Unit)? = null,
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -182,6 +207,7 @@ fun FullScreenVideoPlayer(
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val accent = XPlayThemeValues.tokens.accent
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -191,7 +217,15 @@ fun FullScreenVideoPlayer(
     val ffmpegAvailable = remember { XPlayRenderersFactory.isFfmpegAudioAvailable() }
     val isVaultTemp = remember(video.contentUri) { video.contentUri.startsWith("file:") }
 
-    // Video dimensions for accurate PiP aspect-ratio Rational
+    val bookmarks by remember(video.mediaKey) {
+        repository.observeBookmarks(video.mediaKey)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Active decoder state (live HW <-> SW switch resumes at exact millisecond)
+    var activeDecoderMode by remember { mutableStateOf(userPrefs.decoderMode) }
+    var decoderResumeMs by remember { mutableLongStateOf(-1L) }
+
+    // Video dimensions for PiP aspect-ratio Rational
     var videoWidth by remember { mutableIntStateOf(video.width.coerceAtLeast(0)) }
     var videoHeight by remember { mutableIntStateOf(video.height.coerceAtLeast(0)) }
     var launchedPipAlready by remember { mutableStateOf(false) }
@@ -200,14 +234,29 @@ fun FullScreenVideoPlayer(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var playbackError by remember { mutableStateOf<String?>(null) }
-    var positionMs by remember {
+    var positionMs by remember(video.mediaKey) {
         mutableLongStateOf(
             if (userPrefs.autoResumeEnabled && video.isResumable) video.progressMs else 0L,
         )
     }
-    var durationMs by remember { mutableLongStateOf(video.durationMs.coerceAtLeast(0L)) }
+    var durationMs by remember(video.mediaKey) { mutableLongStateOf(video.durationMs.coerceAtLeast(0L)) }
     var isSliderDragging by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableLongStateOf(0L) }
+    var isMuted by remember { mutableStateOf(false) }
+    var preMuteVolume by remember { mutableFloatStateOf(0.5f) }
+    var isShuffleEnabled by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
+
+    // Special tool modes
+    var isMirrorMode by remember { mutableStateOf(false) }
+    var isNightMode by remember { mutableStateOf(false) }
+    var isVrMode by remember { mutableStateOf(false) }
+    var vrRightFrame by remember { mutableStateOf<ImageBitmap?>(null) }
+    var livePlayerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    var abPointAMs by remember(video.mediaKey) { mutableStateOf<Long?>(null) }
+    var abPointBMs by remember(video.mediaKey) { mutableStateOf<Long?>(null) }
+    var sleepOption by remember { mutableStateOf(VideoSleepOption.OFF) }
+    var sleepRemainingSec by remember { mutableLongStateOf(0L) }
 
     // Controls & chrome state
     var controlsVisible by remember { mutableStateOf(!enterPipOnLaunch) }
@@ -228,12 +277,25 @@ fun FullScreenVideoPlayer(
         }
         mutableStateOf(mapped)
     }
-    var currentSpeed by remember { mutableFloatStateOf(userPrefs.defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)) }
+    var currentSpeed by remember { mutableFloatStateOf(userPrefs.defaultPlaybackSpeed.coerceIn(0.25f, 3.0f)) }
     var isSpeedBoostActive by remember { mutableStateOf(false) }
 
-    // Sheets
+    // Drawers / sheets
+    var showToolsDrawer by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
-    var showTrackSheet by remember { mutableStateOf(false) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
+    var showAudioTrackSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showEqualizerSheet by remember { mutableStateOf(false) }
+    var showTrimSheet by remember { mutableStateOf(false) }
+    var isTrimming by remember { mutableStateOf(false) }
+    var trimProgress by remember { mutableFloatStateOf(0f) }
+    var showBookmarkSheet by remember { mutableStateOf(false) }
+    var showAbRepeatSheet by remember { mutableStateOf(false) }
+    var showSleepSheet by remember { mutableStateOf(false) }
+    var showEditPlayerSheet by remember { mutableStateOf(false) }
+    var showTutorialsSheet by remember { mutableStateOf(false) }
+    var showFileInfoSheet by remember { mutableStateOf(false) }
 
     // Tracks
     var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
@@ -249,7 +311,7 @@ fun FullScreenVideoPlayer(
     var activeOsd by remember { mutableStateOf(ActiveOsd.NONE) }
     var brightnessLevel by remember {
         mutableFloatStateOf(
-            activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.5f,
+            activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.55f,
         )
     }
     var volumeLevel by remember {
@@ -267,23 +329,104 @@ fun FullScreenVideoPlayer(
         userPrefs.doubleTapSeekSeconds.coerceIn(5, 30) * 1_000L
     }
 
-    val exoPlayer = remember(context, userPrefs.decoderMode) {
+    val playerEqManager = remember { AudioEqualizerManager() }
+    DisposableEffect(Unit) {
+        onDispose { playerEqManager.release() }
+    }
+
+    // Create / rebuild ExoPlayer when decoder changes cleanly
+    val exoPlayer = remember(context, activeDecoderMode) {
         ExoPlayer.Builder(
             context,
-            XPlayRenderersFactory.create(context, decoderMode = userPrefs.decoderMode),
+            XPlayRenderersFactory.create(context, decoderMode = activeDecoderMode),
         )
             .setSeekBackIncrementMs(doubleTapSkipMs)
             .setSeekForwardIncrementMs(doubleTapSkipMs)
             .build()
     }
 
+    // Apply Night Mode loudness enhancer gently when active
+    DisposableEffect(exoPlayer, isNightMode) {
+        var enhancer: LoudnessEnhancer? = null
+        if (isNightMode && exoPlayer.audioSessionId > 0) {
+            enhancer = runCatching {
+                LoudnessEnhancer(exoPlayer.audioSessionId).apply {
+                    setTargetGain(250) // subtle voice clarity at lower volume
+                    enabled = true
+                }
+            }.getOrNull()
+        }
+        onDispose {
+            runCatching { enhancer?.release() }
+        }
+    }
+
+    // Sync window brightness helper
+    fun applyWindowBrightness(level: Float) {
+        val clamped = level.coerceIn(0.05f, 1.0f)
+        brightnessLevel = clamped
+        activity?.window?.let { win ->
+            val lp = win.attributes
+            lp.screenBrightness = clamped
+            win.attributes = lp
+        }
+    }
+
+    // Sync shuffle/repeat modes into Media3
+    LaunchedEffect(exoPlayer, repeatMode, isShuffleEnabled) {
+        exoPlayer.repeatMode = repeatMode
+        exoPlayer.shuffleModeEnabled = isShuffleEnabled
+    }
+
+    // VR Side-by-Side live right-eye bitmap sync (~24 fps only while VR mode is enabled)
+    LaunchedEffect(isVrMode, livePlayerViewRef, isPlaying) {
+        if (!isVrMode) {
+            vrRightFrame = null
+            return@LaunchedEffect
+        }
+        while (isVrMode) {
+            val tv = livePlayerViewRef?.videoSurfaceView as? TextureView
+            if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                val bmp = runCatching {
+                    val w = (tv.width / 2).coerceIn(160, 640)
+                    val h = (tv.height / 2).coerceIn(90, 360)
+                    tv.getBitmap(w, h)
+                }.getOrNull()
+                if (bmp != null) {
+                    vrRightFrame = bmp.asImageBitmap()
+                }
+            }
+            delay(42L)
+        }
+    }
+
+    // Sleep timer countdown
+    LaunchedEffect(sleepOption, video.mediaKey) {
+        if (sleepOption == VideoSleepOption.OFF) {
+            sleepRemainingSec = 0L
+            return@LaunchedEffect
+        }
+        if (sleepOption.endOfVideo) {
+            sleepRemainingSec = 0L
+            return@LaunchedEffect
+        }
+        var secs = sleepOption.minutes * 60L
+        sleepRemainingSec = secs
+        while (secs > 0L) {
+            delay(1_000L)
+            secs--
+            sleepRemainingSec = secs
+        }
+        exoPlayer.pause()
+        sleepOption = VideoSleepOption.OFF
+        statusBannerText = "Sleep timer paused playback"
+    }
+
     // Handle RemoteAction commands from PiP floating window
     LaunchedEffect(pipCommandEvent?.id) {
         val cmd = pipCommandEvent?.command ?: return@LaunchedEffect
         when (cmd) {
-            PipCommand.PLAY_PAUSE -> {
-                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-            }
+            PipCommand.PLAY_PAUSE -> if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
             PipCommand.REWIND_10 -> {
                 val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
                 exoPlayer.seekTo(target)
@@ -297,7 +440,6 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Keep Activity PiP params updated whenever play state or video aspect ratio changes
     LaunchedEffect(isPlaying, videoWidth, videoHeight) {
         onPipStateChanged(isPlaying, videoWidth, videoHeight)
     }
@@ -322,21 +464,32 @@ fun FullScreenVideoPlayer(
         statusBannerText = text
     }
 
-    // Load real local video + auto-resume position (honoring Settings autoResumeEnabled)
-    LaunchedEffect(video.contentUri) {
-        val resumeMs = if (userPrefs.autoResumeEnabled && video.isResumable && video.progressMs > 1_500L) {
-            video.progressMs
-        } else {
-            0L
+    // Load video (honors decoder rebuild exact millisecond resume & auto-resume)
+    LaunchedEffect(exoPlayer, video.contentUri) {
+        val resumeMs = when {
+            decoderResumeMs >= 0L -> decoderResumeMs.also { decoderResumeMs = -1L }
+            userPrefs.autoResumeEnabled && video.isResumable && video.progressMs > 1_500L -> video.progressMs
+            else -> 0L
         }
         val mediaItem = MediaItem.Builder()
             .setUri(Uri.parse(video.contentUri))
+            .setSubtitleConfigurations(externalSubtitles)
             .build()
+        exoPlayer.volume = if (isMuted) 0f else if (isNightMode) 0.72f else 1f
         exoPlayer.setMediaItem(mediaItem, resumeMs)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
-        if (resumeMs > 0L && !enterPipOnLaunch) {
+        if (resumeMs > 1_500L && !enterPipOnLaunch) {
             showTransientBanner("Resumed at ${MediaFormatters.formatTimestamp(resumeMs)}")
+        }
+    }
+
+    // Update player gain on Mute / Night Mode
+    LaunchedEffect(exoPlayer, isMuted, isNightMode) {
+        exoPlayer.volume = when {
+            isMuted -> 0f
+            isNightMode -> 0.72f
+            else -> 1f
         }
     }
 
@@ -379,7 +532,7 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Immersive edge-to-edge bars + keep screen on + cleanup on exit
+    // Immersive edge-to-edge bars + keep screen on + cleanup
     DisposableEffect(activity) {
         val window = activity?.window
         val previousOrientation = activity?.requestedOrientation
@@ -401,18 +554,23 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Apply orientation mode changes cleanly
     LaunchedEffect(orientationMode, activity) {
         activity?.requestedOrientation = orientationMode.activityOrientation
     }
 
-    // ExoPlayer listener + lifecycle observer + guaranteed exit save
+    // ExoPlayer listener + lifecycle observer + guaranteed save
     DisposableEffect(exoPlayer, lifecycleOwner) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (!playing) {
                     persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
+                }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (audioSessionId > 0) {
+                    playerEqManager.attachToSession(audioSessionId)
                 }
             }
 
@@ -426,8 +584,9 @@ fun FullScreenVideoPlayer(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    if (exoPlayer.duration > 0L) {
-                        durationMs = exoPlayer.duration
+                    if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
+                    if (exoPlayer.audioSessionId > 0) {
+                        playerEqManager.attachToSession(exoPlayer.audioSessionId)
                     }
                     if (enterPipOnLaunch && !launchedPipAlready) {
                         launchedPipAlready = true
@@ -436,7 +595,11 @@ fun FullScreenVideoPlayer(
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     persistProgress(exoPlayer.duration, exoPlayer.duration)
-                    if (userPrefs.continuousPlayEnabled && onPlayNextVideo != null) {
+                    if (sleepOption.endOfVideo) {
+                        sleepOption = VideoSleepOption.OFF
+                        controlsVisible = true
+                        showTransientBanner("Sleep timer paused at end of video")
+                    } else if (userPrefs.continuousPlayEnabled && onPlayNextVideo != null) {
                         onPlayNextVideo()
                     } else {
                         controlsVisible = true
@@ -460,9 +623,7 @@ fun FullScreenVideoPlayer(
                 Lifecycle.Event.ON_PAUSE -> {
                     persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
                     val inPipNow = isInPipMode || (activity?.isInPictureInPictureMode == true)
-                    if (!inPipNow) {
-                        exoPlayer.pause()
-                    }
+                    if (!inPipNow) exoPlayer.pause()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
@@ -483,24 +644,30 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Apply speed (normal or press-and-hold boost speed from Settings)
     LaunchedEffect(currentSpeed, isSpeedBoostActive, userPrefs.longPressPlaybackSpeed) {
         val effectiveSpeed = if (isSpeedBoostActive) userPrefs.longPressPlaybackSpeed.coerceIn(1.5f, 3.0f) else currentSpeed
         exoPlayer.playbackParameters = PlaybackParameters(effectiveSpeed)
     }
 
-    // Poll playback position & throttle Room auto-resume saves every 3 seconds
-    LaunchedEffect(exoPlayer, isPlaying) {
+    // Poll playback position, enforce A-B repeat loop, throttle Room resume saves
+    LaunchedEffect(exoPlayer, isPlaying, abPointAMs, abPointBMs) {
         var elapsedTicks = 0
         while (true) {
+            val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (!isSliderDragging) {
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                positionMs = cur
             }
             if (exoPlayer.duration > 0L) {
                 durationMs = exoPlayer.duration
             }
+            val a = abPointAMs
+            val b = abPointBMs
+            if (a != null && b != null && b > a + 500L && cur >= b && !isSliderDragging) {
+                exoPlayer.seekTo(a)
+                positionMs = a
+            }
             if (isPlaying && elapsedTicks >= 6) {
-                persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
+                persistProgress(cur, exoPlayer.duration)
                 elapsedTicks = 0
             } else {
                 elapsedTicks++
@@ -509,26 +676,27 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Auto-hide chrome while playing
-    LaunchedEffect(controlsVisible, isPlaying, isLocked, showSpeedSheet, showTrackSheet, lastInteractionTick) {
-        if (controlsVisible && isPlaying && !isLocked && !showSpeedSheet && !showTrackSheet) {
+    val anyModalOpen = showToolsDrawer || showSpeedSheet || showSubtitleSheet ||
+        showAudioTrackSheet || showQueueSheet || showEqualizerSheet || showTrimSheet ||
+        showBookmarkSheet || showAbRepeatSheet || showSleepSheet || showEditPlayerSheet ||
+        showTutorialsSheet || showFileInfoSheet
+
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, anyModalOpen, lastInteractionTick) {
+        if (controlsVisible && isPlaying && !isLocked && !anyModalOpen) {
             delay(3_500L)
             controlsVisible = false
         }
     }
 
-    // Auto-hide lock pill hint
     LaunchedEffect(lockHintVisible) {
         if (lockHintVisible) {
             delay(2_600L)
             lockHintVisible = false
         }
     }
-
-    // Auto-hide transient banners & double-tap cue & zoom badge
     LaunchedEffect(statusBannerText) {
         if (statusBannerText != null) {
-            delay(2_000L)
+            delay(2_100L)
             statusBannerText = null
         }
     }
@@ -547,8 +715,19 @@ fun FullScreenVideoPlayer(
 
     BackHandler {
         when {
+            showTrimSheet && !isTrimming -> showTrimSheet = false
+            showBookmarkSheet -> showBookmarkSheet = false
+            showAbRepeatSheet -> showAbRepeatSheet = false
+            showSleepSheet -> showSleepSheet = false
+            showEditPlayerSheet -> showEditPlayerSheet = false
+            showTutorialsSheet -> showTutorialsSheet = false
+            showFileInfoSheet -> showFileInfoSheet = false
+            showEqualizerSheet -> showEqualizerSheet = false
+            showQueueSheet -> showQueueSheet = false
+            showAudioTrackSheet -> showAudioTrackSheet = false
+            showSubtitleSheet -> showSubtitleSheet = false
             showSpeedSheet -> showSpeedSheet = false
-            showTrackSheet -> showTrackSheet = false
+            showToolsDrawer -> showToolsDrawer = false
             isLocked -> lockHintVisible = true
             else -> {
                 val finalPos = exoPlayer.currentPosition
@@ -579,6 +758,36 @@ fun FullScreenVideoPlayer(
     val subtitleOptions = remember(currentTracks) {
         extractTrackOptions(currentTracks, C.TRACK_TYPE_TEXT, includeOffOption = true)
     }
+    val techInfo = remember(currentTracks) {
+        var vCodec: String? = null
+        var aCodec: String? = null
+        var fps: Float? = null
+        var totalBitrate = 0
+        currentTracks.groups.forEach { group ->
+            for (i in 0 until group.length) {
+                if (!group.isTrackSelected(i)) continue
+                val f = group.getTrackFormat(i)
+                if (group.type == C.TRACK_TYPE_VIDEO) {
+                    vCodec = f.sampleMimeType?.substringAfter('/')?.uppercase(Locale.US)
+                    if (f.frameRate > 0f) fps = f.frameRate
+                    if (f.bitrate > 0) totalBitrate += f.bitrate
+                } else if (group.type == C.TRACK_TYPE_AUDIO) {
+                    aCodec = f.sampleMimeType?.substringAfter('/')?.uppercase(Locale.US)
+                    if (f.bitrate > 0) totalBitrate += f.bitrate
+                }
+            }
+        }
+        Triple(vCodec to aCodec, fps, if (totalBitrate > 0) totalBitrate / 1000 else null)
+    }
+
+    val sleepBadgeLabel = remember(sleepOption, sleepRemainingSec) {
+        when {
+            sleepOption == VideoSleepOption.OFF -> null
+            sleepOption.endOfVideo -> "End"
+            sleepRemainingSec >= 60L -> "${(sleepRemainingSec + 59L) / 60L}m"
+            else -> "${sleepRemainingSec}s"
+        }
+    }
 
     var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
@@ -592,100 +801,119 @@ fun FullScreenVideoPlayer(
     val latestDoubleTapSeconds by rememberUpdatedState(userPrefs.doubleTapSeekSeconds.coerceIn(5, 30))
     val latestLongPressEnabled by rememberUpdatedState(userPrefs.longPressSpeedEnabled)
     val latestLongPressVibration by rememberUpdatedState(userPrefs.longPressVibration)
+    val latestVrMode by rememberUpdatedState(isVrMode)
+
+    val subtitleTextColor = remember(userPrefs.subtitleColorHex) {
+        runCatching { AndroidColor.parseColor(userPrefs.subtitleColorHex) }
+            .getOrDefault(AndroidColor.WHITE)
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // Video surface respecting AspectMode + pinch-to-zoom & pan
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
-                    translationX = panX
-                    translationY = panY
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val fixedRatio = aspectMode.fixedRatio
-            val viewModifier = if (fixedRatio != null) {
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(fixedRatio)
-            } else {
-                Modifier.fillMaxSize()
-            }
-
-            val subtitleTextColor = remember(userPrefs.subtitleColorHex) {
-                runCatching { AndroidColor.parseColor(userPrefs.subtitleColorHex) }
-                    .getOrDefault(AndroidColor.WHITE)
-            }
-
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        keepScreenOn = true
-                        resizeMode = aspectMode.resizeMode
-                        player = exoPlayer
-                        if (userPrefs.subtitleCustomizationEnabled) {
-                            subtitleView?.setFixedTextSize(
-                                TypedValue.COMPLEX_UNIT_SP,
-                                userPrefs.subtitleFontSizeSp,
-                            )
-                            subtitleView?.setStyle(
-                                CaptionStyleCompat(
-                                    subtitleTextColor,
-                                    AndroidColor.TRANSPARENT,
-                                    AndroidColor.TRANSPARENT,
-                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                    AndroidColor.BLACK,
-                                    null,
-                                ),
-                            )
+        // Video Surface (TextureView so Mirror Mode & VR SBS work reliably on all devices)
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(
+                        if (isVrMode) {
+                            Modifier
+                                .padding(horizontal = 4.dp, vertical = 12.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
                         } else {
-                            subtitleView?.setUserDefaultTextSize()
-                            subtitleView?.setUserDefaultStyle()
+                            Modifier
+                        },
+                    )
+                    .graphicsLayer {
+                        scaleX = zoomScale * if (isMirrorMode) -1f else 1f
+                        scaleY = zoomScale
+                        translationX = panX
+                        translationY = panY
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val fixedRatio = aspectMode.fixedRatio
+                val viewModifier = if (fixedRatio != null && !isVrMode) {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(fixedRatio)
+                } else {
+                    Modifier.fillMaxSize()
+                }
+
+                AndroidView(
+                    factory = { ctx ->
+                        val inflated = LayoutInflater.from(ctx)
+                            .inflate(R.layout.xplay_player_view, null, false) as PlayerView
+                        inflated.apply {
+                            useController = false
+                            keepScreenOn = true
+                            resizeMode = aspectMode.resizeMode
+                            player = exoPlayer
+                            applySubtitleStyle(this, userPrefs, subtitleTextColor)
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            livePlayerViewRef = this
                         }
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
+                    },
+                    update = { view ->
+                        livePlayerViewRef = view
+                        if (view.player !== exoPlayer) view.player = exoPlayer
+                        if (view.resizeMode != aspectMode.resizeMode) {
+                            view.resizeMode = aspectMode.resizeMode
+                        }
+                        applySubtitleStyle(view, userPrefs, subtitleTextColor)
+                    },
+                    modifier = viewModifier,
+                )
+            }
+
+            if (isVrMode) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 4.dp, vertical = 12.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color.Black)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
+                        .graphicsLayer {
+                            scaleX = zoomScale * if (isMirrorMode) -1f else 1f
+                            scaleY = zoomScale
+                            translationX = panX
+                            translationY = panY
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    vrRightFrame?.let { frame ->
+                        Image(
+                            bitmap = frame,
+                            contentDescription = "VR Right Eye",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) view.player = exoPlayer
-                    if (view.resizeMode != aspectMode.resizeMode) {
-                        view.resizeMode = aspectMode.resizeMode
-                    }
-                    if (userPrefs.subtitleCustomizationEnabled) {
-                        view.subtitleView?.setFixedTextSize(
-                            TypedValue.COMPLEX_UNIT_SP,
-                            userPrefs.subtitleFontSizeSp,
-                        )
-                        view.subtitleView?.setStyle(
-                            CaptionStyleCompat(
-                                subtitleTextColor,
-                                AndroidColor.TRANSPARENT,
-                                AndroidColor.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                AndroidColor.BLACK,
-                                null,
-                            ),
-                        )
-                    } else {
-                        view.subtitleView?.setUserDefaultTextSize()
-                        view.subtitleView?.setUserDefaultStyle()
-                    }
-                },
-                modifier = viewModifier,
+                }
+            }
+        }
+
+        // Night Mode warm low-glare dimming overlay
+        if (isNightMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x52180C03)),
             )
         }
 
-        // Unified single-layer PLAYit Gesture Surface (zero detector conflicts)
+        // Unified single-layer PLAYit Gesture Surface
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -707,7 +935,7 @@ fun FullScreenVideoPlayer(
                         val startSeekPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         var boostStarted = false
 
-                        val longPressJob = if (!latestIsLocked && latestLongPressEnabled) {
+                        val longPressJob = if (!latestIsLocked && latestLongPressEnabled && !latestVrMode) {
                             scope.launch {
                                 delay(380L)
                                 if (!isDragging && !isPinching && !latestIsLocked) {
@@ -727,130 +955,129 @@ fun FullScreenVideoPlayer(
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
 
-                                if (pressedCount >= 2 && !latestIsLocked && latestZoomEnabled) {
-                                    longPressJob?.cancel()
-                                    if (boostStarted) {
-                                        isSpeedBoostActive = false
-                                        boostStarted = false
-                                    }
+                                if (pressedCount >= 2 && !latestIsLocked && (latestZoomEnabled || latestVrMode)) {
                                     isPinching = true
-                                    isDragging = true
-                                    val zoomDelta = event.calculateZoom()
-                                    val panDelta = event.calculatePan()
-                                    val nextScale = (zoomScale * zoomDelta).coerceIn(1f, 3.5f)
-                                    val maxPanX = ((nextScale - 1f) * widthPx) / 2f
-                                    val maxPanY = ((nextScale - 1f) * heightPx) / 2f
-                                    zoomScale = nextScale
-                                    panX = if (nextScale <= 1.01f) 0f else (panX + panDelta.x).coerceIn(-maxPanX, maxPanX)
-                                    panY = if (nextScale <= 1.01f) 0f else (panY + panDelta.y).coerceIn(-maxPanY, maxPanY)
-                                    showZoomBadge = true
+                                    longPressJob?.cancel()
+                                    val zoomChange = event.calculateZoom()
+                                    if (abs(zoomChange - 1f) > 0.005f) {
+                                        zoomScale = (zoomScale * zoomChange).coerceIn(1f, 3.2f)
+                                        if (zoomScale <= 1.01f) {
+                                            panX = 0f
+                                            panY = 0f
+                                        }
+                                        showZoomBadge = true
+                                    }
                                     event.changes.forEach { it.consume() }
                                     continue
                                 }
 
-                                val primaryChange = event.changes.firstOrNull { it.id == firstDown.id }
-                                    ?: event.changes.firstOrNull()
+                                val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
+                                if (!change.pressed) break
 
-                                if (primaryChange == null || !primaryChange.pressed) {
-                                    break
+                                if (isPinching) {
+                                    change.consume()
+                                    continue
                                 }
 
-                                val stepDx = primaryChange.position.x - primaryChange.previousPosition.x
-                                val stepDy = primaryChange.position.y - primaryChange.previousPosition.y
-                                cumulativeDx += stepDx
-                                cumulativeDy += stepDy
+                                val dx = change.position.x - change.previousPosition.x
+                                val dy = change.position.y - change.previousPosition.y
+                                cumulativeDx += dx
+                                cumulativeDy += dy
 
-                                if (!latestIsLocked && !isPinching && !boostStarted) {
-                                    if (!isDragging && (abs(cumulativeDx) > touchSlop || abs(cumulativeDy) > touchSlop)) {
-                                        longPressJob?.cancel()
-                                        isDragging = true
-                                        dragMode = when {
-                                            latestZoomEnabled && zoomScale > 1.05f -> ActiveOsd.NONE // pan when zoomed
-                                            !latestGesturesEnabled -> ActiveOsd.NONE
-                                            abs(cumulativeDx) > abs(cumulativeDy) * 1.15f -> ActiveOsd.SEEK
-                                            startX < widthPx * 0.45f -> ActiveOsd.BRIGHTNESS
-                                            startX > widthPx * 0.55f -> ActiveOsd.VOLUME
-                                            else -> ActiveOsd.NONE
-                                        }
-                                        if (dragMode != ActiveOsd.NONE) {
-                                            activeOsd = dragMode
-                                        }
+                                if (!latestIsLocked && zoomScale > 1.05f &&
+                                    (abs(cumulativeDx) > touchSlop || abs(cumulativeDy) > touchSlop)
+                                ) {
+                                    isDragging = true
+                                    longPressJob?.cancel()
+                                    val maxPanX = (widthPx * (zoomScale - 1f)) / 2f
+                                    val maxPanY = (heightPx * (zoomScale - 1f)) / 2f
+                                    panX = (panX + dx).coerceIn(-maxPanX, maxPanX)
+                                    panY = (panY + dy).coerceIn(-maxPanY, maxPanY)
+                                    change.consume()
+                                    continue
+                                }
+
+                                if (!latestIsLocked && latestGesturesEnabled && !isDragging &&
+                                    (abs(cumulativeDx) > touchSlop * 1.4f || abs(cumulativeDy) > touchSlop * 1.4f)
+                                ) {
+                                    isDragging = true
+                                    longPressJob?.cancel()
+                                    dragMode = if (abs(cumulativeDx) > abs(cumulativeDy)) {
+                                        ActiveOsd.SEEK
+                                    } else if (startX < widthPx / 2f) {
+                                        ActiveOsd.BRIGHTNESS
+                                    } else {
+                                        ActiveOsd.VOLUME
                                     }
+                                }
 
-                                    if (isDragging) {
-                                        when (dragMode) {
-                                            ActiveOsd.NONE -> {
-                                                if (zoomScale > 1.05f) {
-                                                    val maxPanX = ((zoomScale - 1f) * widthPx) / 2f
-                                                    val maxPanY = ((zoomScale - 1f) * heightPx) / 2f
-                                                    panX = (panX + stepDx).coerceIn(-maxPanX, maxPanX)
-                                                    panY = (panY + stepDy).coerceIn(-maxPanY, maxPanY)
-                                                }
-                                            }
-
-                                            ActiveOsd.BRIGHTNESS -> {
-                                                val delta = -cumulativeDy / (heightPx * 0.65f)
-                                                val target = (startBrightness + delta).coerceIn(0.01f, 1.0f)
-                                                brightnessLevel = target
-                                                activity?.window?.let { win ->
-                                                    win.attributes = win.attributes.apply {
-                                                        screenBrightness = target
-                                                    }
-                                                }
-                                            }
-
-                                            ActiveOsd.VOLUME -> {
-                                                val delta = -cumulativeDy / (heightPx * 0.65f)
-                                                val target = (startVolume + delta).coerceIn(0f, 1f)
-                                                volumeLevel = target
-                                                val stepVol = (target * maxStreamVolume).toInt().coerceIn(0, maxStreamVolume)
-                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, stepVol, 0)
-                                            }
-
-                                            ActiveOsd.SEEK -> {
-                                                val effectiveDuration = latestDurationMs.coerceAtLeast(1L)
-                                                // Full horizontal swipe maps smoothly to 90s (or full duration if shorter)
-                                                val seekRangeMs = minOf(effectiveDuration, 90_000L).toFloat()
-                                                val rawDelta = ((cumulativeDx / widthPx) * seekRangeMs).toLong()
-                                                val target = (startSeekPos + rawDelta).coerceIn(0L, effectiveDuration)
-                                                seekPreviewMs = target
-                                                seekDeltaMs = target - startSeekPos
-                                            }
+                                if (isDragging && !latestIsLocked) {
+                                    when (dragMode) {
+                                        ActiveOsd.BRIGHTNESS -> {
+                                            val delta = (-cumulativeDy) / (heightPx * 0.65f)
+                                            applyWindowBrightness(startBrightness + delta)
+                                            activeOsd = ActiveOsd.BRIGHTNESS
                                         }
-                                        primaryChange.consume()
+                                        ActiveOsd.VOLUME -> {
+                                            val delta = (-cumulativeDy) / (heightPx * 0.65f)
+                                            val next = (startVolume + delta).coerceIn(0f, 1f)
+                                            volumeLevel = next
+                                            if (next > 0.01f && isMuted) isMuted = false
+                                            val step = (next * maxStreamVolume).toInt().coerceIn(0, maxStreamVolume)
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+                                            activeOsd = ActiveOsd.VOLUME
+                                        }
+                                        ActiveOsd.SEEK -> {
+                                            val dur = latestDurationMs.coerceAtLeast(1L)
+                                            val rangeMs = minOf(90_000L, dur)
+                                            val deltaMs = ((cumulativeDx / widthPx) * rangeMs).toLong()
+                                            val target = (startSeekPos + deltaMs).coerceIn(0L, dur)
+                                            seekPreviewMs = target
+                                            seekDeltaMs = target - startSeekPos
+                                            activeOsd = ActiveOsd.SEEK
+                                        }
+                                        ActiveOsd.NONE -> Unit
                                     }
+                                    change.consume()
                                 }
                             }
                         } finally {
                             longPressJob?.cancel()
                             if (boostStarted) {
                                 isSpeedBoostActive = false
-                            }
-                            if (dragMode == ActiveOsd.SEEK && isDragging) {
-                                exoPlayer.seekTo(seekPreviewMs)
-                                positionMs = seekPreviewMs
-                            }
-                            if (dragMode != ActiveOsd.NONE) {
-                                activeOsd = ActiveOsd.NONE
+                                lastInteractionTick++
                             }
                         }
 
-                        if (!isDragging && !isPinching && !boostStarted) {
+                        if (isDragging && dragMode == ActiveOsd.SEEK && !latestIsLocked) {
+                            exoPlayer.seekTo(seekPreviewMs)
+                            positionMs = seekPreviewMs
+                            persistProgress(seekPreviewMs, latestDurationMs)
+                        }
+                        if (isDragging || isPinching) {
+                            activeOsd = ActiveOsd.NONE
+                            lastInteractionTick++
+                            return@awaitEachGesture
+                        }
+
+                        if (!boostStarted) {
                             if (latestIsLocked) {
                                 lockHintVisible = !lockHintVisible
                             } else {
                                 val now = System.currentTimeMillis()
-                                val tappedLeft = startX < widthPx * 0.5f
-                                if (latestDoubleTapEnabled && now - lastTapTimeMs < 260L && lastTapOnLeft == tappedLeft) {
+                                val tappedLeft = startX < widthPx / 2f
+                                if (latestDoubleTapEnabled && now - lastTapTimeMs < 260L && tappedLeft == lastTapOnLeft) {
                                     pendingSingleTapJob?.cancel()
                                     lastTapTimeMs = 0L
-                                    val deltaMs = if (tappedLeft) -(latestDoubleTapSeconds * 1_000L) else (latestDoubleTapSeconds * 1_000L)
-                                    val target = (exoPlayer.currentPosition + deltaMs)
+                                    val skipMs = latestDoubleTapSeconds * 1_000L
+                                    val delta = if (tappedLeft) -skipMs else skipMs
+                                    val target = (exoPlayer.currentPosition + delta)
                                         .coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                                     exoPlayer.seekTo(target)
                                     positionMs = target
                                     doubleTapCueLeft = tappedLeft
-                                    doubleTapCueText = if (tappedLeft) "−${latestDoubleTapSeconds}s" else "+${latestDoubleTapSeconds}s"
+                                    doubleTapCueText = if (tappedLeft) "-${latestDoubleTapSeconds}s" else "+${latestDoubleTapSeconds}s"
+                                    lastInteractionTick++
                                 } else {
                                     lastTapTimeMs = now
                                     lastTapOnLeft = tappedLeft
@@ -870,7 +1097,7 @@ fun FullScreenVideoPlayer(
         // Buffering spinner
         if (isBuffering && playbackError == null) {
             CircularProgressIndicator(
-                color = XPlayThemeValues.tokens.accent,
+                color = accent,
                 strokeWidth = 3.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -878,16 +1105,47 @@ fun FullScreenVideoPlayer(
             )
         }
 
-        // Live Battery & Time overlay when controls are hidden (07_video_settings.png)
+        // VR quick Reset / Exit pills when active
+        if (isVrMode && !isInPipMode) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SmokedPillButton(
+                    label = "Reset VR",
+                    onClick = {
+                        zoomScale = 1f
+                        panX = 0f
+                        panY = 0f
+                    },
+                    height = 34.dp,
+                )
+                SmokedPillButton(
+                    label = "Exit VR",
+                    onClick = {
+                        isVrMode = false
+                        zoomScale = 1f
+                        panX = 0f
+                        panY = 0f
+                    },
+                    height = 34.dp,
+                )
+            }
+        }
+
+        // Live Battery & Time overlay when controls are hidden
         if (userPrefs.displayBatteryAndTime && !controlsVisible && !isInPipMode) {
             val batteryPercent = remember(positionMs / 30_000L) {
                 runCatching {
-                    val bm = context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
-                    bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+                    val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                    bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
                 }.getOrDefault(0)
             }
             val clockText = remember(positionMs / 15_000L) {
-                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
             }
             Row(
                 modifier = Modifier
@@ -895,7 +1153,7 @@ fun FullScreenVideoPlayer(
                     .statusBarsPadding()
                     .padding(top = 14.dp, end = 18.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.52f))
+                    .background(SmokedGlassFill)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -918,20 +1176,15 @@ fun FullScreenVideoPlayer(
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(SurfaceGlassOverlay)
-                    .border(1.dp, BorderGlassControl, CircleShape)
+                    .background(SmokedGlassFill)
+                    .border(1.dp, SmokedDrawerBorder, CircleShape)
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.FastForward,
-                    contentDescription = null,
-                    tint = XPlayThemeValues.tokens.accent,
-                    modifier = Modifier.size(16.dp),
-                )
+                Icon(Icons.Outlined.FastForward, null, tint = accent, modifier = Modifier.size(16.dp))
                 Text(
-                    text = String.format(java.util.Locale.US, "%.1f× Speed", userPrefs.longPressPlaybackSpeed.coerceIn(1.5f, 3.0f)),
+                    text = String.format(Locale.US, "%.1f× Speed", userPrefs.longPressPlaybackSpeed.coerceIn(1.5f, 3.0f)),
                     color = PrimaryWhite,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -939,7 +1192,7 @@ fun FullScreenVideoPlayer(
             }
         }
 
-        // Transient status banner (e.g., Resumed at 04:12 / Loaded subtitle)
+        // Transient status banner
         AnimatedVisibility(
             visible = statusBannerText != null && !isSpeedBoostActive,
             enter = fadeIn(tween(160, easing = XPlayEaseOutStrong)),
@@ -953,16 +1206,11 @@ fun FullScreenVideoPlayer(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(SurfaceGlassOverlay)
-                        .border(1.dp, BorderGlassControl, CircleShape)
+                        .background(SmokedGlassFill)
+                        .border(1.dp, SmokedDrawerBorder, CircleShape)
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
-                    Text(
-                        text = text,
-                        color = PrimaryWhite,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Text(text = text, color = PrimaryWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -980,12 +1228,12 @@ fun FullScreenVideoPlayer(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(SurfaceGlassOverlay)
-                    .border(1.dp, BorderGlassControl, CircleShape)
+                    .background(SmokedGlassFill)
+                    .border(1.dp, SmokedDrawerBorder, CircleShape)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = String.format(java.util.Locale.US, "%.1f×", zoomScale),
+                    text = String.format(Locale.US, "%.1f×", zoomScale),
                     color = PrimaryWhite,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -993,7 +1241,7 @@ fun FullScreenVideoPlayer(
             }
         }
 
-        // Double-tap ±10s skip cue
+        // Double-tap skip cue
         AnimatedVisibility(
             visible = doubleTapCueText != null,
             enter = fadeIn(tween(100)),
@@ -1006,8 +1254,8 @@ fun FullScreenVideoPlayer(
                 Column(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(SurfaceGlassOverlay)
-                        .border(1.dp, BorderGlass, CircleShape)
+                        .background(SmokedGlassFill)
+                        .border(1.dp, SmokedDrawerBorder, CircleShape)
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -1017,12 +1265,7 @@ fun FullScreenVideoPlayer(
                         tint = PrimaryWhite,
                         modifier = Modifier.size(26.dp),
                     )
-                    Text(
-                        text = cue,
-                        color = PrimaryWhite,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Text(cue, color = PrimaryWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1041,8 +1284,8 @@ fun FullScreenVideoPlayer(
             VerticalLevelOsd(
                 icon = when {
                     isBright -> Icons.Outlined.BrightnessHigh
-                    level <= 0.01f -> Icons.Outlined.VolumeOff
-                    else -> Icons.Outlined.VolumeUp
+                    level <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
+                    else -> Icons.AutoMirrored.Rounded.VolumeUp
                 },
                 fraction = level,
                 percentLabel = "${(level * 100).toInt()}%",
@@ -1059,8 +1302,8 @@ fun FullScreenVideoPlayer(
             Column(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
-                    .background(SurfaceGlassOverlay)
-                    .border(1.dp, BorderGlassControl, RoundedCornerShape(16.dp))
+                    .background(SmokedGlassFill)
+                    .border(1.dp, SmokedDrawerBorder, RoundedCornerShape(16.dp))
                     .padding(horizontal = 22.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1073,7 +1316,7 @@ fun FullScreenVideoPlayer(
                 )
                 Text(
                     text = "${formatSignedDelta(seekDeltaMs)}  ·  ${MediaFormatters.formatTimestamp(durationMs)}",
-                    color = XPlayThemeValues.tokens.accent,
+                    color = accent,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1095,8 +1338,8 @@ fun FullScreenVideoPlayer(
                 modifier = Modifier
                     .pressScale(interaction, pressedScale = 0.94f)
                     .clip(CircleShape)
-                    .background(SurfaceGlassOverlay)
-                    .border(1.dp, BorderGlassControl, CircleShape)
+                    .background(SmokedGlassFill)
+                    .border(1.dp, SmokedDrawerBorder, CircleShape)
                     .clickable(
                         interactionSource = interaction,
                         indication = null,
@@ -1110,22 +1353,12 @@ fun FullScreenVideoPlayer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.LockOpen,
-                    contentDescription = "Unlock screen",
-                    tint = PrimaryWhite,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Unlock",
-                    color = PrimaryWhite,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Icon(Icons.Outlined.LockOpen, "Unlock screen", tint = PrimaryWhite, modifier = Modifier.size(18.dp))
+                Text("Unlock", color = PrimaryWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        // Playback Error Recovery Card (never crashes silently)
+        // Playback Error Recovery Card
         playbackError?.let { message ->
             Column(
                 modifier = Modifier
@@ -1138,17 +1371,8 @@ fun FullScreenVideoPlayer(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Playback error",
-                    color = XPlayThemeValues.tokens.accent,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = message,
-                    color = PrimaryWhite,
-                    fontSize = 14.sp,
-                )
+                Text("Playback error", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(message, color = PrimaryWhite, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
@@ -1182,7 +1406,9 @@ fun FullScreenVideoPlayer(
             }
         }
 
-        // Full Dark Frosted-Glass Chrome Overlay (hidden cleanly in PiP window)
+        // ============================================================
+        // Main Smoked-Glass Overlay matching design_refs/08_video_player.png
+        // ============================================================
         AnimatedVisibility(
             visible = controlsVisible && !isLocked && !isInPipMode,
             enter = fadeIn(tween(180, easing = XPlayEaseOutStrong)),
@@ -1196,174 +1422,180 @@ fun FullScreenVideoPlayer(
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
                         .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xC209090B), Color.Transparent),
-                            ),
+                            Brush.verticalGradient(listOf(Color(0xD409090B), Color.Transparent)),
                         )
                         .statusBarsPadding()
                         .displayCutoutPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    GlassCircleButton(
+                    SmokedCircleButton(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
                         onClick = {
                             persistProgress(exoPlayer.currentPosition, exoPlayer.duration)
                             onDismiss()
                         },
-                        visualSize = 40.dp,
+                        visualSize = 42.dp,
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = video.title,
-                            color = PrimaryWhite,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = buildString {
-                                append(video.bucketName)
-                                video.resolutionBadge?.let { append(" · $it") }
-                                if (ffmpegAvailable) append(" · FFmpeg")
+                    Text(
+                        text = video.displayName.ifBlank { video.title },
+                        color = PrimaryWhite,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 6.dp),
+                    )
+                    if (userPrefs.playerShowSubtitleButton) {
+                        SmokedCircleButton(
+                            icon = Icons.Outlined.ClosedCaption,
+                            contentDescription = "Subtitles",
+                            onClick = {
+                                showSubtitleSheet = true
+                                lastInteractionTick++
                             },
-                            color = TextSecondary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            visualSize = 42.dp,
+                            iconSize = 20.dp,
                         )
                     }
-                    GlassCircleButton(
-                        icon = Icons.Outlined.PictureInPictureAlt,
-                        contentDescription = "Enter Picture-in-Picture",
+                    if (userPrefs.playerShowAudioButton) {
+                        SmokedCircleButton(
+                            icon = Icons.Outlined.Headphones,
+                            contentDescription = "Play as background audio",
+                            onClick = {
+                                val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                persistProgress(currentPos, exoPlayer.duration)
+                                onPlayAsAudio(currentPos)
+                            },
+                            visualSize = 42.dp,
+                            iconSize = 20.dp,
+                        )
+                    }
+                    if (userPrefs.playerShowQueueButton) {
+                        SmokedCircleButton(
+                            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                            contentDescription = "Queue",
+                            onClick = {
+                                showQueueSheet = true
+                                lastInteractionTick++
+                            },
+                            visualSize = 42.dp,
+                            iconSize = 22.dp,
+                        )
+                    }
+                    SmokedCircleButton(
+                        icon = Icons.Outlined.MoreVert,
+                        contentDescription = "More tools",
                         onClick = {
-                            onEnterPip(videoWidth, videoHeight, exoPlayer.isPlaying)
-                        },
-                        visualSize = 40.dp,
-                        iconSize = 19.dp,
-                    )
-                    GlassCircleButton(
-                        icon = Icons.Outlined.ScreenRotation,
-                        contentDescription = "Orientation: ${orientationMode.label}",
-                        onClick = {
-                            orientationMode = orientationMode.next()
-                            showTransientBanner("Orientation: ${orientationMode.label}")
+                            showToolsDrawer = true
                             lastInteractionTick++
                         },
-                        visualSize = 40.dp,
-                        iconSize = 19.dp,
-                    )
-                    GlassCircleButton(
-                        icon = Icons.Outlined.Subtitles,
-                        contentDescription = "Audio and subtitles",
-                        onClick = {
-                            showTrackSheet = true
-                            lastInteractionTick++
-                        },
-                        visualSize = 40.dp,
-                        iconSize = 19.dp,
-                    )
-                    GlassCircleButton(
-                        icon = Icons.Outlined.Lock,
-                        contentDescription = "Lock screen controls",
-                        onClick = {
-                            isLocked = true
-                            controlsVisible = false
-                            lockHintVisible = true
-                        },
-                        visualSize = 40.dp,
-                        iconSize = 19.dp,
+                        visualSize = 42.dp,
+                        iconSize = 20.dp,
                     )
                 }
 
-                // Center Play / Pause / ±10s controls
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassCircleButton(
-                        icon = Icons.Outlined.Replay10,
-                        contentDescription = "Back 10 seconds",
-                        onClick = {
-                            val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                            exoPlayer.seekTo(target)
-                            positionMs = target
-                            lastInteractionTick++
-                        },
-                        visualSize = 52.dp,
-                        iconSize = 26.dp,
-                        containerColor = SurfaceGlassOverlay,
-                    )
-
-                    val playInteraction = remember { MutableInteractionSource() }
-                    Box(
+                // Left vertical edge: Mute + Lock
+                if (userPrefs.playerShowMuteButton || userPrefs.playerShowLockButton) {
+                    Column(
                         modifier = Modifier
-                            .size(68.dp)
-                            .pressScale(playInteraction, pressedScale = 0.92f)
-                            .clip(CircleShape)
-                            .background(PrimaryWhite)
-                            .clickable(
-                                interactionSource = playInteraction,
-                                indication = null,
+                            .align(Alignment.CenterStart)
+                            .displayCutoutPadding()
+                            .padding(start = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (userPrefs.playerShowMuteButton) {
+                            SmokedCircleButton(
+                                icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                isActive = isMuted,
                                 onClick = {
-                                    if (exoPlayer.isPlaying) {
-                                        exoPlayer.pause()
+                                    if (!isMuted) {
+                                        preMuteVolume = volumeLevel
+                                        isMuted = true
                                     } else {
-                                        if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                                            exoPlayer.seekTo(0L)
-                                        }
-                                        exoPlayer.play()
+                                        isMuted = false
+                                        volumeLevel = preMuteVolume
                                     }
                                     lastInteractionTick++
                                 },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = OnPrimaryBlack,
-                            modifier = Modifier.size(34.dp),
-                        )
+                                visualSize = 44.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
+                        if (userPrefs.playerShowLockButton) {
+                            SmokedCircleButton(
+                                icon = Icons.Outlined.Lock,
+                                contentDescription = "Lock screen controls",
+                                onClick = {
+                                    isLocked = true
+                                    controlsVisible = false
+                                    lockHintVisible = true
+                                },
+                                visualSize = 44.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
                     }
-
-                    GlassCircleButton(
-                        icon = Icons.Outlined.Forward10,
-                        contentDescription = "Forward 10 seconds",
-                        onClick = {
-                            val target = (exoPlayer.currentPosition + 10_000L)
-                                .coerceAtMost(durationMs.coerceAtLeast(0L))
-                            exoPlayer.seekTo(target)
-                            positionMs = target
-                            lastInteractionTick++
-                        },
-                        visualSize = 52.dp,
-                        iconSize = 26.dp,
-                        containerColor = SurfaceGlassOverlay,
-                    )
                 }
 
-                // Bottom scrim + seek bar + quick frosted control pills
+                // Right vertical edge: Cut + Rotate Screen
+                if (userPrefs.playerShowCutButton || userPrefs.playerShowRotateButton) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .displayCutoutPadding()
+                            .padding(end = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (userPrefs.playerShowCutButton) {
+                            SmokedCircleButton(
+                                icon = Icons.Outlined.ContentCut,
+                                contentDescription = "Cut video",
+                                onClick = {
+                                    showTrimSheet = true
+                                    lastInteractionTick++
+                                },
+                                visualSize = 44.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
+                        if (userPrefs.playerShowRotateButton) {
+                            SmokedCircleButton(
+                                icon = Icons.Outlined.ScreenRotation,
+                                contentDescription = "Rotate screen (${orientationMode.label})",
+                                onClick = {
+                                    orientationMode = orientationMode.next()
+                                    showTransientBanner("Orientation: ${orientationMode.label}")
+                                    lastInteractionTick++
+                                },
+                                visualSize = 44.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
+                    }
+                }
+
+                // Bottom scrim + timeline + main playback controls row
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color(0xD809090B)),
-                            ),
+                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xDC09090B))),
                         )
                         .navigationBarsPadding()
                         .displayCutoutPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val displayedPos = if (isSliderDragging) sliderDragMs else positionMs
                     val safeDuration = durationMs.coerceAtLeast(1L)
+                    val remaining = (durationMs - displayedPos).coerceAtLeast(0L)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1373,85 +1605,175 @@ fun FullScreenVideoPlayer(
                         Text(
                             text = MediaFormatters.formatTimestamp(displayedPos),
                             color = PrimaryWhite,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                        Slider(
-                            value = (displayedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
-                            onValueChange = { frac ->
-                                isSliderDragging = true
-                                sliderDragMs = (frac * safeDuration).toLong()
-                                lastInteractionTick++
-                            },
-                            onValueChangeFinished = {
-                                isSliderDragging = false
-                                exoPlayer.seekTo(sliderDragMs)
-                                positionMs = sliderDragMs
-                                persistProgress(sliderDragMs, durationMs)
-                                lastInteractionTick++
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = PrimaryWhite,
-                                activeTrackColor = XPlayThemeValues.tokens.accent,
-                                inactiveTrackColor = ProgressTrack,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Slider(
+                                value = (displayedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
+                                onValueChange = { frac ->
+                                    isSliderDragging = true
+                                    sliderDragMs = (frac * safeDuration).toLong()
+                                    lastInteractionTick++
+                                },
+                                onValueChangeFinished = {
+                                    isSliderDragging = false
+                                    exoPlayer.seekTo(sliderDragMs)
+                                    positionMs = sliderDragMs
+                                    persistProgress(sliderDragMs, durationMs)
+                                    lastInteractionTick++
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = PrimaryWhite,
+                                    activeTrackColor = accent,
+                                    inactiveTrackColor = ProgressTrack,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            // Subtle Bookmark & A/B Repeat markers on timeline
+                            if (durationMs > 0L) {
+                                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                                    Box(modifier = Modifier.fillMaxWidth().height(10.dp)) {
+                                        bookmarks.forEach { bm ->
+                                            val frac = (bm.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .fillMaxWidth(frac.coerceAtLeast(0.001f)),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.CenterEnd)
+                                                        .size(width = 2.dp, height = 7.dp)
+                                                        .background(PrimaryWhite.copy(alpha = 0.85f)),
+                                                )
+                                            }
+                                        }
+                                        abPointAMs?.let { a ->
+                                            val frac = (a.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .fillMaxWidth(frac.coerceAtLeast(0.001f)),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.CenterEnd)
+                                                        .size(width = 2.5.dp, height = 9.dp)
+                                                        .background(Color(0xFF38BDF8)),
+                                                )
+                                            }
+                                        }
+                                        abPointBMs?.let { b ->
+                                            val frac = (b.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .fillMaxWidth(frac.coerceAtLeast(0.001f)),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.CenterEnd)
+                                                        .size(width = 2.5.dp, height = 9.dp)
+                                                        .background(Color(0xFFF59E0B)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Text(
-                            text = MediaFormatters.formatTimestamp(durationMs),
-                            color = TextMuted,
-                            fontSize = 12.sp,
+                            text = formatRemainingNegative(remaining),
+                            color = PrimaryWhite,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
 
+                    // Bottom controls row matching 08_video_player.png
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ControlPillButton(
-                            icon = Icons.Outlined.Speed,
-                            label = formatSpeedLabel(currentSpeed),
+                        SmokedCircleButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous video",
                             onClick = {
-                                showSpeedSheet = true
+                                if (onPlayPrevVideo != null) {
+                                    onPlayPrevVideo()
+                                } else {
+                                    exoPlayer.seekTo(0L)
+                                    positionMs = 0L
+                                }
                                 lastInteractionTick++
                             },
+                            visualSize = 44.dp,
+                            iconSize = 22.dp,
                         )
-                        ControlPillButton(
-                            icon = Icons.Outlined.AspectRatio,
-                            label = aspectMode.label,
+
+                        val playInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .pressScale(playInteraction, pressedScale = 0.92f)
+                                .clip(CircleShape)
+                                .background(PrimaryWhite)
+                                .clickable(
+                                    interactionSource = playInteraction,
+                                    indication = null,
+                                    onClick = {
+                                        if (exoPlayer.isPlaying) {
+                                            exoPlayer.pause()
+                                        } else {
+                                            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                                exoPlayer.seekTo(0L)
+                                            }
+                                            exoPlayer.play()
+                                        }
+                                        lastInteractionTick++
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = OnPrimaryBlack,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+
+                        SmokedCircleButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = "Next video",
                             onClick = {
-                                aspectMode = aspectMode.next()
-                                zoomScale = 1f
-                                panX = 0f
-                                panY = 0f
-                                showTransientBanner("Aspect: ${aspectMode.label}")
+                                if (onPlayNextVideo != null) {
+                                    onPlayNextVideo()
+                                } else {
+                                    val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L))
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                }
                                 lastInteractionTick++
                             },
+                            visualSize = 44.dp,
+                            iconSize = 22.dp,
                         )
-                        ControlPillButton(
-                            icon = Icons.Outlined.Subtitles,
-                            label = "Tracks",
-                            onClick = {
-                                showTrackSheet = true
-                                lastInteractionTick++
-                            },
-                        )
-                        ControlPillButton(
-                            icon = Icons.Outlined.Headphones,
-                            label = "Audio",
-                            onClick = {
-                                val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                                persistProgress(currentPos, exoPlayer.duration)
-                                onPlayAsAudio(currentPos)
-                            },
-                        )
+
                         Spacer(modifier = Modifier.weight(1f))
+
                         if (zoomScale > 1.05f) {
-                            ControlPillButton(
-                                icon = Icons.Outlined.AspectRatio,
+                            SmokedPillButton(
                                 label = "Reset",
                                 onClick = {
                                     zoomScale = 1f
@@ -1459,6 +1781,47 @@ fun FullScreenVideoPlayer(
                                     panY = 0f
                                     lastInteractionTick++
                                 },
+                                height = 40.dp,
+                            )
+                        }
+
+                        if (userPrefs.playerShowSpeedPill) {
+                            SmokedPillButton(
+                                label = "${formatSpeedLabel(currentSpeed)} Speed",
+                                onClick = {
+                                    showSpeedSheet = true
+                                    lastInteractionTick++
+                                },
+                                height = 42.dp,
+                            )
+                        }
+
+                        if (userPrefs.playerShowAspectButton) {
+                            SmokedCircleButton(
+                                icon = Icons.Outlined.AspectRatio,
+                                contentDescription = "Aspect ratio (${aspectMode.label})",
+                                onClick = {
+                                    aspectMode = aspectMode.next()
+                                    zoomScale = 1f
+                                    panX = 0f
+                                    panY = 0f
+                                    showTransientBanner("Aspect: ${aspectMode.label}")
+                                    lastInteractionTick++
+                                },
+                                visualSize = 42.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
+
+                        if (userPrefs.playerShowPipButton) {
+                            SmokedCircleButton(
+                                icon = Icons.Outlined.PictureInPictureAlt,
+                                contentDescription = "Enter Picture-in-Picture",
+                                onClick = {
+                                    onEnterPip(videoWidth, videoHeight, exoPlayer.isPlaying)
+                                },
+                                visualSize = 42.dp,
+                                iconSize = 20.dp,
                             )
                         }
                     }
@@ -1466,7 +1829,136 @@ fun FullScreenVideoPlayer(
             }
         }
 
-        // Speed selector modal sheet
+        // Right-Side Tools Drawer (design_refs/09_video_player_drawer.png)
+        PlayerToolsDrawer(
+            visible = showToolsDrawer && !isInPipMode,
+            isFavorite = isFavorite,
+            bookmarkCount = bookmarks.size,
+            isVrMode = isVrMode,
+            isNightMode = isNightMode,
+            isMirrorMode = isMirrorMode,
+            abRepeatActive = abPointAMs != null && abPointBMs != null,
+            sleepTimerLabel = sleepBadgeLabel,
+            isShuffleEnabled = isShuffleEnabled,
+            repeatMode = repeatMode,
+            brightness = brightnessLevel,
+            decoderMode = activeDecoderMode,
+            onDismiss = { showToolsDrawer = false },
+            onAudioTrackClick = {
+                showToolsDrawer = false
+                showAudioTrackSheet = true
+            },
+            onEqualizerClick = {
+                showToolsDrawer = false
+                if (playerEqManager.state.value.isSupported) {
+                    showEqualizerSheet = true
+                } else {
+                    runCatching {
+                        val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                            putExtra(AudioEffect.EXTRA_AUDIO_SESSION, exoPlayer.audioSessionId)
+                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MOVIE)
+                        }
+                        context.startActivity(intent)
+                    }.onFailure {
+                        showTransientBanner("Equalizer unavailable on this device")
+                    }
+                }
+            },
+            onCastClick = {
+                showToolsDrawer = false
+                if (!openSystemCastSettings(context)) {
+                    showTransientBanner("Cast settings unavailable on this device")
+                }
+            },
+            onShareClick = {
+                showToolsDrawer = false
+                shareVideo(context, video)
+            },
+            onCutClick = {
+                showToolsDrawer = false
+                showTrimSheet = true
+            },
+            onFavoriteClick = {
+                onToggleFavorite()
+                showTransientBanner(if (!isFavorite) "Added to Favorites" else "Removed from Favorites")
+            },
+            onBookmarkClick = {
+                showToolsDrawer = false
+                showBookmarkSheet = true
+            },
+            onVrClick = {
+                isVrMode = !isVrMode
+                showToolsDrawer = false
+                zoomScale = 1f
+                panX = 0f
+                panY = 0f
+                showTransientBanner(if (isVrMode) "VR Side-by-Side enabled" else "VR disabled")
+            },
+            onAbRepeatClick = {
+                showToolsDrawer = false
+                showAbRepeatSheet = true
+            },
+            onNightModeClick = {
+                isNightMode = !isNightMode
+                showTransientBanner(if (isNightMode) "Night mode enabled" else "Night mode off")
+            },
+            onMirrorModeClick = {
+                isMirrorMode = !isMirrorMode
+                showTransientBanner(if (isMirrorMode) "Mirror mode enabled" else "Mirror mode off")
+            },
+            onTimerClick = {
+                showToolsDrawer = false
+                showSleepSheet = true
+            },
+            onShuffleClick = {
+                isShuffleEnabled = !isShuffleEnabled
+                showTransientBanner(if (isShuffleEnabled) "Shuffle on" else "Shuffle off")
+            },
+            onLoopOneClick = {
+                isShuffleEnabled = false
+                repeatMode = Player.REPEAT_MODE_ONE
+                showTransientBanner("Loop one")
+            },
+            onLoopAllClick = {
+                isShuffleEnabled = false
+                repeatMode = Player.REPEAT_MODE_ALL
+                showTransientBanner("Loop all")
+            },
+            onLoopOffClick = {
+                isShuffleEnabled = false
+                repeatMode = Player.REPEAT_MODE_OFF
+                showTransientBanner("Loop off")
+            },
+            onBrightnessChange = { applyWindowBrightness(it) },
+            onSelectDecoder = { mode ->
+                if (!activeDecoderMode.equals(mode, ignoreCase = true)) {
+                    decoderResumeMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    activeDecoderMode = mode
+                    scope.launch { repository.updatePrefs { it.copy(decoderMode = mode) } }
+                    showTransientBanner(if (mode == "SOFTWARE") "Switched to SW Decoder" else "Switched to HW Decoder")
+                }
+            },
+            onEditPlayerClick = {
+                showToolsDrawer = false
+                showEditPlayerSheet = true
+            },
+            onTutorialsClick = {
+                showToolsDrawer = false
+                showTutorialsSheet = true
+            },
+            onFileInfoClick = {
+                showToolsDrawer = false
+                showFileInfoSheet = true
+            },
+            onFeedbackClick = {
+                showToolsDrawer = false
+                sendPlayerFeedbackEmail(context, video.displayName.ifBlank { video.title })
+            },
+        )
+
+        // ---------- Supporting Real Sheets ----------
+
         if (showSpeedSheet) {
             SpeedSelectorSheet(
                 currentSpeed = currentSpeed,
@@ -1478,20 +1970,30 @@ fun FullScreenVideoPlayer(
             )
         }
 
-        // Audio & Subtitle track selector sheet (+ SAF external subtitle import)
-        if (showTrackSheet) {
+        if (showSubtitleSheet) {
             TrackSelectorSheet(
                 audioTracks = audioOptions,
                 subtitleTracks = subtitleOptions,
                 ffmpegAvailable = ffmpegAvailable,
-                onSelectAudio = { option ->
-                    val group = option.mediaTrackGroup ?: return@TrackSelectorSheet
-                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                        .buildUpon()
-                        .setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
-                        .build()
-                    showTransientBanner("Audio: ${option.label}")
+                showAudioSection = false,
+                showSubtitleSection = true,
+                subtitleFontSizeSp = userPrefs.subtitleFontSizeSp,
+                subtitleColorHex = userPrefs.subtitleColorHex,
+                onSubtitleFontSizeChange = { size ->
+                    scope.launch {
+                        repository.updatePrefs {
+                            it.copy(subtitleCustomizationEnabled = true, subtitleFontSizeSp = size)
+                        }
+                    }
                 },
+                onSubtitleColorChange = { hex ->
+                    scope.launch {
+                        repository.updatePrefs {
+                            it.copy(subtitleCustomizationEnabled = true, subtitleColorHex = hex)
+                        }
+                    }
+                },
+                onSelectAudio = { },
                 onSelectSubtitle = { option ->
                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
                     if (option.isOffOption || option.mediaTrackGroup == null) {
@@ -1506,51 +2008,194 @@ fun FullScreenVideoPlayer(
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
                 },
-                onImportExternalSubtitle = {
-                    subtitlePickerLauncher.launch(arrayOf("*/*"))
+                onImportExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+                onDismiss = { showSubtitleSheet = false },
+            )
+        }
+
+        if (showAudioTrackSheet) {
+            TrackSelectorSheet(
+                audioTracks = audioOptions,
+                subtitleTracks = subtitleOptions,
+                ffmpegAvailable = ffmpegAvailable,
+                showAudioSection = true,
+                showSubtitleSection = false,
+                onSelectAudio = { option ->
+                    val group = option.mediaTrackGroup ?: return@TrackSelectorSheet
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
+                        .build()
+                    showTransientBanner("Audio: ${option.label}")
                 },
-                onDismiss = { showTrackSheet = false },
+                onSelectSubtitle = { },
+                onImportExternalSubtitle = { },
+                onDismiss = { showAudioTrackSheet = false },
+            )
+        }
+
+        if (showQueueSheet) {
+            VideoQueueSheet(
+                queue = folderQueue,
+                currentMediaKey = video.mediaKey,
+                onSelectVideo = { target ->
+                    onSelectQueueVideo?.invoke(target)
+                },
+                onDismiss = { showQueueSheet = false },
+            )
+        }
+
+        if (showEqualizerSheet) {
+            AudioEqualizerSheet(
+                eqStateFlow = playerEqManager.state,
+                onToggleEnabled = { playerEqManager.setEnabled(it) },
+                onSelectPreset = { playerEqManager.applyPreset(it) },
+                onBandChange = { idx, frac -> playerEqManager.setBandLevel(idx, frac) },
+                onBassBoostChange = { playerEqManager.setBassBoost(it) },
+                onDismiss = { showEqualizerSheet = false },
+            )
+        }
+
+        if (showTrimSheet) {
+            TrimVideoSheet(
+                video = video,
+                durationMs = durationMs.coerceAtLeast(video.durationMs),
+                isTrimming = isTrimming,
+                trimProgress = trimProgress,
+                onStartTrim = { startMs, endMs ->
+                    scope.launch {
+                        isTrimming = true
+                        trimProgress = 0f
+                        val result = VideoTrimmer.trimVideo(
+                            context = context,
+                            video = video,
+                            startMs = startMs,
+                            endMs = endMs,
+                            onProgress = { p -> trimProgress = p },
+                        )
+                        isTrimming = false
+                        showTrimSheet = false
+                        if (result.success) repository.rescan()
+                        showTransientBanner(result.message)
+                    }
+                },
+                onDismiss = { showTrimSheet = false },
+            )
+        }
+
+        if (showBookmarkSheet) {
+            BookmarkSheet(
+                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                bookmarks = bookmarks,
+                onAddBookmark = { label ->
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    scope.launch {
+                        repository.addBookmark(video.mediaKey, pos, label)
+                        showTransientBanner("Bookmarked at ${MediaFormatters.formatTimestamp(pos)}")
+                    }
+                },
+                onSeekTo = { target ->
+                    exoPlayer.seekTo(target)
+                    positionMs = target
+                },
+                onDeleteBookmark = { id ->
+                    scope.launch { repository.deleteBookmark(id) }
+                },
+                onDismiss = { showBookmarkSheet = false },
+            )
+        }
+
+        if (showAbRepeatSheet) {
+            AbRepeatSheet(
+                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                pointAMs = abPointAMs,
+                pointBMs = abPointBMs,
+                onSetA = {
+                    val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    abPointAMs = cur
+                    if (abPointBMs != null && abPointBMs!! <= cur) abPointBMs = null
+                    showTransientBanner("Loop Point A: ${MediaFormatters.formatTimestamp(cur)}")
+                },
+                onSetB = {
+                    val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val a = abPointAMs ?: 0L
+                    if (cur > a + 500L) {
+                        abPointBMs = cur
+                        showTransientBanner("A-B Loop Active")
+                    } else {
+                        showTransientBanner("Point B must be after Point A")
+                    }
+                },
+                onClear = {
+                    abPointAMs = null
+                    abPointBMs = null
+                    showTransientBanner("A-B Loop Cleared")
+                },
+                onDismiss = { showAbRepeatSheet = false },
+            )
+        }
+
+        if (showSleepSheet) {
+            VideoSleepTimerSheet(
+                activeOption = sleepOption,
+                remainingSec = sleepRemainingSec,
+                onSelect = { opt ->
+                    sleepOption = opt
+                    showTransientBanner(if (opt == VideoSleepOption.OFF) "Sleep timer off" else "Timer: ${opt.label}")
+                },
+                onDismiss = { showSleepSheet = false },
+            )
+        }
+
+        if (showEditPlayerSheet) {
+            EditPlayerSheet(
+                prefs = userPrefs,
+                onUpdatePrefs = { transform -> scope.launch { repository.updatePrefs(transform) } },
+                onDismiss = { showEditPlayerSheet = false },
+            )
+        }
+
+        if (showTutorialsSheet) {
+            TutorialsSheet(onDismiss = { showTutorialsSheet = false })
+        }
+
+        if (showFileInfoSheet) {
+            FileInfoSheet(
+                video = video,
+                videoCodec = techInfo.first.first,
+                audioCodec = techInfo.first.second,
+                fps = techInfo.second,
+                bitrateKbps = techInfo.third,
+                decoderLabel = if (activeDecoderMode.equals("SOFTWARE", ignoreCase = true)) "SW Decoder" else "HW Decoder",
+                onDismiss = { showFileInfoSheet = false },
             )
         }
     }
 }
 
-@Composable
-private fun ControlPillButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
+private fun applySubtitleStyle(
+    view: PlayerView,
+    userPrefs: UserPrefsEntity,
+    subtitleTextColor: Int,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        modifier = Modifier
-            .height(38.dp)
-            .pressScale(interaction, pressedScale = 0.94f)
-            .clip(CircleShape)
-            .background(SurfaceGlassOverlay)
-            .border(1.dp, BorderGlassControl, CircleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = PrimaryWhite,
-            modifier = Modifier.size(16.dp),
+    if (userPrefs.subtitleCustomizationEnabled) {
+        view.subtitleView?.setFixedTextSize(
+            TypedValue.COMPLEX_UNIT_SP,
+            userPrefs.subtitleFontSizeSp,
         )
-        Text(
-            text = label,
-            color = PrimaryWhite,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+        view.subtitleView?.setStyle(
+            CaptionStyleCompat(
+                subtitleTextColor,
+                AndroidColor.TRANSPARENT,
+                AndroidColor.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                AndroidColor.BLACK,
+                null,
+            ),
         )
+    } else {
+        view.subtitleView?.setUserDefaultTextSize()
+        view.subtitleView?.setUserDefaultStyle()
     }
 }
 
@@ -1563,18 +2208,13 @@ private fun VerticalLevelOsd(
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(SurfaceGlassOverlay)
-            .border(1.dp, BorderGlassControl, RoundedCornerShape(18.dp))
+            .background(SmokedGlassFill)
+            .border(1.dp, SmokedDrawerBorder, RoundedCornerShape(18.dp))
             .padding(horizontal = 12.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = PrimaryWhite,
-            modifier = Modifier.size(20.dp),
-        )
+        Icon(icon, null, tint = PrimaryWhite, modifier = Modifier.size(20.dp))
         Box(
             modifier = Modifier
                 .width(5.dp)
@@ -1591,12 +2231,7 @@ private fun VerticalLevelOsd(
                     .background(PrimaryWhite),
             )
         }
-        Text(
-            text = percentLabel,
-            color = PrimaryWhite,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Text(percentLabel, color = PrimaryWhite, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

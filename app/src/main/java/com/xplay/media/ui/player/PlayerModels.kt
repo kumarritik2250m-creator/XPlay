@@ -13,7 +13,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import java.util.Locale
 
-val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+val PLAYBACK_SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
 
 @OptIn(UnstableApi::class)
 enum class AspectMode(
@@ -194,4 +194,30 @@ fun formatSignedDelta(deltaMs: Long): String {
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return String.format(Locale.US, "%s%d:%02d", sign, mins, secs)
+}
+
+fun formatRemainingNegative(remainingMs: Long): String {
+    val totalSec = (remainingMs.coerceAtLeast(0L) / 1000L)
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "-%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.US, "-%02d:%02d", mins, secs)
+    }
+}
+
+enum class VideoSleepOption(val label: String, val minutes: Int, val endOfVideo: Boolean = false) {
+    OFF("Off", 0),
+    M15("15m", 15),
+    M30("30m", 30),
+    M45("45m", 45),
+    M60("60m", 60),
+    END_OF_VIDEO("End of video", 0, endOfVideo = true),
+}
+
+enum class DecoderChoice(val key: String, val label: String) {
+    HW("HARDWARE", "HW Decoder"),
+    SW("SOFTWARE", "SW Decoder"),
 }

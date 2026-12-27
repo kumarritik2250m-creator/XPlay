@@ -2,6 +2,8 @@ package com.xplay.media.data.repository
 
 import android.content.Context
 import android.os.Environment
+import com.xplay.media.data.db.BookmarkEntity
+import com.xplay.media.data.db.FavoriteEntity
 import com.xplay.media.data.db.MediaMetadataEntity
 import com.xplay.media.data.db.PlaybackProgressEntity
 import com.xplay.media.data.db.PlaylistEntity
@@ -12,6 +14,8 @@ import com.xplay.media.data.db.UserPrefsEntity
 import com.xplay.media.data.db.VaultItemEntity
 import com.xplay.media.data.db.XPlayDatabase
 import com.xplay.media.data.mediastore.MediaStoreScanner
+import com.xplay.media.data.model.AudioAlbumGroup
+import com.xplay.media.data.model.AudioArtistGroup
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.ManagedFolderEntry
 import com.xplay.media.data.model.MediaKind
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -89,6 +94,9 @@ class MediaRepository(
 
     val historyItems: Flow<List<PlaybackProgressEntity>> =
         database.playbackProgressDao().observeAll()
+
+    val favoriteKeys: Flow<Set<String>> =
+        database.favoriteDao().observeAllKeys().map { it.toSet() }
 
     val userPrefs: Flow<UserPrefsEntity?> =
         database.userPrefsDao().observePrefs()
@@ -165,13 +173,15 @@ class MediaRepository(
                         }
                     }.filter { it.mediaKey !in trashedKeys }
 
-                    // Compute Media Manage folder list across ALL non-trashed media
-                    val folderNames = (mergedAllVideos.map { it.bucketName } + mergedAllAudio.map { it.bucketName })
+                    // O(V + A) Media Manage folder list across ALL non-trashed media
+                    val videosByBucket = mergedAllVideos.groupBy { it.bucketName }
+                    val audioByBucket = mergedAllAudio.groupBy { it.bucketName }
+                    val folderNames = (videosByBucket.keys + audioByBucket.keys)
                         .distinct()
                         .sortedBy { it.lowercase() }
                     val managedFolders = folderNames.map { name ->
-                        val fv = mergedAllVideos.filter { it.bucketName == name }
-                        val fa = mergedAllAudio.filter { it.bucketName == name }
+                        val fv = videosByBucket[name].orEmpty()
+                        val fa = audioByBucket[name].orEmpty()
                         ManagedFolderEntry(
                             bucketName = name,
                             videoCount = fv.size,
@@ -187,13 +197,43 @@ class MediaRepository(
 
                     val extFilter = prefs.audioFormatFilter.uppercase()
                     val minAudioMs = prefs.ignoreShortAudioSeconds * 1_000L
-                    val visibleAudio = mergedAllAudio.filter { track ->
-                        val notHidden = track.bucketName !in hiddenFolders
-                        val matchesFormat = extFilter == "ALL" || track.formatBadge == extFilter
-                        val matchesDuration = minAudioMs <= 0L || track.durationMs >= minAudioMs
-                        val passesNoMedia = !prefs.ignoreNoMediaFolders || !hasNoMediaMarker(track.relativePath)
-                        notHidden && matchesFormat && matchesDuration && passesNoMedia
+                    val noMediaCache = HashMap<String, Boolean>()
+                    val visibleAudio = withContext(Dispatchers.IO) {
+                        mergedAllAudio.filter { track ->
+                            val notHidden = track.bucketName !in hiddenFolders
+                            val matchesFormat = extFilter == "ALL" || track.formatBadge == extFilter
+                            val matchesDuration = minAudioMs <= 0L || track.durationMs >= minAudioMs
+                            val passesNoMedia = !prefs.ignoreNoMediaFolders ||
+                                !noMediaCache.getOrPut(track.relativePath) {
+                                    hasNoMediaMarker(track.relativePath)
+                                }
+                            notHidden && matchesFormat && matchesDuration && passesNoMedia
+                        }
                     }
+
+                    val audioFolders = visibleAudio.map { it.bucketName }.distinct().sorted()
+                    val audioArtistGroups = visibleAudio
+                        .groupBy { it.artist }
+                        .map { (artist, items) ->
+                            AudioArtistGroup(
+                                name = artist,
+                                artworkAlbumId = items.firstOrNull { it.albumId > 0L }?.albumId ?: 0L,
+                                tracks = items,
+                            )
+                        }
+                        .sortedBy { it.name.lowercase(Locale.US) }
+                    val audioAlbumGroups = visibleAudio
+                        .groupBy { "${it.albumId}_${it.album}" }
+                        .map { (_, items) ->
+                            val first = items.first()
+                            AudioAlbumGroup(
+                                albumId = first.albumId,
+                                name = first.album,
+                                artist = first.artist,
+                                tracks = items,
+                            )
+                        }
+                        .sortedBy { it.name.lowercase(Locale.US) }
 
                     val lastWatched = if (prefs.hideHistory) {
                         visibleVideos.firstOrNull()
@@ -204,6 +244,13 @@ class MediaRepository(
                             ?: visibleVideos.firstOrNull()
                     }
 
+                    val totalVideoBytes = visibleVideos.sumOf { it.sizeBytes }
+                    val totalAudioBytes = visibleAudio.sumOf { it.sizeBytes }
+                    val totalFolderCount = buildSet {
+                        visibleVideos.forEach { add(it.bucketName) }
+                        visibleAudio.forEach { add(it.bucketName) }
+                    }.size
+
                     MediaScanState(
                         hasVideoPermission = meta.hasVideoPermission,
                         hasAudioPermission = meta.hasAudioPermission,
@@ -212,6 +259,9 @@ class MediaRepository(
                         sortedVideos = sortedVideos,
                         sortedVideoMonthGroups = monthGroups,
                         audioTracks = visibleAudio,
+                        audioFolders = audioFolders,
+                        audioArtistGroups = audioArtistGroups,
+                        audioAlbumGroups = audioAlbumGroups,
                         allVideosRaw = mergedAllVideos,
                         allAudioRaw = mergedAllAudio,
                         videoFolders = scanner.groupVideoFolders(visibleVideos),
@@ -220,6 +270,9 @@ class MediaRepository(
                         lastScannedAtMs = meta.lastScannedAtMs,
                         isDbSynced = meta.isDbSynced,
                         errorMessage = meta.errorMessage,
+                        totalVideoBytes = totalVideoBytes,
+                        totalAudioBytes = totalAudioBytes,
+                        totalFolderCount = totalFolderCount,
                     )
                 }
             }.collect { combined ->
@@ -610,6 +663,42 @@ class MediaRepository(
 
     suspend fun removeItemFromPlaylist(playlistId: Long, mediaKey: String) {
         database.playlistDao().removeItemFromPlaylist(playlistId, mediaKey)
+    }
+
+    // Favorites CRUD
+    suspend fun toggleFavorite(mediaKey: String, mediaType: MediaKind): Boolean {
+        val dao = database.favoriteDao()
+        return if (dao.isFavorite(mediaKey)) {
+            dao.deleteByKey(mediaKey)
+            false
+        } else {
+            dao.upsert(
+                FavoriteEntity(
+                    mediaKey = mediaKey,
+                    mediaType = mediaType.name,
+                    addedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            true
+        }
+    }
+
+    // Bookmarks CRUD
+    fun observeBookmarks(mediaKey: String): Flow<List<BookmarkEntity>> =
+        database.bookmarkDao().observeForMedia(mediaKey)
+
+    suspend fun addBookmark(mediaKey: String, positionMs: Long, label: String): Long =
+        database.bookmarkDao().insert(
+            BookmarkEntity(
+                mediaKey = mediaKey,
+                positionMs = positionMs.coerceAtLeast(0L),
+                label = label.trim().ifBlank { "Bookmark" },
+                createdAtMs = System.currentTimeMillis(),
+            ),
+        )
+
+    suspend fun deleteBookmark(bookmarkId: Long) {
+        database.bookmarkDao().deleteById(bookmarkId)
     }
 
     // Preferences updates (single safe serialized path)

@@ -802,19 +802,28 @@ fun CleanSubScreen(
         cacheBytes = loadedCache
     }
 
-    val largeVideos = remember(scanState.allVideosRaw) {
-        scanState.allVideosRaw.filter { it.sizeBytes >= 100L * 1024L * 1024L }.sortedByDescending { it.sizeBytes }
-    }
-    val largeAudio = remember(scanState.allAudioRaw) {
-        scanState.allAudioRaw.filter { it.sizeBytes >= 100L * 1024L * 1024L }.sortedByDescending { it.sizeBytes }
-    }
+    var largeVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var largeAudio by remember { mutableStateOf<List<AudioItem>>(emptyList()) }
+    var duplicateVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
 
-    val duplicateVideos = remember(scanState.allVideosRaw) {
-        scanState.allVideosRaw
-            .groupBy { "${it.sizeBytes}_${it.durationMs / 1000L}" }
-            .values
-            .filter { it.size > 1 }
-            .flatten()
+    LaunchedEffect(scanState.allVideosRaw, scanState.allAudioRaw) {
+        val (lv, la, dv) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val lVid = scanState.allVideosRaw
+                .filter { it.sizeBytes >= 100L * 1024L * 1024L }
+                .sortedByDescending { it.sizeBytes }
+            val lAud = scanState.allAudioRaw
+                .filter { it.sizeBytes >= 100L * 1024L * 1024L }
+                .sortedByDescending { it.sizeBytes }
+            val dVid = scanState.allVideosRaw
+                .groupBy { "${it.sizeBytes}_${it.durationMs / 1000L}" }
+                .values
+                .filter { it.size > 1 }
+                .flatten()
+            Triple(lVid, lAud, dVid)
+        }
+        largeVideos = lv
+        largeAudio = la
+        duplicateVideos = dv
     }
 
     MatteSubScreenScaffold(title = "Clean Storage", onBack = onBack) {

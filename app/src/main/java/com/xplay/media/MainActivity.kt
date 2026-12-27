@@ -28,6 +28,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,17 +51,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -415,15 +421,23 @@ private fun XPlayRootShell(
     val trashItems by repository.trashItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val vaultItems by repository.vaultItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val historyItems by repository.historyItems.collectAsStateWithLifecycle(initialValue = emptyList())
+    val favoriteKeys by repository.favoriteKeys.collectAsStateWithLifecycle(initialValue = emptySet())
     val hasActiveAudio by audioController.hasActiveItem.collectAsStateWithLifecycle()
     val sleepTimerState by audioController.sleepTimerState.collectAsStateWithLifecycle()
     val extractionTasks by audioExtractor.tasks.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val saveableStateHolder = rememberSaveableStateHolder()
 
     var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
+    var visitedTabs by remember { mutableStateOf(setOf(XPlayDestination.VIDEOS)) }
+    var lastSelectedOrdinal by remember { mutableIntStateOf(XPlayDestination.VIDEOS.ordinal) }
+    LaunchedEffect(selectedDestination) {
+        if (selectedDestination !in visitedTabs) {
+            visitedTabs = visitedTabs + selectedDestination
+        }
+        lastSelectedOrdinal = selectedDestination.ordinal
+    }
     var overlayRoute by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     var activeDetailVideo by remember { mutableStateOf<VideoItem?>(null) }
     var activePlayerVideo by remember { mutableStateOf<VideoItem?>(null) }
@@ -671,7 +685,12 @@ private fun XPlayRootShell(
                 if (isRootVisible) {
                     XPlayBottomBar(
                         selectedDestination = selectedDestination,
-                        onSelect = { selectedDestination = it },
+                        onSelect = { dest ->
+                            if (dest !in visitedTabs) {
+                                visitedTabs = visitedTabs + dest
+                            }
+                            selectedDestination = dest
+                        },
                     )
                 }
             },
@@ -698,184 +717,223 @@ private fun XPlayRootShell(
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding()),
             ) {
-                AnimatedContent(
-                    targetState = selectedDestination,
-                    transitionSpec = {
-                        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                        (slideInHorizontally(
-                            animationSpec = tween(180, easing = FastOutSlowInEasing),
-                            initialOffsetX = { (it * 0.06f * direction).toInt() },
-                        ) + fadeIn(tween(160, easing = FastOutSlowInEasing))) togetherWith
-                            (slideOutHorizontally(
-                                animationSpec = tween(180, easing = FastOutSlowInEasing),
-                                targetOffsetX = { -(it * 0.06f * direction).toInt() },
-                            ) + fadeOut(tween(120, easing = FastOutSlowInEasing)))
-                    },
-                    label = "rootDestination",
-                ) { destination ->
-                    saveableStateHolder.SaveableStateProvider(destination.name) {
-                        when (destination) {
-                            XPlayDestination.VIDEOS -> {
-                                HomeScreen(
-                                    scanState = scanState,
-                                    playlists = playlists,
-                                    sortOrder = sortOrder,
-                                    isGridLayout = isGridLayout,
-                                    onSelectSortOrder = { repository.setVideoSortOrder(it) },
-                                    onToggleGridLayout = { repository.setVideoGridLayout(!isGridLayout) },
-                                    showVideoName = userPrefs.showVideoName,
-                                    hideHistory = userPrefs.hideHistory,
-                                    hasMiniPlayer = showMiniPlayer,
-                                    onRequestPermission = {
-                                        permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                                    },
-                                    onOpenSettingsForPermission = onOpenAppSettings,
-                                    onRescan = { repository.rescan() },
-                                    onOpenVideoDetail = { video -> activeDetailVideo = video },
-                                    onQuickMenu = { video -> quickMenuVideo = video },
-                                    onHeroPlayClick = { video -> launchVideoPlayer(video, startInPip = false) },
-                                    onHeroExtractMp3Click = { video -> triggerAudioExtraction(video) },
-                                    onHeroPipClick = { video -> launchVideoPlayer(video, startInPip = true) },
-                                    onCreatePlaylist = { name ->
-                                        scope.launch {
-                                            repository.createPlaylist(name)
-                                            showInfo("Created playlist \"$name\".")
-                                        }
-                                    },
-                                    onDeletePlaylist = { playlist ->
-                                        scope.launch {
-                                            repository.deletePlaylist(playlist)
-                                            showInfo("Deleted playlist \"${playlist.name}\".")
-                                        }
-                                    },
-                                )
+                // Keep-Alive Tab Container: preserves visited Compose trees in memory
+                // so switching back between Videos, Music, Vault, and Me renders in < 16ms.
+                val renderedTabs = if (selectedDestination in visitedTabs) visitedTabs else visitedTabs + selectedDestination
+                Box(modifier = Modifier.fillMaxSize()) {
+                    renderedTabs.forEach { destination ->
+                        key(destination) {
+                            val isActiveTab = destination == selectedDestination
+                            val tabAlpha by animateFloatAsState(
+                                targetValue = if (isActiveTab) 1f else 0f,
+                                animationSpec = tween(160, easing = FastOutSlowInEasing),
+                                label = "tabAlpha_${destination.name}",
+                            )
+                            val targetOffsetFraction = when {
+                                isActiveTab -> 0f
+                                destination.ordinal < selectedDestination.ordinal -> -0.04f
+                                else -> 0.04f
                             }
-
-                            XPlayDestination.MUSIC -> {
-                            MusicScreen(
-                                scanState = scanState,
-                                audioStateFlow = audioController.state,
-                                sleepTimerState = sleepTimerState,
-                                onRequestPermission = {
-                                    permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
-                                },
-                                onPlayTrack = { track, queue ->
-                                    ensureNotificationPermission()
-                                    audioController.playAudioTrack(track, queue)
-                                },
-                                onPlayNext = { track ->
-                                    ensureNotificationPermission()
-                                    audioController.playNextInQueue(track)
-                                    showInfo("Queued \"${track.title}\" to play next.")
-                                },
-                                onAddToPlaylist = { track ->
-                                    playlistTarget = PlaylistTarget.Audio(track)
-                                },
-                                onMoveToVault = { track -> moveAudioToVault(track) },
-                                onMoveToRecycleBin = { track ->
-                                    scope.launch {
-                                        repository.moveAudioToTrash(track)
-                                        showInfo("Moved \"${track.title}\" to Recycle Bin.")
-                                    }
-                                },
-                                onTogglePlayPause = { audioController.togglePlayPause() },
-                                onToggleShuffle = {
-                                    val wasEnabled = audioController.state.value.isShuffleEnabled
-                                    audioController.toggleShuffle()
-                                    showInfo(if (!wasEnabled) "Shuffle enabled." else "Shuffle off.")
-                                },
-                                onEqualizerClick = { showEqualizerSheet = true },
-                                onSelectSleepTimer = { option ->
-                                    audioController.setSleepTimer(option)
-                                    showInfo(
-                                        if (option.label == "Off") "Sleep timer turned off."
-                                        else "Sleep timer set: ${option.label}",
-                                    )
-                                },
+                            val tabOffsetFrac by animateFloatAsState(
+                                targetValue = targetOffsetFraction,
+                                animationSpec = tween(160, easing = FastOutSlowInEasing),
+                                label = "tabOffset_${destination.name}",
                             )
-                        }
 
-                        XPlayDestination.VAULT -> {
-                            VaultScreen(
-                                isPinConfigured = userPrefs.vaultPinHash != null && userPrefs.vaultPinSalt != null,
-                                isUnlocked = isVaultUnlocked,
-                                isBusy = isVaultBusy,
-                                vaultItems = vaultItems,
-                                availableVideos = scanState.videos,
-                                availableAudio = scanState.audioTracks,
-                                onSetPin = { pin ->
-                                    val (hash, salt) = vaultManager.hashPin(pin)
-                                    scope.launch {
-                                        repository.updatePrefs {
-                                            it.copy(vaultPinHash = hash, vaultPinSalt = salt)
-                                        }
-                                        onVaultUnlockedChanged(true)
-                                        showInfo("Vault PIN created.")
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (isActiveTab) 1f else 0f)
+                                    .graphicsLayer {
+                                        alpha = tabAlpha
+                                        translationX = size.width * tabOffsetFrac
                                     }
-                                },
-                                onVerifyPin = { pin ->
-                                    val h = userPrefs.vaultPinHash
-                                    val s = userPrefs.vaultPinSalt
-                                    h != null && s != null && vaultManager.verifyPin(pin, h, s)
-                                },
-                                onUnlocked = { onVaultUnlockedChanged(true) },
-                                onLockNow = {
-                                    onVaultUnlockedChanged(false)
-                                    showInfo("Vault locked.")
-                                },
-                                onLockVideo = { video -> moveVideoToVault(video) },
-                                onLockAudio = { track -> moveAudioToVault(track) },
-                                onPlayVaultItem = { item -> playVaultItem(item) },
-                                onRestoreVaultItem = { item ->
-                                    scope.launch {
-                                        isVaultBusy = true
-                                        val res = vaultManager.restoreToPublicMedia(item)
-                                        isVaultBusy = false
-                                        res.onSuccess {
-                                            repository.rescan()
-                                            showInfo("Restored \"${item.originalDisplayName}\" to library.")
-                                        }.onFailure { err ->
-                                            showInfo(err.localizedMessage ?: "Failed to restore item.")
-                                        }
+                                    .then(
+                                        if (!isActiveTab) {
+                                            Modifier
+                                                .focusProperties { canFocus = false }
+                                                .clearAndSetSemantics { }
+                                                .pointerInput(Unit) {
+                                                    awaitPointerEventScope {
+                                                        while (true) {
+                                                            awaitPointerEvent().changes.forEach { it.consume() }
+                                                        }
+                                                    }
+                                                }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                when (destination) {
+                                    XPlayDestination.VIDEOS -> {
+                                        HomeScreen(
+                                            scanState = scanState,
+                                            playlists = playlists,
+                                            sortOrder = sortOrder,
+                                            isGridLayout = isGridLayout,
+                                            onSelectSortOrder = { repository.setVideoSortOrder(it) },
+                                            onToggleGridLayout = { repository.setVideoGridLayout(!isGridLayout) },
+                                            showVideoName = userPrefs.showVideoName,
+                                            hideHistory = userPrefs.hideHistory,
+                                            hasMiniPlayer = showMiniPlayer,
+                                            onRequestPermission = {
+                                                permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+                                            },
+                                            onOpenSettingsForPermission = onOpenAppSettings,
+                                            onRescan = { repository.rescan() },
+                                            onOpenVideoDetail = { video -> activeDetailVideo = video },
+                                            onQuickMenu = { video -> quickMenuVideo = video },
+                                            onHeroPlayClick = { video -> launchVideoPlayer(video, startInPip = false) },
+                                            onHeroExtractMp3Click = { video -> triggerAudioExtraction(video) },
+                                            onHeroPipClick = { video -> launchVideoPlayer(video, startInPip = true) },
+                                            onCreatePlaylist = { name ->
+                                                scope.launch {
+                                                    repository.createPlaylist(name)
+                                                    showInfo("Created playlist \"$name\".")
+                                                }
+                                            },
+                                            onDeletePlaylist = { playlist ->
+                                                scope.launch {
+                                                    repository.deletePlaylist(playlist)
+                                                    showInfo("Deleted playlist \"${playlist.name}\".")
+                                                }
+                                            },
+                                        )
                                     }
-                                },
-                                onDeleteVaultItem = { item ->
-                                    scope.launch {
-                                        vaultManager.deletePermanently(item)
-                                        showInfo("Deleted \"${item.originalDisplayName}\" permanently.")
-                                    }
-                                },
-                            )
-                        }
 
-                        XPlayDestination.ME -> {
-                            MeScreen(
-                                scanState = scanState,
-                                storageStats = storageStats,
-                                onRescanClick = {
-                                    repository.rescan()
-                                    showInfo("Rescanning local MediaStore…")
-                                },
-                                onAction = { action ->
-                                    when (action) {
-                                        MeAction.DOWNLOADS -> overlayRoute = OverlayRoute.Downloads
-                                        MeAction.MP3_CONVERTER -> overlayRoute = OverlayRoute.Mp3Converter
-                                        MeAction.PRIVACY -> selectedDestination = XPlayDestination.VAULT
-                                        MeAction.FILE_TRANSFER -> overlayRoute = OverlayRoute.FileTransfer
-                                        MeAction.MEDIA_MANAGE -> overlayRoute = OverlayRoute.MediaManage
-                                        MeAction.THEME -> showThemeSheet = true
-                                        MeAction.HISTORY -> overlayRoute = OverlayRoute.History
-                                        MeAction.CLEAN -> overlayRoute = OverlayRoute.Clean
-                                        MeAction.PLAYLISTS -> overlayRoute = OverlayRoute.Playlists
-                                        MeAction.SETTINGS -> overlayRoute = OverlayRoute.Settings(SettingsSubRoute.HUB)
-                                        MeAction.RECYCLE_BIN -> overlayRoute = OverlayRoute.RecycleBin
-                                        MeAction.HELP_FEEDBACK -> overlayRoute = OverlayRoute.HelpFeedback
-                                        MeAction.ABOUT -> overlayRoute = OverlayRoute.About
+                                    XPlayDestination.MUSIC -> {
+                                        MusicScreen(
+                                            scanState = scanState,
+                                            audioStateFlow = audioController.state,
+                                            sleepTimerState = sleepTimerState,
+                                            isTabActive = isActiveTab,
+                                            onRequestPermission = {
+                                                permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
+                                            },
+                                            onPlayTrack = { track, queue ->
+                                                ensureNotificationPermission()
+                                                audioController.playAudioTrack(track, queue)
+                                            },
+                                            onPlayNext = { track ->
+                                                ensureNotificationPermission()
+                                                audioController.playNextInQueue(track)
+                                                showInfo("Queued \"${track.title}\" to play next.")
+                                            },
+                                            onAddToPlaylist = { track ->
+                                                playlistTarget = PlaylistTarget.Audio(track)
+                                            },
+                                            onMoveToVault = { track -> moveAudioToVault(track) },
+                                            onMoveToRecycleBin = { track ->
+                                                scope.launch {
+                                                    repository.moveAudioToTrash(track)
+                                                    showInfo("Moved \"${track.title}\" to Recycle Bin.")
+                                                }
+                                            },
+                                            onTogglePlayPause = { audioController.togglePlayPause() },
+                                            onToggleShuffle = {
+                                                val wasEnabled = audioController.state.value.isShuffleEnabled
+                                                audioController.toggleShuffle()
+                                                showInfo(if (!wasEnabled) "Shuffle enabled." else "Shuffle off.")
+                                            },
+                                            onEqualizerClick = { showEqualizerSheet = true },
+                                            onSelectSleepTimer = { option ->
+                                                audioController.setSleepTimer(option)
+                                                showInfo(
+                                                    if (option.label == "Off") "Sleep timer turned off."
+                                                    else "Sleep timer set: ${option.label}",
+                                                )
+                                            },
+                                        )
                                     }
-                                },
-                            )
+
+                                    XPlayDestination.VAULT -> {
+                                        VaultScreen(
+                                            isPinConfigured = userPrefs.vaultPinHash != null && userPrefs.vaultPinSalt != null,
+                                            isUnlocked = isVaultUnlocked,
+                                            isBusy = isVaultBusy,
+                                            vaultItems = vaultItems,
+                                            availableVideos = scanState.videos,
+                                            availableAudio = scanState.audioTracks,
+                                            onSetPin = { pin ->
+                                                val (hash, salt) = vaultManager.hashPin(pin)
+                                                scope.launch {
+                                                    repository.updatePrefs {
+                                                        it.copy(vaultPinHash = hash, vaultPinSalt = salt)
+                                                    }
+                                                    onVaultUnlockedChanged(true)
+                                                    showInfo("Vault PIN created.")
+                                                }
+                                            },
+                                            onVerifyPin = { pin ->
+                                                val h = userPrefs.vaultPinHash
+                                                val s = userPrefs.vaultPinSalt
+                                                h != null && s != null && vaultManager.verifyPin(pin, h, s)
+                                            },
+                                            onUnlocked = { onVaultUnlockedChanged(true) },
+                                            onLockNow = {
+                                                onVaultUnlockedChanged(false)
+                                                showInfo("Vault locked.")
+                                            },
+                                            onLockVideo = { video -> moveVideoToVault(video) },
+                                            onLockAudio = { track -> moveAudioToVault(track) },
+                                            onPlayVaultItem = { item -> playVaultItem(item) },
+                                            onRestoreVaultItem = { item ->
+                                                scope.launch {
+                                                    isVaultBusy = true
+                                                    val res = vaultManager.restoreToPublicMedia(item)
+                                                    isVaultBusy = false
+                                                    res.onSuccess {
+                                                        repository.rescan()
+                                                        showInfo("Restored \"${item.originalDisplayName}\" to library.")
+                                                    }.onFailure { err ->
+                                                        showInfo(err.localizedMessage ?: "Failed to restore item.")
+                                                    }
+                                                }
+                                            },
+                                            onDeleteVaultItem = { item ->
+                                                scope.launch {
+                                                    vaultManager.deletePermanently(item)
+                                                    showInfo("Deleted \"${item.originalDisplayName}\" permanently.")
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                    XPlayDestination.ME -> {
+                                        MeScreen(
+                                            scanState = scanState,
+                                            storageStats = storageStats,
+                                            isTabActive = isActiveTab,
+                                            onRescanClick = {
+                                                repository.rescan()
+                                                showInfo("Rescanning local MediaStore…")
+                                            },
+                                            onAction = { action ->
+                                                when (action) {
+                                                    MeAction.DOWNLOADS -> overlayRoute = OverlayRoute.Downloads
+                                                    MeAction.MP3_CONVERTER -> overlayRoute = OverlayRoute.Mp3Converter
+                                                    MeAction.PRIVACY -> {
+                                                        visitedTabs = visitedTabs + XPlayDestination.VAULT
+                                                        selectedDestination = XPlayDestination.VAULT
+                                                    }
+                                                    MeAction.FILE_TRANSFER -> overlayRoute = OverlayRoute.FileTransfer
+                                                    MeAction.MEDIA_MANAGE -> overlayRoute = OverlayRoute.MediaManage
+                                                    MeAction.THEME -> showThemeSheet = true
+                                                    MeAction.HISTORY -> overlayRoute = OverlayRoute.History
+                                                    MeAction.CLEAN -> overlayRoute = OverlayRoute.Clean
+                                                    MeAction.PLAYLISTS -> overlayRoute = OverlayRoute.Playlists
+                                                    MeAction.SETTINGS -> overlayRoute = OverlayRoute.Settings(SettingsSubRoute.HUB)
+                                                    MeAction.RECYCLE_BIN -> overlayRoute = OverlayRoute.RecycleBin
+                                                    MeAction.HELP_FEEDBACK -> overlayRoute = OverlayRoute.HelpFeedback
+                                                    MeAction.ABOUT -> overlayRoute = OverlayRoute.About
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
                     }
                 }
 
@@ -1134,10 +1192,18 @@ private fun XPlayRootShell(
         ) {
             activePlayerVideo?.let { video ->
                 val freshVideo = scanState.videos.firstOrNull { it.mediaKey == video.mediaKey } ?: video
-                val nextFolderVideo = remember(freshVideo, scanState.videos) {
-                    val folderList = scanState.videos.filter { it.bucketId == freshVideo.bucketId }
-                    val idx = folderList.indexOfFirst { it.mediaKey == freshVideo.mediaKey }
-                    if (idx >= 0 && idx + 1 < folderList.size) folderList[idx + 1] else null
+                val folderQueue = remember(freshVideo, scanState.videos) {
+                    val sameFolder = scanState.videos.filter { it.bucketId == freshVideo.bucketId }
+                    if (sameFolder.size > 1) sameFolder else scanState.videos
+                }
+                val currentIdx = remember(freshVideo, folderQueue) {
+                    folderQueue.indexOfFirst { it.mediaKey == freshVideo.mediaKey }
+                }
+                val prevFolderVideo = if (currentIdx > 0) folderQueue[currentIdx - 1] else null
+                val nextFolderVideo = if (currentIdx >= 0 && currentIdx + 1 < folderQueue.size) {
+                    folderQueue[currentIdx + 1]
+                } else {
+                    null
                 }
                 FullScreenVideoPlayer(
                     video = freshVideo,
@@ -1155,10 +1221,25 @@ private fun XPlayRootShell(
                         enterPipOnLaunch = false
                         showInfo("Switched \"${freshVideo.title}\" to background audio.")
                     },
+                    folderQueue = folderQueue,
+                    onPlayPrevVideo = if (prevFolderVideo != null) {
+                        { launchVideoPlayer(prevFolderVideo, startInPip = false) }
+                    } else {
+                        null
+                    },
                     onPlayNextVideo = if (nextFolderVideo != null) {
                         { launchVideoPlayer(nextFolderVideo, startInPip = false) }
                     } else {
                         null
+                    },
+                    onSelectQueueVideo = { target ->
+                        launchVideoPlayer(target, startInPip = false)
+                    },
+                    isFavorite = freshVideo.mediaKey in favoriteKeys,
+                    onToggleFavorite = {
+                        scope.launch {
+                            repository.toggleFavorite(freshVideo.mediaKey, MediaKind.VIDEO)
+                        }
                     },
                     onDismiss = {
                         activePlayerVideo = null

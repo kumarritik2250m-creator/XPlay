@@ -14,8 +14,10 @@ import androidx.room.RoomDatabase
         VaultItemEntity::class,
         TrashItemEntity::class,
         UserPrefsEntity::class,
+        FavoriteEntity::class,
+        BookmarkEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class XPlayDatabase : RoomDatabase() {
@@ -26,6 +28,8 @@ abstract class XPlayDatabase : RoomDatabase() {
     abstract fun vaultDao(): VaultDao
     abstract fun trashDao(): TrashDao
     abstract fun userPrefsDao(): UserPrefsDao
+    abstract fun favoriteDao(): FavoriteDao
+    abstract fun bookmarkDao(): BookmarkDao
 
     companion object {
         private const val DB_NAME = "xplay.db"

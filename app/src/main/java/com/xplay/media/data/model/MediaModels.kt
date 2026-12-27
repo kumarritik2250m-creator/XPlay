@@ -175,6 +175,19 @@ data class VideoMonthGroup(
     val videos: List<VideoItem>,
 )
 
+data class AudioArtistGroup(
+    val name: String,
+    val artworkAlbumId: Long,
+    val tracks: List<AudioItem>,
+)
+
+data class AudioAlbumGroup(
+    val albumId: Long,
+    val name: String,
+    val artist: String,
+    val tracks: List<AudioItem>,
+)
+
 data class MediaScanState(
     val hasVideoPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
@@ -183,6 +196,9 @@ data class MediaScanState(
     val sortedVideos: List<VideoItem> = emptyList(),
     val sortedVideoMonthGroups: List<VideoMonthGroup> = emptyList(),
     val audioTracks: List<AudioItem> = emptyList(),
+    val audioFolders: List<String> = emptyList(),
+    val audioArtistGroups: List<AudioArtistGroup> = emptyList(),
+    val audioAlbumGroups: List<AudioAlbumGroup> = emptyList(),
     val allVideosRaw: List<VideoItem> = emptyList(),
     val allAudioRaw: List<AudioItem> = emptyList(),
     val videoFolders: List<VideoFolderSummary> = emptyList(),
@@ -191,14 +207,13 @@ data class MediaScanState(
     val lastScannedAtMs: Long = 0L,
     val isDbSynced: Boolean = false,
     val errorMessage: String? = null,
+    val totalVideoBytes: Long = 0L,
+    val totalAudioBytes: Long = 0L,
+    val totalFolderCount: Int = 0,
 ) {
     val hasAnyPermission: Boolean get() = hasVideoPermission || hasAudioPermission
     val hasAllPermissions: Boolean get() = hasVideoPermission && hasAudioPermission
-    val totalVideoBytes: Long get() = videos.sumOf { it.sizeBytes }
-    val totalAudioBytes: Long get() = audioTracks.sumOf { it.sizeBytes }
     val totalMediaBytes: Long get() = totalVideoBytes + totalAudioBytes
-    val totalFolderCount: Int
-        get() = (videos.map { it.bucketName } + audioTracks.map { it.bucketName }).distinct().size
 }
 
 object MediaFormatters {

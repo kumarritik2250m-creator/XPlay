@@ -139,3 +139,32 @@ interface UserPrefsDao {
     @Upsert
     suspend fun upsert(prefs: UserPrefsEntity)
 }
+
+@Dao
+interface FavoriteDao {
+
+    @Query("SELECT mediaKey FROM favorites")
+    fun observeAllKeys(): Flow<List<String>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE mediaKey = :mediaKey)")
+    suspend fun isFavorite(mediaKey: String): Boolean
+
+    @Upsert
+    suspend fun upsert(entity: FavoriteEntity)
+
+    @Query("DELETE FROM favorites WHERE mediaKey = :mediaKey")
+    suspend fun deleteByKey(mediaKey: String)
+}
+
+@Dao
+interface BookmarkDao {
+
+    @Query("SELECT * FROM bookmarks WHERE mediaKey = :mediaKey ORDER BY positionMs ASC")
+    fun observeForMedia(mediaKey: String): Flow<List<BookmarkEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}

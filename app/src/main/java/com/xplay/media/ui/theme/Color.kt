@@ -30,6 +30,13 @@ val BorderGlassControl = Color(0x29FFFFFF)  // rgba(255,255,255,0.16)
 val BorderGlassBadge = Color(0x2EFFFFFF)    // rgba(255,255,255,0.18)
 val DividerSubtle = Color(0x14FFFFFF)       // rgba(255,255,255,0.08)
 
+// Video Player Smoked-Glass Tokens (08_video_player, 09_video_player_drawer)
+val SmokedGlassFill = Color(0xBF111116)     // ~75% obsidian
+val SmokedGlassBorderTop = Color(0x38FFFFFF)    // 22% white specular top
+val SmokedGlassBorderBottom = Color(0x0FFFFFFF) // 6% white bottom fade
+val SmokedDrawerFill = Color(0xE60D0D12)    // 90% deep smoked obsidian
+val SmokedDrawerBorder = Color(0xFF25252E)
+
 // Brand & Text Tokens
 val AccentRed = Color(0xFFE50914)
 val AccentAmber = Color(0xFFF59E0B)

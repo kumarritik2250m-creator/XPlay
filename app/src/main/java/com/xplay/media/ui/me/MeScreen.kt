@@ -102,6 +102,7 @@ fun MeScreen(
     storageStats: DeviceStorageStats,
     onRescanClick: () -> Unit,
     onAction: (MeAction) -> Unit,
+    isTabActive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val canvas = XPlayThemeValues.tokens.canvas
@@ -114,7 +115,7 @@ fun MeScreen(
     val videoFrac = if (totalMediaBytes > 0L) (videoBytes.toFloat() / denom).coerceIn(0.03f, 0.97f) else 0f
     val audioFrac = if (totalMediaBytes > 0L) (audioBytes.toFloat() / denom).coerceIn(0f, 1f - videoFrac) else 0f
 
-    val spinAngle = if (scanState.isScanning) {
+    val spinAngle = if (isTabActive && scanState.isScanning) {
         val infiniteTransition = rememberInfiniteTransition(label = "rescanSpin")
         val animated by infiniteTransition.animateFloat(
             initialValue = 0f,
