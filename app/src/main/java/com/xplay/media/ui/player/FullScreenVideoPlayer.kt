@@ -1222,9 +1222,12 @@ fun FullScreenVideoPlayer(
                         val longPressJob = if (!latestIsLocked && latestLongPressEnabled && !latestVrMode) {
                             scope.launch {
                                 delay(380L)
-                                if (!isDragging && !isPinching && !latestIsLocked) {
+                                if (!isDragging && !isPinching && dragMode == ActiveOsd.NONE && !latestIsLocked) {
                                     boostStarted = true
                                     isSpeedBoostActive = true
+                                    hudState.mode = ActiveOsd.NONE
+                                    hudState.seekPreviewMs = 0L
+                                    hudState.seekDeltaMs = 0L
                                     if (latestLongPressVibration) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     }
@@ -1238,6 +1241,18 @@ fun FullScreenVideoPlayer(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
+
+                                if (boostStarted || isSpeedBoostActive) {
+                                    val boostChange = event.changes.firstOrNull { it.id == firstDown.id } ?: break
+                                    if (!boostChange.pressed) break
+                                    isDragging = false
+                                    dragMode = ActiveOsd.NONE
+                                    hudState.mode = ActiveOsd.NONE
+                                    hudState.seekPreviewMs = 0L
+                                    hudState.seekDeltaMs = 0L
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
 
                                 if (pressedCount >= 2 && !latestIsLocked && (latestZoomEnabled || latestVrMode)) {
                                     isPinching = true
@@ -1295,7 +1310,7 @@ fun FullScreenVideoPlayer(
                                     }
                                 }
 
-                                if (isDragging && !latestIsLocked) {
+                                if (isDragging && !latestIsLocked && !boostStarted && !isSpeedBoostActive) {
                                     when (dragMode) {
                                         ActiveOsd.BRIGHTNESS -> {
                                             val delta = (-cumulativeDy) / (heightPx * 0.65f)
@@ -1353,13 +1368,25 @@ fun FullScreenVideoPlayer(
                             }
                         } finally {
                             longPressJob?.cancel()
-                            if (boostStarted) {
+                            if (boostStarted || isSpeedBoostActive) {
                                 isSpeedBoostActive = false
+                                hudState.mode = ActiveOsd.NONE
+                                hudState.seekPreviewMs = 0L
+                                hudState.seekDeltaMs = 0L
                                 lastInteractionTick++
                             }
                             if (dragMode != ActiveOsd.NONE && dragMode != ActiveOsd.SEEK) {
                                 hudState.mode = ActiveOsd.NONE
                             }
+                        }
+
+                        if (boostStarted) {
+                            hudState.mode = ActiveOsd.NONE
+                            hudState.seekPreviewMs = 0L
+                            hudState.seekDeltaMs = 0L
+                            isDragging = false
+                            dragMode = ActiveOsd.NONE
+                            return@awaitEachGesture
                         }
 
                         if (isDragging && dragMode == ActiveOsd.SEEK && !latestIsLocked) {
