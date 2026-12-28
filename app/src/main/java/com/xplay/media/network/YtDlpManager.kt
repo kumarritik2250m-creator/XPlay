@@ -136,7 +136,7 @@ data class YtDlpFormat(
         }
 
     val sizeLabel: String
-        get() = formatApproxSize(fileSizeBytes)
+        get() = YtDlpManager.formatApproxSize(fileSizeBytes)
 
     val sortQualityScore: Double
         get() = if (isAudioOnly) {
