@@ -246,21 +246,22 @@ class YtDlpManager(
     private val _isUpdating = MutableStateFlow(false)
     val isUpdating: StateFlow<Boolean> = _isUpdating.asStateFlow()
 
-    suspend fun ensureInitialized(): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun ensureInitialized(context: Context = appContext): Result<Unit> = withContext(Dispatchers.IO) {
         initMutex.withLock {
             if (_isInitialized.value) return@withContext Result.success(Unit)
             return@withContext try {
-                YoutubeDL.getInstance().init(appContext)
-                FFmpeg.getInstance().init(appContext)
+                val targetCtx = context.applicationContext ?: context
+                YoutubeDL.getInstance().init(targetCtx)
+                FFmpeg.getInstance().init(targetCtx)
                 _isInitialized.value = true
                 _initError.value = null
                 Result.success(Unit)
             } catch (e: YoutubeDLException) {
-                val msg = e.localizedMessage ?: "Failed to initialize yt-dlp engine."
+                val msg = e.message ?: e.localizedMessage ?: "Failed to initialize yt-dlp engine."
                 _initError.value = msg
                 Result.failure(e)
             } catch (t: Throwable) {
-                val msg = t.localizedMessage ?: "Failed to initialize downloader binaries."
+                val msg = t.message ?: t.localizedMessage ?: "Failed to initialize downloader binaries."
                 _initError.value = msg
                 Result.failure(t)
             }
@@ -270,13 +271,15 @@ class YtDlpManager(
     suspend fun fetchMediaInfo(rawUrl: String): Result<YtDlpMediaInfo> = withContext(Dispatchers.IO) {
         val url = extractSupportedUrl(rawUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("Enter a valid video or audio URL."))
-        ensureInitialized().getOrElse { return@withContext Result.failure(it) }
+        ensureInitialized(appContext).getOrElse { return@withContext Result.failure(it) }
 
         runCatching {
             val request = YoutubeDLRequest(url).apply {
                 addOption("--dump-single-json")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
+                addOption("--socket-timeout", "20")
+                addOption("--retries", "3")
             }
             val response = YoutubeDL.getInstance().execute(request)
             val jsonText = response.out.trim()

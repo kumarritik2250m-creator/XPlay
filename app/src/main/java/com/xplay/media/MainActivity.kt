@@ -97,6 +97,8 @@ import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.shareVideo
 import com.xplay.media.ui.detail.VideoDetailOverlay
 import com.xplay.media.ui.home.HomeScreen
+import com.xplay.media.ui.home.HomeSearchOverlay
+import com.xplay.media.ui.home.YtDlpSearchState
 import com.xplay.media.ui.me.AboutSubScreen
 import com.xplay.media.ui.me.CleanSubScreen
 import com.xplay.media.ui.me.DownloadsSubScreen
@@ -107,6 +109,7 @@ import com.xplay.media.ui.me.MeAction
 import com.xplay.media.ui.me.MeScreen
 import com.xplay.media.ui.me.MediaManageSubScreen
 import com.xplay.media.ui.me.Mp3ConverterSubScreen
+import com.xplay.media.network.DownloadDeleteOutcome
 import com.xplay.media.network.SmbServersCodec
 import com.xplay.media.network.SmbSessionRegistry
 import com.xplay.media.network.YtDlpDownloadManager
@@ -176,6 +179,12 @@ private data class PendingVaultLock(
     val displayName: String,
     val title: String,
     val isVideo: Boolean,
+)
+
+private data class PendingDownloadDelete(
+    val recordId: String?,
+    val displayName: String,
+    val scannedPath: String? = null,
 )
 
 /**
@@ -502,12 +511,14 @@ private fun XPlayRootShell(
     val historyItems by repository.historyItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val favoriteKeys by repository.favoriteKeys.collectAsStateWithLifecycle(initialValue = emptySet())
     val ytDlpDownloads by ytDlpDownloadManager.downloads.collectAsStateWithLifecycle(initialValue = emptyList())
+    val ytDlpLiveStates by ytDlpDownloadManager.liveStates.collectAsStateWithLifecycle()
     val hasActiveAudio by audioController.hasActiveItem.collectAsStateWithLifecycle()
     val sleepTimerState by audioController.sleepTimerState.collectAsStateWithLifecycle()
     val extractionTasks by audioExtractor.tasks.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val searchState = remember { YtDlpSearchState() }
 
     var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
     var visitedTabs by remember { mutableStateOf(setOf(XPlayDestination.VIDEOS)) }
@@ -533,6 +544,7 @@ private fun XPlayRootShell(
     var permissionRequested by remember { mutableStateOf(false) }
     var pendingDeleteTrashItem by remember { mutableStateOf<TrashItemEntity?>(null) }
     var pendingVaultLock by remember { mutableStateOf<PendingVaultLock?>(null) }
+    var pendingDownloadDelete by remember { mutableStateOf<PendingDownloadDelete?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -553,6 +565,24 @@ private fun XPlayRootShell(
             scope.launch {
                 repository.removeTrashRecord(item.mediaKey)
                 snackbarHostState.showSnackbar("Deleted \"${item.title}\" permanently.")
+            }
+        }
+    }
+
+    val downloadDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val pending = pendingDownloadDelete
+        pendingDownloadDelete = null
+        if (pending == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            if (result.resultCode == Activity.RESULT_OK) {
+                ytDlpDownloadManager.finalizeDeleteAfterGrant(pending.recordId, pending.scannedPath)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Deleted \"${pending.displayName}\".")
+            } else {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Delete cancelled.")
             }
         }
     }
@@ -958,6 +988,7 @@ private fun XPlayRootShell(
 
 
     val isRootVisible = overlayRoute == OverlayRoute.None &&
+        !searchState.isOpen &&
         activeDetailVideo == null &&
         activePlayerVideo == null &&
         !isInPipMode
@@ -1090,6 +1121,7 @@ private fun XPlayRootShell(
                                                 activeDownloadSheetInfo = info
                                             },
                                             onShowMessage = { msg -> showInfo(msg) },
+                                            onOpenSearch = { searchState.isOpen = true },
                                             onRequestPermission = {
                                                 permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
                                             },
@@ -1356,6 +1388,8 @@ private fun XPlayRootShell(
             OverlayRoute.Downloads -> DownloadsSubScreen(
                 scanState = scanState,
                 ytDlpDownloads = ytDlpDownloads,
+                liveStates = ytDlpLiveStates,
+                onOpenDownloadsCleanup = { ytDlpDownloadManager.cleanOrphanedTempFilesAsync() },
                 onCancelDownload = { id ->
                     ytDlpDownloadManager.cancelDownload(id)
                     showInfo("Download cancelled.")
@@ -1367,6 +1401,28 @@ private fun XPlayRootShell(
                 },
                 onRemoveDownloadRecord = { id ->
                     ytDlpDownloadManager.removeRecord(id)
+                },
+                onDeleteCompleted = { pathOrUri, displayName, isVideo, recordId ->
+                    scope.launch {
+                        when (val out = ytDlpDownloadManager.deleteDownloadedItem(pathOrUri, displayName, isVideo, recordId)) {
+                            DownloadDeleteOutcome.Deleted -> {
+                                showInfo("Deleted \"$displayName\".")
+                            }
+                            is DownloadDeleteOutcome.NeedsConfirmation -> {
+                                pendingDownloadDelete = PendingDownloadDelete(
+                                    recordId = recordId,
+                                    displayName = displayName,
+                                    scannedPath = pathOrUri?.takeIf { !it.startsWith("content://", ignoreCase = true) },
+                                )
+                                downloadDeleteLauncher.launch(
+                                    IntentSenderRequest.Builder(out.intentSender).build(),
+                                )
+                            }
+                            is DownloadDeleteOutcome.Failed -> {
+                                showInfo(out.message)
+                            }
+                        }
+                    }
                 },
                 onShowMessage = { msg -> showInfo(msg) },
                 onPlayVideo = { launchVideoPlayer(it) },
@@ -1679,6 +1735,40 @@ private fun XPlayRootShell(
                     },
                 )
             }
+        }
+
+        // Hoisted Material 3 Search & URL Fetch Overlay (preserved across FullScreenVideoPlayer open/close)
+        AnimatedVisibility(
+            visible = searchState.isOpen &&
+                overlayRoute == OverlayRoute.None &&
+                activeDetailVideo == null &&
+                activePlayerVideo == null,
+            enter = fadeIn(tween(160, easing = XPlayEaseOutStrong)),
+            exit = fadeOut(tween(120, easing = XPlayEaseOutStrong)),
+        ) {
+            HomeSearchOverlay(
+                state = searchState,
+                videos = scanState.sortedVideos,
+                ytDlpManager = ytDlpManager,
+                onDismiss = { searchState.isOpen = false },
+                onVideoClick = { video ->
+                    searchState.isOpen = false
+                    activeDetailVideo = video
+                },
+                onQuickMenu = { video -> quickMenuVideo = video },
+                onOpenDownloads = {
+                    searchState.isOpen = false
+                    overlayRoute = OverlayRoute.Downloads
+                },
+                onPlayRemoteStream = { remoteVideo ->
+                    // Keep searchState.isOpen = true and preserve fetchedInfo/query so closing playback returns here
+                    launchVideoPlayer(remoteVideo, startInPip = false)
+                },
+                onOpenDownloadSheet = { info ->
+                    activeDownloadSheetInfo = info
+                },
+                onShowMessage = { msg -> showInfo(msg) },
+            )
         }
 
         // Full-Screen FFmpeg Gesture Video Player + Native PiP Window

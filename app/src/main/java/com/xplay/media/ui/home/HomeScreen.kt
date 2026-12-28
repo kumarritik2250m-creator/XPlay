@@ -182,13 +182,14 @@ fun HomeScreen(
     onPlayRemoteStream: (VideoItem) -> Unit = {},
     onOpenDownloadSheet: (YtDlpMediaInfo) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val canvas = XPlayThemeValues.tokens.canvas
     var selectedTab by remember { mutableStateOf(HomeSubTab.VIDEO) }
     var openedFolderId by remember { mutableStateOf<String?>(null) }
     var openedPlaylistId by remember { mutableStateOf<Long?>(null) }
-    var showSearchOverlay by remember { mutableStateOf(false) }
+    val fallbackSearchState = remember { YtDlpSearchState() }
     var showSortSheet by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
@@ -216,7 +217,7 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = !showSearchOverlay && (openedFolderId != null || openedPlaylistId != null)) {
+    BackHandler(enabled = !fallbackSearchState.isOpen && (openedFolderId != null || openedPlaylistId != null)) {
         if (openedFolderId != null) openedFolderId = null
         if (openedPlaylistId != null) openedPlaylistId = null
     }
@@ -238,7 +239,11 @@ fun HomeScreen(
             ) {
                 XPlayWordmark()
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { showSearchOverlay = true }) {
+                IconButton(
+                    onClick = {
+                        if (onOpenSearch != null) onOpenSearch() else fallbackSearchState.isOpen = true
+                    },
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Search,
                         contentDescription = "Search videos",
@@ -563,27 +568,27 @@ fun HomeScreen(
             }
         }
 
-        // Instant local search overlay
+        // Fallback local search overlay when caller does not hoist YtDlpSearchState
         AnimatedVisibility(
-            visible = showSearchOverlay,
+            visible = onOpenSearch == null && fallbackSearchState.isOpen,
             enter = fadeIn(tween(160, easing = XPlayEaseOutStrong)),
             exit = fadeOut(tween(120, easing = XPlayEaseOutStrong)),
         ) {
             HomeSearchOverlay(
+                state = fallbackSearchState,
                 videos = scanState.sortedVideos,
                 ytDlpManager = ytDlpManager,
-                onDismiss = { showSearchOverlay = false },
+                onDismiss = { fallbackSearchState.isOpen = false },
                 onVideoClick = { video ->
-                    showSearchOverlay = false
+                    fallbackSearchState.isOpen = false
                     onOpenVideoDetail(video)
                 },
                 onQuickMenu = onQuickMenu,
                 onOpenDownloads = {
-                    showSearchOverlay = false
+                    fallbackSearchState.isOpen = false
                     onOpenDownloads()
                 },
                 onPlayRemoteStream = { remoteVideo ->
-                    showSearchOverlay = false
                     onPlayRemoteStream(remoteVideo)
                 },
                 onOpenDownloadSheet = { info ->
@@ -1502,8 +1507,28 @@ private fun HomeNoVideosView(
     }
 }
 
+class YtDlpSearchState {
+    var isOpen by mutableStateOf(false)
+    var query by mutableStateOf("")
+    var fetchedInfo by mutableStateOf<YtDlpMediaInfo?>(null)
+    var isFetching by mutableStateOf(false)
+    var errorMessage by mutableStateOf<String?>(null)
+    var lastFetchedUrl by mutableStateOf<String?>(null)
+    var isResolvingStream by mutableStateOf(false)
+
+    fun resetQuery() {
+        query = ""
+        fetchedInfo = null
+        isFetching = false
+        errorMessage = null
+        lastFetchedUrl = null
+        isResolvingStream = false
+    }
+}
+
 @Composable
-private fun HomeSearchOverlay(
+internal fun HomeSearchOverlay(
+    state: YtDlpSearchState,
     videos: List<VideoItem>,
     ytDlpManager: YtDlpManager?,
     onDismiss: () -> Unit,
@@ -1545,13 +1570,7 @@ private fun HomeSearchOverlay(
         prefs.edit().putString("ytdlp_recent_searches", updated.joinToString("\n")).apply()
     }
 
-    var query by remember { mutableStateOf("") }
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var isFetchingUrl by remember { mutableStateOf(false) }
-    var isResolvingStream by remember { mutableStateOf(false) }
-    var urlError by remember { mutableStateOf<String?>(null) }
-    var fetchedInfo by remember { mutableStateOf<YtDlpMediaInfo?>(null) }
-    var lastFetchedUrl by remember { mutableStateOf<String?>(null) }
 
     fun triggerFetchUrl(rawInput: String) {
         val extracted = YtDlpManager.extractSupportedUrl(rawInput)
@@ -1561,21 +1580,21 @@ private fun HomeSearchOverlay(
         }
         val mgr = ytDlpManager
         if (mgr == null) {
-            urlError = "Downloader engine is unavailable."
+            state.errorMessage = "Downloader engine is unavailable."
             return
         }
-        isFetchingUrl = true
-        urlError = null
-        lastFetchedUrl = extracted
+        state.isFetching = true
+        state.errorMessage = null
+        state.lastFetchedUrl = extracted
         scope.launch {
             val res = mgr.fetchMediaInfo(extracted)
-            isFetchingUrl = false
+            state.isFetching = false
             res.onSuccess { info ->
-                fetchedInfo = info
-                urlError = null
+                state.fetchedInfo = info
+                state.errorMessage = null
             }.onFailure { err ->
-                fetchedInfo = null
-                urlError = err.localizedMessage ?: "Could not fetch media details for this link."
+                state.fetchedInfo = null
+                state.errorMessage = err.localizedMessage ?: "Could not fetch media details for this link."
             }
         }
     }
@@ -1586,33 +1605,34 @@ private fun HomeSearchOverlay(
             onShowMessage("Clipboard is empty")
             return
         }
-        query = clip
+        state.query = clip
         if (YtDlpManager.isLikelyUrl(clip)) {
             triggerFetchUrl(clip)
         }
     }
 
-    // Automatically clear stale preview if user clears or changes away from the fetched URL
-    LaunchedEffect(query) {
-        val currentUrl = YtDlpManager.extractSupportedUrl(query)
+    // Automatically clear stale preview if user clears or changes away from the fetched URL.
+    // Preserves fetchedInfo when re-entering composition after closing FullScreenVideoPlayer.
+    LaunchedEffect(state.query) {
+        val currentUrl = YtDlpManager.extractSupportedUrl(state.query)
         if (currentUrl == null) {
-            fetchedInfo = null
-            urlError = null
-            isFetchingUrl = false
-            lastFetchedUrl = null
-        } else if (currentUrl != lastFetchedUrl) {
-            fetchedInfo = null
-            urlError = null
+            state.fetchedInfo = null
+            state.errorMessage = null
+            state.isFetching = false
+            state.lastFetchedUrl = null
+        } else if (currentUrl != state.lastFetchedUrl) {
+            state.fetchedInfo = null
+            state.errorMessage = null
         }
     }
 
-    val isUrlInput = remember(query) { YtDlpManager.isLikelyUrl(query) }
-    val localMatches = remember(query, videos, isUrlInput) {
-        if (isUrlInput) emptyList()
-        else {
-            val q = query.trim()
-            if (q.isEmpty()) videos.take(25)
-            else videos.filter {
+    val isUrlInput = remember(state.query) { YtDlpManager.isLikelyUrl(state.query) }
+    val localMatches = remember(state.query, videos, isUrlInput) {
+        val q = state.query.trim()
+        if (q.isEmpty() || isUrlInput) {
+            emptyList()
+        } else {
+            videos.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     it.displayName.contains(q, ignoreCase = true) ||
                     it.bucketName.contains(q, ignoreCase = true)
@@ -1664,7 +1684,7 @@ private fun HomeSearchOverlay(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (query.isEmpty()) {
+                    if (state.query.isEmpty()) {
                         Text(
                             text = "Search or insert URL",
                             color = TextMuted,
@@ -1675,11 +1695,11 @@ private fun HomeSearchOverlay(
                         )
                     }
                     BasicTextField(
-                        value = query,
+                        value = state.query,
                         onValueChange = { newText ->
-                            query = newText
+                            state.query = newText
                             // If a URL was pasted directly into the input field, fetch automatically.
-                            if (newText.length > 12 && YtDlpManager.isLikelyUrl(newText) && newText != lastFetchedUrl) {
+                            if (newText.length > 12 && YtDlpManager.isLikelyUrl(newText) && newText != state.lastFetchedUrl) {
                                 triggerFetchUrl(newText)
                             }
                         },
@@ -1693,24 +1713,19 @@ private fun HomeSearchOverlay(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
-                                if (YtDlpManager.isLikelyUrl(query)) {
-                                    triggerFetchUrl(query)
+                                if (YtDlpManager.isLikelyUrl(state.query)) {
+                                    triggerFetchUrl(state.query)
                                 } else {
-                                    saveRecentSearch(query)
+                                    saveRecentSearch(state.query)
                                 }
                             },
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (query.isNotEmpty()) {
+                if (state.query.isNotEmpty()) {
                     IconButton(
-                        onClick = {
-                            query = ""
-                            fetchedInfo = null
-                            urlError = null
-                            lastFetchedUrl = null
-                        },
+                        onClick = { state.resetQuery() },
                         modifier = Modifier.size(36.dp),
                     ) {
                         Icon(
@@ -1779,7 +1794,7 @@ private fun HomeSearchOverlay(
             }
         }
 
-        val showUrlPreviewSection = fetchedInfo != null || isFetchingUrl || urlError != null
+        val showUrlPreviewSection = state.fetchedInfo != null || state.isFetching || state.errorMessage != null
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -1848,7 +1863,7 @@ private fun HomeSearchOverlay(
             }
 
             // Loading state for URL extraction
-            if (isFetchingUrl) {
+            if (state.isFetching) {
                 item(key = "url_loading") {
                     Row(
                         modifier = Modifier
@@ -1884,8 +1899,8 @@ private fun HomeSearchOverlay(
             }
 
             // Error state for URL extraction
-            val err = urlError
-            if (err != null && !isFetchingUrl) {
+            val err = state.errorMessage
+            if (err != null && !state.isFetching) {
                 item(key = "url_error") {
                     Column(
                         modifier = Modifier
@@ -1909,7 +1924,7 @@ private fun HomeSearchOverlay(
                             fontFamily = appFont,
                         )
                         Button(
-                            onClick = { triggerFetchUrl(query) },
+                            onClick = { triggerFetchUrl(state.query) },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = M3SurfaceHigh,
@@ -1922,9 +1937,9 @@ private fun HomeSearchOverlay(
                 }
             }
 
-            // URL Result Preview Card + Play & Download buttons (Screenshot 2)
-            val info = fetchedInfo
-            if (info != null && !isFetchingUrl) {
+            // URL Result Preview Card + Play & Download buttons
+            val info = state.fetchedInfo
+            if (info != null && !state.isFetching) {
                 item(key = "url_preview_card") {
                     Box(
                         modifier = Modifier
@@ -2012,7 +2027,7 @@ private fun HomeSearchOverlay(
                     ) {
                         Button(
                             onClick = {
-                                if (isResolvingStream) return@Button
+                                if (state.isResolvingStream) return@Button
                                 val mgr = ytDlpManager
                                 if (info.directStreamUrl.startsWith("http")) {
                                     onPlayRemoteStream(
@@ -2034,10 +2049,10 @@ private fun HomeSearchOverlay(
                                         ),
                                     )
                                 } else if (mgr != null) {
-                                    isResolvingStream = true
+                                    state.isResolvingStream = true
                                     scope.launch {
                                         val res = mgr.resolvePlayableStreamUrl(info.sourceUrl)
-                                        isResolvingStream = false
+                                        state.isResolvingStream = false
                                         res.onSuccess { streamUrl ->
                                             onPlayRemoteStream(
                                                 VideoItem(
@@ -2072,7 +2087,7 @@ private fun HomeSearchOverlay(
                                 .weight(1f)
                                 .height(50.dp),
                         ) {
-                            if (isResolvingStream) {
+                            if (state.isResolvingStream) {
                                 CircularProgressIndicator(
                                     color = PrimaryWhite,
                                     strokeWidth = 2.dp,
@@ -2146,53 +2161,34 @@ private fun HomeSearchOverlay(
                 }
             }
 
-            // Recent searches section (shown when query is empty)
-            if (!showUrlPreviewSection && query.isBlank() && recentSearches.isNotEmpty()) {
-                item(key = "recent_searches_header") {
-                    Text(
-                        text = "Recent searches",
-                        color = TextSecondary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 6.dp),
-                        fontFamily = appFont,
-                    )
-                }
-                items(
-                    items = recentSearches,
-                    key = { "rs_$it" },
-                ) { term ->
-                    Row(
+            // Minimal empty-query hint (no Local videos or recent list clutter when query is blank)
+            if (!showUrlPreviewSection && state.query.isBlank()) {
+                item(key = "empty_search_hint") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(M3Card)
-                            .clickable { query = term }
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(top = 64.dp, start = 24.dp, end = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.History,
-                            contentDescription = "Recent search",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(20.dp),
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = "Paste link hint",
+                            tint = TextMuted,
+                            modifier = Modifier.size(30.dp),
                         )
                         Text(
-                            text = term,
-                            color = PrimaryWhite,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            text = "Paste a video/audio link above or type to search",
+                            color = TextMuted,
+                            fontSize = 14.sp,
                             fontFamily = appFont,
                         )
                     }
                 }
             }
 
-            // Local videos section (pure Material 3 tonal cards)
-            if (!showUrlPreviewSection && localMatches.isNotEmpty()) {
+            // Local videos section (only shown when user types non-URL search text)
+            if (!showUrlPreviewSection && state.query.isNotBlank() && !isUrlInput && localMatches.isNotEmpty()) {
                 item(key = "local_videos_header") {
                     Text(
                         text = "Local videos",
@@ -2214,7 +2210,7 @@ private fun HomeSearchOverlay(
                             .clip(RoundedCornerShape(16.dp))
                             .background(M3Card)
                             .clickable {
-                                saveRecentSearch(query)
+                                saveRecentSearch(state.query)
                                 onVideoClick(video)
                             }
                             .padding(10.dp),

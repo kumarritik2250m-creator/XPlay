@@ -57,10 +57,12 @@ class YtDlpDownloadService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Exception) {
-            // Best-effort notification if foreground launch is restricted on device
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(NOTIFICATION_ID, notification)
+        } catch (_: Throwable) {
+            // Best-effort notification if foreground launch is restricted on Android 14+
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, notification)
+            }
         }
         return START_NOT_STICKY
     }
@@ -151,12 +153,14 @@ class YtDlpDownloadService : Service() {
                 putExtra(EXTRA_STATUS, statusText)
                 putExtra(EXTRA_PROGRESS, progress)
             }
-            runCatching {
+            try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+            } catch (_: Throwable) {
+                // Never stall or crash the download coroutine if FGS start is blocked by OS
             }
         }
 
