@@ -2,6 +2,7 @@
 
 package com.xplay.media.ui.home
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -37,6 +38,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Close
@@ -55,10 +59,17 @@ import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,22 +83,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -100,10 +118,18 @@ import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.model.VideoSortOrder
+import com.xplay.media.network.YtDlpManager
+import com.xplay.media.network.YtDlpMediaInfo
 import com.xplay.media.ui.components.FolderMosaicThumbnail
 import com.xplay.media.ui.components.XPlayEaseOutStrong
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
+import com.xplay.media.ui.downloader.M3Base
+import com.xplay.media.ui.downloader.M3Card
+import com.xplay.media.ui.downloader.M3SurfaceHigh
+import com.xplay.media.ui.downloader.accentTonalContainer
+import com.xplay.media.ui.downloader.accentTonalText
+import com.xplay.media.ui.downloader.onAccentColor
 import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.MatteTrack
@@ -113,6 +139,7 @@ import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
+import kotlinx.coroutines.launch
 
 enum class HomeSubTab(val label: String) {
     VIDEO("Video"),
@@ -150,6 +177,11 @@ fun HomeScreen(
     showVideoName: Boolean = true,
     hideHistory: Boolean = false,
     hasMiniPlayer: Boolean = false,
+    ytDlpManager: YtDlpManager? = null,
+    onOpenDownloads: () -> Unit = {},
+    onPlayRemoteStream: (VideoItem) -> Unit = {},
+    onOpenDownloadSheet: (YtDlpMediaInfo) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val canvas = XPlayThemeValues.tokens.canvas
@@ -539,12 +571,25 @@ fun HomeScreen(
         ) {
             HomeSearchOverlay(
                 videos = scanState.sortedVideos,
+                ytDlpManager = ytDlpManager,
                 onDismiss = { showSearchOverlay = false },
                 onVideoClick = { video ->
                     showSearchOverlay = false
                     onOpenVideoDetail(video)
                 },
                 onQuickMenu = onQuickMenu,
+                onOpenDownloads = {
+                    showSearchOverlay = false
+                    onOpenDownloads()
+                },
+                onPlayRemoteStream = { remoteVideo ->
+                    showSearchOverlay = false
+                    onPlayRemoteStream(remoteVideo)
+                },
+                onOpenDownloadSheet = { info ->
+                    onOpenDownloadSheet(info)
+                },
+                onShowMessage = onShowMessage,
             )
         }
     }
@@ -1460,82 +1505,790 @@ private fun HomeNoVideosView(
 @Composable
 private fun HomeSearchOverlay(
     videos: List<VideoItem>,
+    ytDlpManager: YtDlpManager?,
     onDismiss: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onQuickMenu: (VideoItem) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onPlayRemoteStream: (VideoItem) -> Unit,
+    onOpenDownloadSheet: (YtDlpMediaInfo) -> Unit,
+    onShowMessage: (String) -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val accent = XPlayThemeValues.tokens.accent
+    val accentContainer = remember(accent) { accentTonalContainer(accent, M3Base) }
+    val accentText = remember(accent) { accentTonalText(accent) }
+    val onAccent = remember(accent) { onAccentColor(accent) }
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+
+    val prefs = remember(context) {
+        context.getSharedPreferences("xplay_ui_prefs", Context.MODE_PRIVATE)
+    }
+    var recentSearches by remember {
+        mutableStateOf(
+            prefs.getString("ytdlp_recent_searches", "")
+                .orEmpty()
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList(),
+        )
+    }
+    fun saveRecentSearch(term: String) {
+        val clean = term.trim()
+        if (clean.isEmpty() || YtDlpManager.isLikelyUrl(clean)) return
+        val updated = (listOf(clean) + recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(6)
+        recentSearches = updated
+        prefs.edit().putString("ytdlp_recent_searches", updated.joinToString("\n")).apply()
+    }
+
     var query by remember { mutableStateOf("") }
-    val matches = remember(query, videos) {
-        val q = query.trim()
-        if (q.isEmpty()) videos
-        else videos.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.displayName.contains(q, ignoreCase = true) ||
-                it.bucketName.contains(q, ignoreCase = true)
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var isFetchingUrl by remember { mutableStateOf(false) }
+    var isResolvingStream by remember { mutableStateOf(false) }
+    var urlError by remember { mutableStateOf<String?>(null) }
+    var fetchedInfo by remember { mutableStateOf<YtDlpMediaInfo?>(null) }
+    var lastFetchedUrl by remember { mutableStateOf<String?>(null) }
+
+    fun triggerFetchUrl(rawInput: String) {
+        val extracted = YtDlpManager.extractSupportedUrl(rawInput)
+        if (extracted == null) {
+            saveRecentSearch(rawInput)
+            return
+        }
+        val mgr = ytDlpManager
+        if (mgr == null) {
+            urlError = "Downloader engine is unavailable."
+            return
+        }
+        isFetchingUrl = true
+        urlError = null
+        lastFetchedUrl = extracted
+        scope.launch {
+            val res = mgr.fetchMediaInfo(extracted)
+            isFetchingUrl = false
+            res.onSuccess { info ->
+                fetchedInfo = info
+                urlError = null
+            }.onFailure { err ->
+                fetchedInfo = null
+                urlError = err.localizedMessage ?: "Could not fetch media details for this link."
+            }
+        }
+    }
+
+    fun pasteFromClipboard() {
+        val clip = clipboard.getText()?.text?.trim().orEmpty()
+        if (clip.isEmpty()) {
+            onShowMessage("Clipboard is empty")
+            return
+        }
+        query = clip
+        if (YtDlpManager.isLikelyUrl(clip)) {
+            triggerFetchUrl(clip)
+        }
+    }
+
+    // Automatically clear stale preview if user clears or changes away from the fetched URL
+    LaunchedEffect(query) {
+        val currentUrl = YtDlpManager.extractSupportedUrl(query)
+        if (currentUrl == null) {
+            fetchedInfo = null
+            urlError = null
+            isFetchingUrl = false
+            lastFetchedUrl = null
+        } else if (currentUrl != lastFetchedUrl) {
+            fetchedInfo = null
+            urlError = null
+        }
+    }
+
+    val isUrlInput = remember(query) { YtDlpManager.isLikelyUrl(query) }
+    val localMatches = remember(query, videos, isUrlInput) {
+        if (isUrlInput) emptyList()
+        else {
+            val q = query.trim()
+            if (q.isEmpty()) videos.take(25)
+            else videos.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.displayName.contains(q, ignoreCase = true) ||
+                    it.bucketName.contains(q, ignoreCase = true)
+            }
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(XPlayThemeValues.tokens.canvas)
+            .background(M3Base)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
     ) {
+        // Pure Material 3 borderless pill search bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(onClick = onDismiss) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close search", tint = PrimaryWhite)
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Close search",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(24.dp),
+                )
             }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search videos or folders…", color = TextMuted, fontSize = 14.sp) },
-                singleLine = true,
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Outlined.Close, "Clear", tint = TextMuted)
-                        }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .clip(CircleShape)
+                    .background(M3SurfaceHigh)
+                    .padding(start = 16.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search or insert URL",
+                            color = TextMuted,
+                            fontSize = 15.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = appFont,
+                        )
                     }
-                } else {
-                    null
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = PrimaryWhite,
-                    unfocusedBorderColor = MatteHairline,
-                    focusedTextColor = PrimaryWhite,
-                    unfocusedTextColor = PrimaryWhite,
-                    cursorColor = accent,
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            )
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { newText ->
+                            query = newText
+                            // If a URL was pasted directly into the input field, fetch automatically.
+                            if (newText.length > 12 && YtDlpManager.isLikelyUrl(newText) && newText != lastFetchedUrl) {
+                                triggerFetchUrl(newText)
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = PrimaryWhite,
+                            fontSize = 15.5.sp,
+                            fontFamily = appFont,
+                        ),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (YtDlpManager.isLikelyUrl(query)) {
+                                    triggerFetchUrl(query)
+                                } else {
+                                    saveRecentSearch(query)
+                                }
+                            },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            query = ""
+                            fetchedInfo = null
+                            urlError = null
+                            lastFetchedUrl = null
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { showOverflowMenu = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More search actions",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = M3SurfaceHigh,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Paste URL", color = PrimaryWhite) },
+                            leadingIcon = { Icon(Icons.Rounded.Link, "Paste URL", tint = accent) },
+                            onClick = {
+                                showOverflowMenu = false
+                                pasteFromClipboard()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Downloads", color = PrimaryWhite) },
+                            leadingIcon = { Icon(Icons.Rounded.Download, "Downloads", tint = TextSecondary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenDownloads()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Update yt-dlp", color = PrimaryWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.Refresh, "Update yt-dlp", tint = TextSecondary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                val mgr = ytDlpManager
+                                if (mgr == null) {
+                                    onShowMessage("Downloader engine unavailable")
+                                } else {
+                                    onShowMessage("Checking for yt-dlp updates…")
+                                    scope.launch {
+                                        mgr.updateYtDlp()
+                                            .onSuccess { msg -> onShowMessage(msg) }
+                                            .onFailure { err ->
+                                                onShowMessage(err.localizedMessage ?: "yt-dlp update failed.")
+                                            }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
-        HorizontalDivider(thickness = 1.dp, color = MatteHairline)
+
+        val showUrlPreviewSection = fetchedInfo != null || isFetchingUrl || urlError != null
+
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(
-                items = matches,
-                key = { "sr_${it.mediaKey}" },
-                contentType = { "video_open_row" },
-            ) { video ->
-                OpenMonthVideoRow(
-                    video = video,
-                    showTitle = true,
-                    onClick = { onVideoClick(video) },
-                    onQuickMenu = { onQuickMenu(video) },
-                )
+            if (!showUrlPreviewSection) {
+                // Two borderless Material 3 tonal action chips directly below search bar
+                item(key = "search_action_chips") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(accentContainer)
+                                .clickable { pasteFromClipboard() }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Link,
+                                contentDescription = null,
+                                tint = accentText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Paste URL",
+                                color = accentText,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = appFont,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(M3SurfaceHigh)
+                                .clickable { onOpenDownloads() }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = PrimaryWhite,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Downloads",
+                                color = PrimaryWhite,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = appFont,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Loading state for URL extraction
+            if (isFetchingUrl) {
+                item(key = "url_loading") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(M3Card)
+                            .padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Fetching media info…",
+                                color = PrimaryWhite,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = appFont,
+                            )
+                            Text(
+                                text = "Reading available video & audio formats",
+                                color = TextMuted,
+                                fontSize = 12.5.sp,
+                                fontFamily = appFont,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Error state for URL extraction
+            val err = urlError
+            if (err != null && !isFetchingUrl) {
+                item(key = "url_error") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(M3Card)
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Could not load URL",
+                            color = PrimaryWhite,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = appFont,
+                        )
+                        Text(
+                            text = err,
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                            fontFamily = appFont,
+                        )
+                        Button(
+                            onClick = { triggerFetchUrl(query) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = M3SurfaceHigh,
+                                contentColor = PrimaryWhite,
+                            ),
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // URL Result Preview Card + Play & Download buttons (Screenshot 2)
+            val info = fetchedInfo
+            if (info != null && !isFetchingUrl) {
+                item(key = "url_preview_card") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(M3Card),
+                    ) {
+                        if (info.thumbnailUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(info.thumbnailUrl)
+                                    .crossfade(160)
+                                    .build(),
+                                contentDescription = info.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color(0xCC0A0A0D),
+                                            0.42f to Color(0x330A0A0D),
+                                            0.72f to Color(0x220A0A0D),
+                                            1.0f to Color(0xB80A0A0D),
+                                        ),
+                                    ),
+                                ),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                        ) {
+                            Text(
+                                text = info.title,
+                                color = PrimaryWhite,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 23.sp,
+                                fontFamily = appFont,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = info.author,
+                                color = Color(0xFFD4D4DC),
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontFamily = appFont,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(14.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xD90E0F12))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = info.formattedDuration,
+                                color = PrimaryWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = appFont,
+                            )
+                        }
+                    }
+                }
+
+                item(key = "url_action_buttons") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                if (isResolvingStream) return@Button
+                                val mgr = ytDlpManager
+                                if (info.directStreamUrl.startsWith("http")) {
+                                    onPlayRemoteStream(
+                                        VideoItem(
+                                            mediaStoreId = -1L,
+                                            contentUri = info.directStreamUrl,
+                                            displayName = info.title,
+                                            title = info.title,
+                                            bucketId = "online_stream",
+                                            bucketName = info.author,
+                                            relativePath = "",
+                                            sizeBytes = 0L,
+                                            durationMs = info.durationMs,
+                                            width = info.videoFormats.firstOrNull()?.width ?: 0,
+                                            height = info.videoFormats.firstOrNull()?.height ?: 0,
+                                            mimeType = "video/mp4",
+                                            dateModifiedSec = System.currentTimeMillis() / 1000L,
+                                            dateAddedSec = System.currentTimeMillis() / 1000L,
+                                        ),
+                                    )
+                                } else if (mgr != null) {
+                                    isResolvingStream = true
+                                    scope.launch {
+                                        val res = mgr.resolvePlayableStreamUrl(info.sourceUrl)
+                                        isResolvingStream = false
+                                        res.onSuccess { streamUrl ->
+                                            onPlayRemoteStream(
+                                                VideoItem(
+                                                    mediaStoreId = -1L,
+                                                    contentUri = streamUrl,
+                                                    displayName = info.title,
+                                                    title = info.title,
+                                                    bucketId = "online_stream",
+                                                    bucketName = info.author,
+                                                    relativePath = "",
+                                                    sizeBytes = 0L,
+                                                    durationMs = info.durationMs,
+                                                    width = info.videoFormats.firstOrNull()?.width ?: 0,
+                                                    height = info.videoFormats.firstOrNull()?.height ?: 0,
+                                                    mimeType = "video/mp4",
+                                                    dateModifiedSec = System.currentTimeMillis() / 1000L,
+                                                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                                                ),
+                                            )
+                                        }.onFailure { e ->
+                                            onShowMessage(e.localizedMessage ?: "Unable to stream this link.")
+                                        }
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = M3SurfaceHigh,
+                                contentColor = PrimaryWhite,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp),
+                        ) {
+                            if (isResolvingStream) {
+                                CircularProgressIndicator(
+                                    color = PrimaryWhite,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play stream",
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Play",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = appFont,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { onOpenDownloadSheet(info) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = onAccent,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Open download sheet",
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Download",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = appFont,
+                            )
+                        }
+                    }
+                }
+
+                item(key = "url_formats_summary") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(M3Card)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Available formats",
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            fontFamily = appFont,
+                        )
+                        Text(
+                            text = info.summaryLine,
+                            color = PrimaryWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = appFont,
+                        )
+                    }
+                }
+            }
+
+            // Recent searches section (shown when query is empty)
+            if (!showUrlPreviewSection && query.isBlank() && recentSearches.isNotEmpty()) {
+                item(key = "recent_searches_header") {
+                    Text(
+                        text = "Recent searches",
+                        color = TextSecondary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 6.dp),
+                        fontFamily = appFont,
+                    )
+                }
+                items(
+                    items = recentSearches,
+                    key = { "rs_$it" },
+                ) { term ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(M3Card)
+                            .clickable { query = term }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "Recent search",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = term,
+                            color = PrimaryWhite,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                            fontFamily = appFont,
+                        )
+                    }
+                }
+            }
+
+            // Local videos section (pure Material 3 tonal cards)
+            if (!showUrlPreviewSection && localMatches.isNotEmpty()) {
+                item(key = "local_videos_header") {
+                    Text(
+                        text = "Local videos",
+                        color = TextSecondary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 6.dp),
+                        fontFamily = appFont,
+                    )
+                }
+                items(
+                    items = localMatches,
+                    key = { "sr_${it.mediaKey}" },
+                    contentType = { "video_m3_card" },
+                ) { video ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(M3Card)
+                            .clickable {
+                                saveRecentSearch(query)
+                                onVideoClick(video)
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(122.dp)
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(M3SurfaceHigh),
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(Uri.parse(video.contentUri))
+                                    .size(320, 180)
+                                    .crossfade(120)
+                                    .build(),
+                                contentDescription = video.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xCC0D0E12))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = video.formattedDuration,
+                                    color = PrimaryWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = appFont,
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = video.displayName.ifBlank { video.title },
+                                color = PrimaryWhite,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                fontFamily = appFont,
+                            )
+                            Text(
+                                text = "${video.formattedDuration} · ${video.formattedSize}",
+                                color = TextMuted,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                fontFamily = appFont,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onQuickMenu(video) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More options for ${video.title}",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

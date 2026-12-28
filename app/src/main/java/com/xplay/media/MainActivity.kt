@@ -109,6 +109,10 @@ import com.xplay.media.ui.me.MediaManageSubScreen
 import com.xplay.media.ui.me.Mp3ConverterSubScreen
 import com.xplay.media.network.SmbServersCodec
 import com.xplay.media.network.SmbSessionRegistry
+import com.xplay.media.network.YtDlpDownloadManager
+import com.xplay.media.network.YtDlpManager
+import com.xplay.media.network.YtDlpMediaInfo
+import com.xplay.media.ui.downloader.YtDlpDownloadSheet
 import com.xplay.media.ui.me.NetworkStreamScreen
 import com.xplay.media.ui.me.PlaylistsManagerSubScreen
 import com.xplay.media.ui.me.RecentStreamsCodec
@@ -191,6 +195,8 @@ class MainActivity : FragmentActivity() {
     private val equalizerManager by lazy { (application as XPlayApp).equalizerManager }
     private val audioExtractor by lazy { (application as XPlayApp).audioExtractor }
     private val vaultManager by lazy { (application as XPlayApp).vaultManager }
+    private val ytDlpManager by lazy { (application as XPlayApp).ytDlpManager }
+    private val ytDlpDownloadManager by lazy { (application as XPlayApp).ytDlpDownloadManager }
 
     private val isInPipModeState = mutableStateOf(false)
     private val pipCommandEventState = mutableStateOf<PipCommandEvent?>(null)
@@ -269,6 +275,8 @@ class MainActivity : FragmentActivity() {
                     equalizerManager = equalizerManager,
                     audioExtractor = audioExtractor,
                     vaultManager = vaultManager,
+                    ytDlpManager = ytDlpManager,
+                    ytDlpDownloadManager = ytDlpDownloadManager,
                     userPrefs = userPrefs,
                     isInPipMode = isInPipModeState.value,
                     pipCommandEvent = pipCommandEventState.value,
@@ -467,6 +475,8 @@ private fun XPlayRootShell(
     equalizerManager: AudioEqualizerManager,
     audioExtractor: AudioExtractor,
     vaultManager: VaultManager,
+    ytDlpManager: YtDlpManager,
+    ytDlpDownloadManager: YtDlpDownloadManager,
     userPrefs: UserPrefsEntity,
     isInPipMode: Boolean,
     pipCommandEvent: PipCommandEvent?,
@@ -491,6 +501,7 @@ private fun XPlayRootShell(
     val vaultItems by repository.vaultItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val historyItems by repository.historyItems.collectAsStateWithLifecycle(initialValue = emptyList())
     val favoriteKeys by repository.favoriteKeys.collectAsStateWithLifecycle(initialValue = emptySet())
+    val ytDlpDownloads by ytDlpDownloadManager.downloads.collectAsStateWithLifecycle(initialValue = emptyList())
     val hasActiveAudio by audioController.hasActiveItem.collectAsStateWithLifecycle()
     val sleepTimerState by audioController.sleepTimerState.collectAsStateWithLifecycle()
     val extractionTasks by audioExtractor.tasks.collectAsStateWithLifecycle()
@@ -510,6 +521,7 @@ private fun XPlayRootShell(
     var overlayRoute by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     var activeDetailVideo by remember { mutableStateOf<VideoItem?>(null) }
     var activePlayerVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var activeDownloadSheetInfo by remember { mutableStateOf<YtDlpMediaInfo?>(null) }
     var enterPipOnLaunch by remember { mutableStateOf(false) }
 
     var quickMenuVideo by remember { mutableStateOf<VideoItem?>(null) }
@@ -1069,6 +1081,15 @@ private fun XPlayRootShell(
                                             showVideoName = userPrefs.showVideoName,
                                             hideHistory = userPrefs.hideHistory,
                                             hasMiniPlayer = showMiniPlayer,
+                                            ytDlpManager = ytDlpManager,
+                                            onOpenDownloads = { overlayRoute = OverlayRoute.Downloads },
+                                            onPlayRemoteStream = { remoteVideo ->
+                                                launchVideoPlayer(remoteVideo, startInPip = false)
+                                            },
+                                            onOpenDownloadSheet = { info ->
+                                                activeDownloadSheetInfo = info
+                                            },
+                                            onShowMessage = { msg -> showInfo(msg) },
                                             onRequestPermission = {
                                                 permissionLauncher.launch(MediaPermissionHelper.requiredPermissions())
                                             },
@@ -1334,6 +1355,20 @@ private fun XPlayRootShell(
 
             OverlayRoute.Downloads -> DownloadsSubScreen(
                 scanState = scanState,
+                ytDlpDownloads = ytDlpDownloads,
+                onCancelDownload = { id ->
+                    ytDlpDownloadManager.cancelDownload(id)
+                    showInfo("Download cancelled.")
+                },
+                onRetryDownload = { item ->
+                    ensureNotificationPermission()
+                    ytDlpDownloadManager.retryDownload(item)
+                    showInfo("Retrying \"${item.title}\"…")
+                },
+                onRemoveDownloadRecord = { id ->
+                    ytDlpDownloadManager.removeRecord(id)
+                },
+                onShowMessage = { msg -> showInfo(msg) },
                 onPlayVideo = { launchVideoPlayer(it) },
                 onPlayAudio = { track, queue ->
                     ensureNotificationPermission()
@@ -1709,6 +1744,21 @@ private fun XPlayRootShell(
                     },
                 )
             }
+        }
+
+        // YTDLnis (yt-dlp + ffmpeg) Material 3 Download Configuration Sheet
+        activeDownloadSheetInfo?.let { info ->
+            YtDlpDownloadSheet(
+                mediaInfo = info,
+                onDismiss = { activeDownloadSheetInfo = null },
+                onStartDownload = { config ->
+                    ensureNotificationPermission()
+                    ytDlpDownloadManager.enqueueDownload(config)
+                    showInfo("Downloading \"${config.title}\"…")
+                    overlayRoute = OverlayRoute.Downloads
+                },
+                onShowMessage = { msg -> showInfo(msg) },
+            )
         }
 
         // Home card "..." Quick Menu Bottom Sheet (7 real actions)

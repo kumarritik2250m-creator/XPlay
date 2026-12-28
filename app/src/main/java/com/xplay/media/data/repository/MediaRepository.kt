@@ -376,6 +376,8 @@ class MediaRepository(
         }
     }
 
+    fun refreshAllMedia() = rescan()
+
     private fun startObservingChanges() {
         if (observerJob?.isActive == true) return
         observerJob = scope.launch {

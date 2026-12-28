@@ -295,3 +295,36 @@ data class BookmarkEntity(
     val label: String,
     val createdAtMs: Long,
 )
+
+/**
+ * Persisted YTDLnis (yt-dlp + ffmpeg) download job and completed media record.
+ */
+@Entity(
+    tableName = "ytdlp_downloads",
+    indices = [
+        Index(value = ["status", "createdAtMs"]),
+        Index(value = ["mediaType", "createdAtMs"]),
+    ],
+)
+data class YtDlpDownloadEntity(
+    @PrimaryKey
+    val id: String,
+    val url: String,
+    val title: String,
+    val author: String = "",
+    val mediaType: String, // "VIDEO" or "AUDIO"
+    val thumbnailUrl: String = "",
+    val qualityLabel: String = "",
+    val formatId: String = "",
+    val container: String = "",
+    val outputDir: String,
+    val outputFilePath: String? = null,
+    val totalSizeBytes: Long = 0L,
+    val progressPercent: Float = 0f,
+    val etaSeconds: Long = -1L,
+    val status: String, // "QUEUED", "DOWNLOADING", "MERGING", "COMPLETED", "FAILED", "CANCELLED"
+    val errorMessage: String? = null,
+    val configJson: String = "",
+    val createdAtMs: Long,
+    val completedAtMs: Long = 0L,
+)

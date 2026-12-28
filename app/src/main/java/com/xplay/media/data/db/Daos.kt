@@ -168,3 +168,40 @@ interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
+
+@Dao
+interface YtDlpDownloadDao {
+
+    @Query("SELECT * FROM ytdlp_downloads ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<YtDlpDownloadEntity>>
+
+    @Query("SELECT * FROM ytdlp_downloads WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): YtDlpDownloadEntity?
+
+    @Upsert
+    suspend fun upsert(entity: YtDlpDownloadEntity)
+
+    @Query(
+        "UPDATE ytdlp_downloads SET status = :status, progressPercent = :progress, etaSeconds = :etaSeconds " +
+            "WHERE id = :id",
+    )
+    suspend fun updateProgress(id: String, status: String, progress: Float, etaSeconds: Long)
+
+    @Query(
+        "UPDATE ytdlp_downloads SET status = :status, progressPercent = :progress, etaSeconds = -1, " +
+            "outputFilePath = :filePath, totalSizeBytes = :sizeBytes, errorMessage = :errorMessage, " +
+            "completedAtMs = :completedAtMs WHERE id = :id",
+    )
+    suspend fun updateFinished(
+        id: String,
+        status: String,
+        progress: Float,
+        filePath: String?,
+        sizeBytes: Long,
+        errorMessage: String?,
+        completedAtMs: Long,
+    )
+
+    @Query("DELETE FROM ytdlp_downloads WHERE id = :id")
+    suspend fun deleteById(id: String)
+}

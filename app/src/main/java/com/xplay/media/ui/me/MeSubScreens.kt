@@ -47,10 +47,17 @@ import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,26 +83,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.Coil
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xplay.media.data.db.PlaybackProgressEntity
 import com.xplay.media.data.db.PlaylistEntity
 import com.xplay.media.data.db.PlaylistWithItems
 import com.xplay.media.data.db.TrashItemEntity
 import com.xplay.media.data.db.UserPrefsEntity
+import com.xplay.media.data.db.YtDlpDownloadEntity
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.ManagedFolderEntry
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoItem
+import com.xplay.media.network.YtDlpDownloadManager
+import com.xplay.media.network.YtDlpPaths
 import com.xplay.media.playback.ExtractionStatus
 import com.xplay.media.playback.ExtractionTask
 import com.xplay.media.ui.components.shareVideo
+import com.xplay.media.ui.downloader.M3Base
+import com.xplay.media.ui.downloader.M3Card
+import com.xplay.media.ui.downloader.M3SurfaceHigh
+import com.xplay.media.ui.downloader.accentTonalContainer
+import com.xplay.media.ui.downloader.accentTonalText
 import com.xplay.media.ui.music.shareAudio
 import com.xplay.media.ui.theme.AccentAmber
 import com.xplay.media.ui.theme.AccentEmerald
@@ -111,6 +129,8 @@ import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MatteSubScreenScaffold(
@@ -159,68 +179,674 @@ fun MatteSubScreenScaffold(
     }
 }
 
+private enum class DownloadsFilter(val label: String) {
+    ALL("All"),
+    VIDEOS("Videos"),
+    AUDIO("Audio"),
+}
+
+private data class CompletedDownloadDisplay(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val isVideo: Boolean,
+    val thumbnailModel: Any?,
+    val videoItem: VideoItem? = null,
+    val audioItem: AudioItem? = null,
+    val recordId: String? = null,
+)
+
 @Composable
 fun DownloadsSubScreen(
     scanState: MediaScanState,
+    ytDlpDownloads: List<YtDlpDownloadEntity> = emptyList(),
+    onCancelDownload: (String) -> Unit = {},
+    onRetryDownload: (YtDlpDownloadEntity) -> Unit = {},
+    onRemoveDownloadRecord: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     onPlayVideo: (VideoItem) -> Unit,
     onPlayAudio: (AudioItem, List<AudioItem>) -> Unit,
     onBack: () -> Unit,
 ) {
+    BackHandler(onBack = onBack)
     val context = LocalContext.current
-    val downloadVideos = remember(scanState.allVideosRaw) {
-        scanState.allVideosRaw.filter {
-            it.relativePath.contains("Download", ignoreCase = true) ||
-                it.bucketName.contains("Download", ignoreCase = true)
+    val accent = XPlayThemeValues.tokens.accent
+    val accentContainer = remember(accent) { accentTonalContainer(accent, M3Base) }
+    val accentText = remember(accent) { accentTonalText(accent) }
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+
+    var selectedFilter by remember { mutableStateOf(DownloadsFilter.ALL) }
+
+    // Also scan /storage/emulated/0/Download/XPlay/{Video,Audio} directly off main thread
+    var directFolderFiles by remember { mutableStateOf<Pair<List<File>, List<File>>>(emptyList<File>() to emptyList()) }
+    LaunchedEffect(ytDlpDownloads.size, scanState.allVideosRaw.size, scanState.allAudioRaw.size) {
+        directFolderFiles = withContext(Dispatchers.IO) {
+            val vFiles = YtDlpPaths.defaultVideoDir().listFiles()
+                ?.filter { it.isFile && !it.name.startsWith('.') && it.length() > 0L }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            val aFiles = YtDlpPaths.defaultAudioDir().listFiles()
+                ?.filter { it.isFile && !it.name.startsWith('.') && it.length() > 0L }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            vFiles to aFiles
         }
     }
-    val downloadAudio = remember(scanState.allAudioRaw) {
-        scanState.allAudioRaw.filter {
+
+    val activeJobs = remember(ytDlpDownloads, selectedFilter) {
+        ytDlpDownloads.filter { item ->
+            val isActiveOrFailed = item.status == YtDlpDownloadManager.STATUS_QUEUED ||
+                item.status == YtDlpDownloadManager.STATUS_DOWNLOADING ||
+                item.status == YtDlpDownloadManager.STATUS_MERGING ||
+                item.status == YtDlpDownloadManager.STATUS_FAILED
+            val matchesFilter = when (selectedFilter) {
+                DownloadsFilter.ALL -> true
+                DownloadsFilter.VIDEOS -> item.mediaType == "VIDEO"
+                DownloadsFilter.AUDIO -> item.mediaType == "AUDIO"
+            }
+            isActiveOrFailed && matchesFilter
+        }
+    }
+
+    val allAudioForQueue = remember(scanState.allAudioRaw, directFolderFiles.second) {
+        val mediaAudio = scanState.allAudioRaw.filter {
             it.relativePath.contains("Download", ignoreCase = true) ||
                 it.relativePath.contains("Music/XPlay", ignoreCase = true) ||
                 it.bucketName.contains("Download", ignoreCase = true) ||
                 it.isExtracted
         }
+        val mediaNames = mediaAudio.mapTo(mutableSetOf()) { it.displayName.lowercase() }
+        val extraFromDir = directFolderFiles.second
+            .filter { it.name.lowercase() !in mediaNames }
+            .mapIndexed { idx, f ->
+                AudioItem(
+                    mediaStoreId = -(200_000L + idx),
+                    contentUri = Uri.fromFile(f).toString(),
+                    displayName = f.name,
+                    title = f.nameWithoutExtension,
+                    artist = "XPlay Downloads",
+                    album = "Downloads",
+                    albumId = 0L,
+                    bucketName = "Audio",
+                    relativePath = YtDlpPaths.AUDIO_SUBFOLDER,
+                    sizeBytes = f.length(),
+                    durationMs = 0L,
+                    mimeType = resolveDownloadMime(f.name, isVideo = false),
+                    dateModifiedSec = f.lastModified() / 1000L,
+                )
+            }
+        mediaAudio + extraFromDir
     }
 
-    MatteSubScreenScaffold(title = "Downloads", onBack = onBack) {
-        if (downloadVideos.isEmpty() && downloadAudio.isEmpty()) {
-            EmptyMatteState("No downloaded or extracted files found in Download/ or Music/XPlay/.")
+    val completedItems = remember(ytDlpDownloads, scanState.allVideosRaw, allAudioForQueue, directFolderFiles, selectedFilter) {
+        val list = mutableListOf<CompletedDownloadDisplay>()
+        val seenKeys = mutableSetOf<String>()
+
+        fun addIfNew(entry: CompletedDownloadDisplay, dedupToken: String) {
+            if (dedupToken in seenKeys) return
+            if (selectedFilter == DownloadsFilter.VIDEOS && !entry.isVideo) return
+            if (selectedFilter == DownloadsFilter.AUDIO && entry.isVideo) return
+            seenKeys.add(dedupToken)
+            list.add(entry)
+        }
+
+        val mediaVideosByName = scanState.allVideosRaw.associateBy { it.displayName.lowercase() }
+        val mediaAudioByName = allAudioForQueue.associateBy { it.displayName.lowercase() }
+
+        // 1. Completed Room yt-dlp records
+        ytDlpDownloads
+            .filter { it.status == YtDlpDownloadManager.STATUS_COMPLETED }
+            .forEach { rec ->
+                val file = rec.outputFilePath?.let { File(it) }?.takeIf { it.exists() }
+                val isVideo = rec.mediaType == "VIDEO"
+                val fileName = file?.name ?: rec.title
+                val folderLabel = file?.let { YtDlpPaths.resolveDisplayPath(it.parentFile ?: it) }
+                    ?: if (isVideo) YtDlpPaths.VIDEO_SUBFOLDER else YtDlpPaths.AUDIO_SUBFOLDER
+                val sizeStr = MediaFormatters.formatBytes(file?.length() ?: rec.totalSizeBytes)
+                val metaParts = listOfNotNull(
+                    rec.qualityLabel.takeIf { it.isNotBlank() },
+                    sizeStr.takeIf { it.isNotBlank() },
+                    folderLabel,
+                )
+                if (isVideo) {
+                    val matchedVideo = mediaVideosByName[fileName.lowercase()]
+                        ?: file?.let { f ->
+                            VideoItem(
+                                mediaStoreId = -(300_000L + rec.id.hashCode().toLong().coerceAtLeast(0L)),
+                                contentUri = Uri.fromFile(f).toString(),
+                                displayName = f.name,
+                                title = rec.title,
+                                bucketId = "ytdlp_video",
+                                bucketName = "Video",
+                                relativePath = YtDlpPaths.VIDEO_SUBFOLDER,
+                                sizeBytes = f.length(),
+                                durationMs = 0L,
+                                width = 0,
+                                height = 0,
+                                mimeType = resolveDownloadMime(f.name, isVideo = true),
+                                dateModifiedSec = f.lastModified() / 1000L,
+                                dateAddedSec = f.lastModified() / 1000L,
+                            )
+                        }
+                    addIfNew(
+                        CompletedDownloadDisplay(
+                            key = "rec_${rec.id}",
+                            title = file?.name ?: rec.title,
+                            subtitle = metaParts.joinToString(" · "),
+                            isVideo = true,
+                            thumbnailModel = matchedVideo?.contentUri?.let { Uri.parse(it) }
+                                ?: rec.thumbnailUrl.takeIf { it.isNotBlank() },
+                            videoItem = matchedVideo,
+                            recordId = rec.id,
+                        ),
+                        dedupToken = "v_${fileName.lowercase()}",
+                    )
+                } else {
+                    val matchedAudio = mediaAudioByName[fileName.lowercase()]
+                        ?: file?.let { f ->
+                            AudioItem(
+                                mediaStoreId = -(400_000L + rec.id.hashCode().toLong().coerceAtLeast(0L)),
+                                contentUri = Uri.fromFile(f).toString(),
+                                displayName = f.name,
+                                title = rec.title,
+                                artist = rec.author.ifBlank { "XPlay Downloads" },
+                                album = "Downloads",
+                                albumId = 0L,
+                                bucketName = "Audio",
+                                relativePath = YtDlpPaths.AUDIO_SUBFOLDER,
+                                sizeBytes = f.length(),
+                                durationMs = 0L,
+                                mimeType = resolveDownloadMime(f.name, isVideo = false),
+                                dateModifiedSec = f.lastModified() / 1000L,
+                            )
+                        }
+                    addIfNew(
+                        CompletedDownloadDisplay(
+                            key = "rec_${rec.id}",
+                            title = file?.name ?: rec.title,
+                            subtitle = metaParts.joinToString(" · "),
+                            isVideo = false,
+                            thumbnailModel = null,
+                            audioItem = matchedAudio,
+                            recordId = rec.id,
+                        ),
+                        dedupToken = "a_${fileName.lowercase()}",
+                    )
+                }
+            }
+
+        // 2. Direct files in Download/XPlay/Video
+        directFolderFiles.first.forEachIndexed { idx, f ->
+            val matchedVideo = mediaVideosByName[f.name.lowercase()] ?: VideoItem(
+                mediaStoreId = -(100_000L + idx),
+                contentUri = Uri.fromFile(f).toString(),
+                displayName = f.name,
+                title = f.nameWithoutExtension,
+                bucketId = "ytdlp_video",
+                bucketName = "Video",
+                relativePath = YtDlpPaths.VIDEO_SUBFOLDER,
+                sizeBytes = f.length(),
+                durationMs = 0L,
+                width = 0,
+                height = 0,
+                mimeType = resolveDownloadMime(f.name, isVideo = true),
+                dateModifiedSec = f.lastModified() / 1000L,
+                dateAddedSec = f.lastModified() / 1000L,
+            )
+            addIfNew(
+                CompletedDownloadDisplay(
+                    key = "dirv_${f.absolutePath}",
+                    title = f.name,
+                    subtitle = "${matchedVideo.resolutionBadge ?: "Video"} · ${MediaFormatters.formatBytes(f.length())} · ${YtDlpPaths.VIDEO_SUBFOLDER}",
+                    isVideo = true,
+                    thumbnailModel = Uri.parse(matchedVideo.contentUri),
+                    videoItem = matchedVideo,
+                ),
+                dedupToken = "v_${f.name.lowercase()}",
+            )
+        }
+
+        // 3. MediaStore videos inside Download/
+        scanState.allVideosRaw
+            .filter {
+                it.relativePath.contains("Download", ignoreCase = true) ||
+                    it.bucketName.contains("Download", ignoreCase = true)
+            }
+            .forEach { video ->
+                val folder = video.relativePath.trimEnd('/').ifBlank { video.bucketName }
+                addIfNew(
+                    CompletedDownloadDisplay(
+                        key = "msv_${video.mediaKey}",
+                        title = video.displayName.ifBlank { video.title },
+                        subtitle = listOfNotNull(video.resolutionBadge, video.formattedSize, folder).joinToString(" · "),
+                        isVideo = true,
+                        thumbnailModel = Uri.parse(video.contentUri),
+                        videoItem = video,
+                    ),
+                    dedupToken = "v_${video.displayName.lowercase()}",
+                )
+            }
+
+        // 4. Audio files in Download/XPlay/Audio, Download/, or Music/XPlay/
+        allAudioForQueue.forEach { track ->
+            val folder = track.relativePath.trimEnd('/').ifBlank { track.bucketName }
+            addIfNew(
+                CompletedDownloadDisplay(
+                    key = "msa_${track.mediaKey}_${track.displayName}",
+                    title = track.displayName.ifBlank { track.title },
+                    subtitle = "${track.formatBadge} · ${track.formattedSize} · $folder",
+                    isVideo = false,
+                    thumbnailModel = null,
+                    audioItem = track,
+                ),
+                dedupToken = "a_${track.displayName.lowercase()}",
+            )
+        }
+        list
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(M3Base)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        // Pure Material 3 Top Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Text(
+                text = "Downloads",
+                color = PrimaryWhite,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                fontFamily = appFont,
+            )
+            IconButton(
+                onClick = {
+                    onShowMessage("Saved in /storage/emulated/0/Download/XPlay/")
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = "Download folder info",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        // Borderless Material 3 filter chips (All | Videos | Audio)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            DownloadsFilter.entries.forEach { filter ->
+                val active = selectedFilter == filter
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(if (active) accentContainer else M3SurfaceHigh)
+                        .clickable { selectedFilter = filter }
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = filter.label,
+                        color = if (active) accentText else PrimaryWhite,
+                        fontSize = 14.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFamily = appFont,
+                    )
+                }
+            }
+        }
+
+        if (activeJobs.isEmpty() && completedItems.isEmpty()) {
+            EmptyMatteState("No downloads yet. Paste any link in Search to download videos or audio.")
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (downloadVideos.isNotEmpty()) {
-                    item { MatteSectionLabel("VIDEOS (${downloadVideos.size})") }
-                    items(downloadVideos, key = { it.mediaKey }) { video ->
-                        SimpleMediaRow(
-                            title = video.title,
-                            subtitle = "${video.bucketName} · ${video.formattedSize} · ${video.formattedDuration}",
-                            isVideo = true,
-                            onClick = { onPlayVideo(video) },
-                            trailingIcon = Icons.Outlined.Share,
-                            onTrailingClick = { shareVideo(context, video) },
+                if (activeJobs.isNotEmpty()) {
+                    item(key = "active_downloads_header") {
+                        Text(
+                            text = "Active downloads",
+                            color = TextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = appFont,
+                        )
+                    }
+                    items(
+                        items = activeJobs,
+                        key = { "act_${it.id}" },
+                    ) { job ->
+                        ActiveDownloadCard(
+                            job = job,
+                            accent = accent,
+                            accentContainer = accentContainer,
+                            onCancel = { onCancelDownload(job.id) },
+                            onRetry = { onRetryDownload(job) },
+                            onRemove = { onRemoveDownloadRecord(job.id) },
                         )
                     }
                 }
-                if (downloadAudio.isNotEmpty()) {
-                    item {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        MatteSectionLabel("AUDIO & EXTRACTED (${downloadAudio.size})")
+
+                if (completedItems.isNotEmpty()) {
+                    item(key = "completed_downloads_header") {
+                        Text(
+                            text = "Completed",
+                            color = TextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(top = if (activeJobs.isNotEmpty()) 8.dp else 0.dp),
+                            fontFamily = appFont,
+                        )
                     }
-                    items(downloadAudio, key = { it.mediaKey }) { track ->
-                        SimpleMediaRow(
-                            title = track.title,
-                            subtitle = "${track.artist} · ${track.formattedSize} · ${track.formatBadge}",
-                            isVideo = false,
-                            onClick = { onPlayAudio(track, downloadAudio) },
-                            trailingIcon = Icons.Outlined.Share,
-                            onTrailingClick = { shareAudio(context, track) },
+                    items(
+                        items = completedItems,
+                        key = { it.key },
+                    ) { item ->
+                        CompletedDownloadCard(
+                            item = item,
+                            accent = accent,
+                            accentContainer = accentContainer,
+                            onClick = {
+                                if (item.isVideo) {
+                                    item.videoItem?.let(onPlayVideo)
+                                        ?: onShowMessage("File is no longer available on device.")
+                                } else {
+                                    item.audioItem?.let { onPlayAudio(it, allAudioForQueue) }
+                                        ?: onShowMessage("Audio file is no longer available on device.")
+                                }
+                            },
+                            onShare = {
+                                if (item.isVideo) {
+                                    item.videoItem?.let { shareVideo(context, it) }
+                                } else {
+                                    item.audioItem?.let { shareAudio(context, it) }
+                                }
+                            },
+                            onRemoveRecord = item.recordId?.let { recId ->
+                                { onRemoveDownloadRecord(recId) }
+                            },
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ActiveDownloadCard(
+    job: YtDlpDownloadEntity,
+    accent: Color,
+    accentContainer: Color,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val context = LocalContext.current
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+    val isFailed = job.status == YtDlpDownloadManager.STATUS_FAILED
+    val statusText = when (job.status) {
+        YtDlpDownloadManager.STATUS_QUEUED -> "Queued…"
+        YtDlpDownloadManager.STATUS_MERGING -> "Merging with FFmpeg…"
+        YtDlpDownloadManager.STATUS_FAILED -> job.errorMessage?.take(48) ?: "Download failed"
+        else -> {
+            val pct = job.progressPercent.toInt().coerceIn(0, 100)
+            if (job.etaSeconds > 0L) "Downloading · $pct% · ${job.etaSeconds}s left" else "Downloading · $pct%"
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(M3Card)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (job.mediaType == "AUDIO") accentContainer else M3SurfaceHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (job.thumbnailUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(job.thumbnailUrl)
+                        .crossfade(120)
+                        .build(),
+                    contentDescription = job.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = if (job.mediaType == "AUDIO") Icons.Rounded.MusicNote else Icons.Outlined.Videocam,
+                    contentDescription = null,
+                    tint = if (job.mediaType == "AUDIO") accentTonalText(accent) else TextSecondary,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = job.title,
+                color = PrimaryWhite,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = appFont,
+            )
+            Text(
+                text = statusText,
+                color = if (isFailed) accent else TextSecondary,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = appFont,
+            )
+            if (!isFailed) {
+                LinearProgressIndicator(
+                    progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
+                    color = accent,
+                    trackColor = M3SurfaceHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
+                )
+            }
+        }
+        if (isFailed) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onRetry, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Retry download",
+                        tint = accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove failed download",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        } else {
+            IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Cancel download",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletedDownloadCard(
+    item: CompletedDownloadDisplay,
+    accent: Color,
+    accentContainer: Color,
+    onClick: () -> Unit,
+    onShare: () -> Unit,
+    onRemoveRecord: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+    var showMenu by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(M3Card)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (item.isVideo) M3SurfaceHigh else accentContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (item.isVideo && item.thumbnailModel != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.thumbnailModel)
+                        .size(240, 240)
+                        .crossfade(120)
+                        .build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = if (item.isVideo) Icons.Outlined.Videocam else Icons.Rounded.MusicNote,
+                    contentDescription = item.title,
+                    tint = if (item.isVideo) TextSecondary else accentTonalText(accent),
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = item.title,
+                color = PrimaryWhite,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = appFont,
+            )
+            Text(
+                text = item.subtitle,
+                color = TextMuted,
+                fontSize = 12.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = appFont,
+            )
+        }
+        Box {
+            IconButton(
+                onClick = { showMenu = true },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Options for ${item.title}",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = showMenu,
+                onDismissRequest = { showMenu = false },
+                containerColor = M3SurfaceHigh,
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Share", color = PrimaryWhite) },
+                    leadingIcon = { Icon(Icons.Outlined.Share, "Share", tint = TextSecondary) },
+                    onClick = {
+                        showMenu = false
+                        onShare()
+                    },
+                )
+                if (onRemoveRecord != null) {
+                    DropdownMenuItem(
+                        text = { Text("Remove record", color = PrimaryWhite) },
+                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, "Remove record", tint = TextSecondary) },
+                        onClick = {
+                            showMenu = false
+                            onRemoveRecord()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun resolveDownloadMime(fileName: String, isVideo: Boolean): String {
+    return when (fileName.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "opus" -> "audio/opus"
+        "ogg" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "wav" -> "audio/wav"
+        else -> if (isVideo) "video/mp4" else "audio/mpeg"
     }
 }
 

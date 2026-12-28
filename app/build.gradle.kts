@@ -19,6 +19,10 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -51,6 +55,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += listOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -106,4 +113,8 @@ dependencies {
     // Wi-Fi Drop QR code & SMB/LAN client
     implementation(libs.zxing.core)
     implementation(libs.hierynomus.smbj)
+
+    // YTDLnis (yt-dlp + ffmpeg) downloader backend
+    implementation(libs.youtubedl.android.library)
+    implementation(libs.youtubedl.android.ffmpeg)
 }
