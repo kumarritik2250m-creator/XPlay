@@ -437,6 +437,9 @@ fun FullScreenVideoPlayer(
             .setSeekBackIncrementMs(doubleTapSkipMs)
             .setSeekForwardIncrementMs(doubleTapSkipMs)
             .build()
+            .apply {
+                pauseAtEndOfMediaItems = true
+            }
     }
 
     // Single coordinated LoudnessEnhancer instance shared by 200% Volume Boost & Night Mode
@@ -521,9 +524,10 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    // Sync shuffle/repeat modes into Media3
+    // Sync shuffle/repeat modes into Media3 (keep paused at end unless user explicitly enables Loop)
     LaunchedEffect(exoPlayer, repeatMode, isShuffleEnabled) {
         exoPlayer.repeatMode = repeatMode
+        exoPlayer.pauseAtEndOfMediaItems = repeatMode == Player.REPEAT_MODE_OFF
         exoPlayer.shuffleModeEnabled = isShuffleEnabled
     }
 
@@ -822,14 +826,12 @@ fun FullScreenVideoPlayer(
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     persistProgress(exoPlayer.duration, exoPlayer.duration)
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                    controlsVisible = true
                     if (sleepOption.endOfVideo) {
                         sleepOption = VideoSleepOption.OFF
-                        controlsVisible = true
                         showTransientBanner("Sleep timer paused at end of video")
-                    } else if (userPrefs.continuousPlayEnabled && onPlayNextVideo != null) {
-                        onPlayNextVideo()
-                    } else {
-                        controlsVisible = true
                     }
                 }
             }

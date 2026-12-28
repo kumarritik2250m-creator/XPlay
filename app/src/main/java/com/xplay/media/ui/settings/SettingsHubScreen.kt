@@ -497,13 +497,6 @@ private fun VideoSettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    title = "Continuous play",
-                    subtitle = "Play next video automatically",
-                    checked = prefs.continuousPlayEnabled,
-                    onCheckedChange = { c -> onUpdatePrefs { it.copy(continuousPlayEnabled = c) } },
-                )
-                SettingsDivider()
-                SettingsSwitchRow(
                     title = "Auto pop-up play",
                     subtitle = "Continue in floating window",
                     checked = prefs.autoEnterPip,
