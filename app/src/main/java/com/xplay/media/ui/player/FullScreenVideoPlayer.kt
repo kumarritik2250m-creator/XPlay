@@ -393,6 +393,8 @@ fun FullScreenVideoPlayer(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var showZoomBadge by remember { mutableStateOf(false) }
+    var isPanModeActive by remember { mutableStateOf(false) }
+    var panTimeoutJob by remember { mutableStateOf<Job?>(null) }
 
     // Leaf Gesture HUD state & non-Compose IPC cache (prevents parent / PlayerView recomposition during drags)
     val hudState = remember { GestureHudState() }
@@ -1213,16 +1215,20 @@ fun FullScreenVideoPlayer(
                         var cumulativeDy = 0f
                         var isDragging = false
                         var isPinching = false
+                        var isPanning = false
+                        var didPinchOrPan = false
                         var dragMode = ActiveOsd.NONE
                         val startBrightness = ipcCache.brightnessLevel
                         val startVolume = ipcCache.volumeLevel
                         val startSeekPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         var boostStarted = false
 
-                        val longPressJob = if (!latestIsLocked && latestLongPressEnabled && !latestVrMode) {
+                        val longPressJob = if (!latestIsLocked && latestLongPressEnabled && !latestVrMode && !isPanModeActive) {
                             scope.launch {
                                 delay(380L)
-                                if (!isDragging && !isPinching && dragMode == ActiveOsd.NONE && !latestIsLocked) {
+                                if (!isDragging && !isPinching && !isPanning && !isPanModeActive &&
+                                    dragMode == ActiveOsd.NONE && !latestIsLocked
+                                ) {
                                     boostStarted = true
                                     isSpeedBoostActive = true
                                     hudState.mode = ActiveOsd.NONE
@@ -1242,21 +1248,20 @@ fun FullScreenVideoPlayer(
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
 
-                                if (boostStarted || isSpeedBoostActive) {
-                                    val boostChange = event.changes.firstOrNull { it.id == firstDown.id } ?: break
-                                    if (!boostChange.pressed) break
+                                if (pressedCount >= 2 && !latestIsLocked && (latestZoomEnabled || latestVrMode)) {
+                                    isPinching = true
+                                    isPanning = false
                                     isDragging = false
                                     dragMode = ActiveOsd.NONE
+                                    boostStarted = false
+                                    isSpeedBoostActive = false
+                                    longPressJob?.cancel()
                                     hudState.mode = ActiveOsd.NONE
                                     hudState.seekPreviewMs = 0L
                                     hudState.seekDeltaMs = 0L
-                                    event.changes.forEach { it.consume() }
-                                    continue
-                                }
-
-                                if (pressedCount >= 2 && !latestIsLocked && (latestZoomEnabled || latestVrMode)) {
-                                    isPinching = true
-                                    longPressJob?.cancel()
+                                    didPinchOrPan = true
+                                    panTimeoutJob?.cancel()
+                                    isPanModeActive = true
                                     val zoomChange = event.calculateZoom()
                                     if (abs(zoomChange - 1f) > 0.005f) {
                                         zoomScale = (zoomScale * zoomChange).coerceIn(1f, 3.2f)
@@ -1266,6 +1271,18 @@ fun FullScreenVideoPlayer(
                                         }
                                         showZoomBadge = true
                                     }
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+
+                                if (boostStarted || isSpeedBoostActive) {
+                                    val boostChange = event.changes.firstOrNull { it.id == firstDown.id } ?: break
+                                    if (!boostChange.pressed) break
+                                    isDragging = false
+                                    dragMode = ActiveOsd.NONE
+                                    hudState.mode = ActiveOsd.NONE
+                                    hudState.seekPreviewMs = 0L
+                                    hudState.seekDeltaMs = 0L
                                     event.changes.forEach { it.consume() }
                                     continue
                                 }
@@ -1283,20 +1300,27 @@ fun FullScreenVideoPlayer(
                                 cumulativeDx += dx
                                 cumulativeDy += dy
 
-                                if (!latestIsLocked && zoomScale > 1.05f &&
-                                    (abs(cumulativeDx) > touchSlop || abs(cumulativeDy) > touchSlop)
+                                if (!latestIsLocked && isPanModeActive &&
+                                    (isPanning || abs(cumulativeDx) > touchSlop || abs(cumulativeDy) > touchSlop)
                                 ) {
+                                    isPanning = true
                                     isDragging = true
+                                    dragMode = ActiveOsd.NONE
                                     longPressJob?.cancel()
-                                    val maxPanX = (widthPx * (zoomScale - 1f)) / 2f
-                                    val maxPanY = (heightPx * (zoomScale - 1f)) / 2f
-                                    panX = (panX + dx).coerceIn(-maxPanX, maxPanX)
-                                    panY = (panY + dy).coerceIn(-maxPanY, maxPanY)
+                                    didPinchOrPan = true
+                                    panTimeoutJob?.cancel()
+                                    isPanModeActive = true
+                                    if (zoomScale > 1.01f) {
+                                        val maxPanX = (widthPx * (zoomScale - 1f)) / 2f
+                                        val maxPanY = (heightPx * (zoomScale - 1f)) / 2f
+                                        panX = (panX + dx).coerceIn(-maxPanX, maxPanX)
+                                        panY = (panY + dy).coerceIn(-maxPanY, maxPanY)
+                                    }
                                     change.consume()
                                     continue
                                 }
 
-                                if (!latestIsLocked && latestGesturesEnabled && !isDragging &&
+                                if (!latestIsLocked && latestGesturesEnabled && !isDragging && !isPanModeActive &&
                                     (abs(cumulativeDx) > touchSlop * 1.4f || abs(cumulativeDy) > touchSlop * 1.4f)
                                 ) {
                                     isDragging = true
@@ -1310,7 +1334,7 @@ fun FullScreenVideoPlayer(
                                     }
                                 }
 
-                                if (isDragging && !latestIsLocked && !boostStarted && !isSpeedBoostActive) {
+                                if (isDragging && !latestIsLocked && !boostStarted && !isSpeedBoostActive && !isPanModeActive) {
                                     when (dragMode) {
                                         ActiveOsd.BRIGHTNESS -> {
                                             val delta = (-cumulativeDy) / (heightPx * 0.65f)
@@ -1375,6 +1399,17 @@ fun FullScreenVideoPlayer(
                                 hudState.seekDeltaMs = 0L
                                 lastInteractionTick++
                             }
+                            if (didPinchOrPan) {
+                                panTimeoutJob?.cancel()
+                                panTimeoutJob = scope.launch {
+                                    delay(2_000L)
+                                    isPanModeActive = false
+                                    isSpeedBoostActive = false
+                                    hudState.mode = ActiveOsd.NONE
+                                    hudState.seekPreviewMs = 0L
+                                    hudState.seekDeltaMs = 0L
+                                }
+                            }
                             if (dragMode != ActiveOsd.NONE && dragMode != ActiveOsd.SEEK) {
                                 hudState.mode = ActiveOsd.NONE
                             }
@@ -1389,7 +1424,7 @@ fun FullScreenVideoPlayer(
                             return@awaitEachGesture
                         }
 
-                        if (isDragging && dragMode == ActiveOsd.SEEK && !latestIsLocked) {
+                        if (!didPinchOrPan && isDragging && dragMode == ActiveOsd.SEEK && !latestIsLocked) {
                             val targetPos = hudState.seekPreviewMs
                             hudState.mode = ActiveOsd.NONE
                             exoPlayer.seekTo(targetPos)
@@ -1398,7 +1433,7 @@ fun FullScreenVideoPlayer(
                         } else if (dragMode != ActiveOsd.NONE) {
                             hudState.mode = ActiveOsd.NONE
                         }
-                        if (isDragging || isPinching) {
+                        if (isDragging || isPinching || isPanning) {
                             lastInteractionTick++
                             return@awaitEachGesture
                         }
