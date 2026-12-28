@@ -1399,6 +1399,25 @@ private fun XPlayRootShell(
                     ytDlpDownloadManager.retryDownload(item)
                     showInfo("Retrying \"${item.title}\"…")
                 },
+                onErrorFixAction = { item, action ->
+                    ensureNotificationPermission()
+                    ytDlpDownloadManager.applyErrorFixAction(
+                        entity = item,
+                        action = action,
+                        onMessage = { msg -> showInfo(msg) },
+                    )
+                    when (action) {
+                        com.xplay.media.network.ErrorFixAction.UPDATE_AND_RETRY -> Unit
+                        com.xplay.media.network.ErrorFixAction.RETRY ->
+                            showInfo("Retrying \"${item.title}\"…")
+                        com.xplay.media.network.ErrorFixAction.TRY_720P ->
+                            showInfo("Retrying in 720p MP4…")
+                        com.xplay.media.network.ErrorFixAction.TRY_AUTO_MP4 ->
+                            showInfo("Retrying with compatible MP4…")
+                        com.xplay.media.network.ErrorFixAction.TRY_AUDIO ->
+                            showInfo("Downloading as Audio (MP3)…")
+                    }
+                },
                 onRemoveDownloadRecord = { id ->
                     ytDlpDownloadManager.removeRecord(id)
                 },

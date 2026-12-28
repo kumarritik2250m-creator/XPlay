@@ -50,6 +50,7 @@ data class YtDlpLiveTaskState(
     val speedText: String = "",
     val recentLogs: List<String> = emptyList(),
     val fullError: String? = null,
+    val isUpdatingEngine: Boolean = false,
 )
 
 object YtDlpPaths {
@@ -315,6 +316,197 @@ class YtDlpDownloadManager(
                 ),
             )
             runDownloadJob(entity.id, entity, restored)
+        }
+    }
+
+    fun applyErrorFixAction(
+        entity: YtDlpDownloadEntity,
+        action: ErrorFixAction,
+        onMessage: (String) -> Unit = {},
+    ) {
+        val currentLive = _liveStates.value[entity.id]
+        if (currentLive?.isUpdatingEngine == true) {
+            onMessage("yt-dlp update already running…")
+            return
+        }
+
+        val tempRoot = appContext.getExternalFilesDir(null) ?: appContext.cacheDir
+        val tempDir = File(tempRoot, "xplay_tmp/${entity.id}")
+
+        when (action) {
+            ErrorFixAction.UPDATE_AND_RETRY -> {
+                if (activeIds.any { it != entity.id }) {
+                    onMessage("Finish active downloads before updating")
+                    return
+                }
+                val previousError = currentLive?.fullError ?: entity.errorMessage
+                val previousLogs = getRecentLogs(entity.id)
+                activeIds.add(entity.id)
+                cancelledIds.remove(entity.id)
+                setLiveState(
+                    entity.id,
+                    YtDlpLiveTaskState(
+                        statusText = "Updating yt-dlp…",
+                        progressPercent = -1f,
+                        recentLogs = previousLogs,
+                        fullError = previousError,
+                        isUpdatingEngine = true,
+                    ),
+                )
+                scope.launch {
+                    val updateRes = ytDlpManager.updateYtDlp(appContext)
+                    if (updateRes.isSuccess) {
+                        val msg = updateRes.getOrNull() ?: "yt-dlp updated successfully"
+                        withContext(Dispatchers.Main) { onMessage(msg) }
+                        if (entity.id in cancelledIds) {
+                            cancelledIds.remove(entity.id)
+                            activeIds.remove(entity.id)
+                            removeLiveState(entity.id)
+                            return@launch
+                        }
+                        runCatching { tempDir.deleteRecursively() }
+                        val restored = deserializeConfig(entity.configJson, entity)
+                        logBuffers.remove(entity.id)
+                        setLiveState(
+                            entity.id,
+                            YtDlpLiveTaskState(
+                                statusText = "Connecting…",
+                                progressPercent = -1f,
+                                isUpdatingEngine = false,
+                            ),
+                        )
+                        database.ytDlpDownloadDao().upsert(
+                            entity.copy(
+                                status = STATUS_QUEUED,
+                                progressPercent = 0f,
+                                etaSeconds = -1L,
+                                errorMessage = null,
+                            ),
+                        )
+                        runDownloadJob(entity.id, entity, restored)
+                    } else {
+                        val err = updateRes.exceptionOrNull()
+                        val errMsg = err?.message?.takeIf { it.isNotBlank() }
+                            ?: err?.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "yt-dlp update failed"
+                        appendLog(entity.id, "UPDATE ERROR: $errMsg")
+                        activeIds.remove(entity.id)
+                        setLiveState(
+                            entity.id,
+                            YtDlpLiveTaskState(
+                                statusText = errMsg,
+                                progressPercent = 0f,
+                                recentLogs = getRecentLogs(entity.id),
+                                fullError = previousError ?: errMsg,
+                                isUpdatingEngine = false,
+                            ),
+                        )
+                        withContext(Dispatchers.Main) {
+                            onMessage("Update failed: $errMsg")
+                        }
+                    }
+                }
+            }
+
+            ErrorFixAction.RETRY -> {
+                scope.launch { runCatching { tempDir.deleteRecursively() } }
+                retryDownload(entity)
+            }
+
+            ErrorFixAction.TRY_720P -> {
+                val baseConfig = deserializeConfig(entity.configJson, entity)
+                val overrideSelector = "best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+                val updatedConfig = baseConfig.copy(
+                    mode = YtDlpDownloadMode.VIDEO,
+                    container = "mp4",
+                    saveDirPath = YtDlpPaths.defaultVideoDir().absolutePath,
+                    rawFormatSelectorOverride = overrideSelector,
+                    includeAudioTrack = true,
+                )
+                val updatedEntity = entity.copy(
+                    mediaType = "VIDEO",
+                    container = "mp4",
+                    qualityLabel = "720p MP4",
+                    outputDir = YtDlpPaths.defaultVideoDir().absolutePath,
+                    configJson = serializeConfig(updatedConfig),
+                    status = STATUS_QUEUED,
+                    progressPercent = 0f,
+                    etaSeconds = -1L,
+                    errorMessage = null,
+                )
+                launchReconfiguredTask(updatedEntity, updatedConfig, tempDir)
+            }
+
+            ErrorFixAction.TRY_AUTO_MP4 -> {
+                val baseConfig = deserializeConfig(entity.configJson, entity)
+                val updatedConfig = baseConfig.copy(
+                    mode = YtDlpDownloadMode.VIDEO,
+                    container = "mp4",
+                    saveDirPath = YtDlpPaths.defaultVideoDir().absolutePath,
+                    rawFormatSelectorOverride = "best[ext=mp4]/best",
+                    includeAudioTrack = true,
+                )
+                val updatedEntity = entity.copy(
+                    mediaType = "VIDEO",
+                    container = "mp4",
+                    qualityLabel = "Auto MP4",
+                    outputDir = YtDlpPaths.defaultVideoDir().absolutePath,
+                    configJson = serializeConfig(updatedConfig),
+                    status = STATUS_QUEUED,
+                    progressPercent = 0f,
+                    etaSeconds = -1L,
+                    errorMessage = null,
+                )
+                launchReconfiguredTask(updatedEntity, updatedConfig, tempDir)
+            }
+
+            ErrorFixAction.TRY_AUDIO -> {
+                val baseConfig = deserializeConfig(entity.configJson, entity)
+                val updatedConfig = baseConfig.copy(
+                    mode = YtDlpDownloadMode.AUDIO,
+                    container = "mp3",
+                    selectedVideoFormat = null,
+                    selectedAudioFormat = null,
+                    audioTrackFormatId = null,
+                    rawFormatSelectorOverride = null,
+                    saveDirPath = YtDlpPaths.defaultAudioDir().absolutePath,
+                )
+                val updatedEntity = entity.copy(
+                    mediaType = "AUDIO",
+                    container = "mp3",
+                    qualityLabel = "MP3 Best",
+                    formatId = "",
+                    outputDir = YtDlpPaths.defaultAudioDir().absolutePath,
+                    configJson = serializeConfig(updatedConfig),
+                    status = STATUS_QUEUED,
+                    progressPercent = 0f,
+                    etaSeconds = -1L,
+                    errorMessage = null,
+                )
+                launchReconfiguredTask(updatedEntity, updatedConfig, tempDir)
+            }
+        }
+    }
+
+    private fun launchReconfiguredTask(
+        updatedEntity: YtDlpDownloadEntity,
+        updatedConfig: YtDlpDownloadConfig,
+        tempDir: File,
+    ) {
+        cancelledIds.remove(updatedEntity.id)
+        activeIds.add(updatedEntity.id)
+        logBuffers.remove(updatedEntity.id)
+        setLiveState(
+            updatedEntity.id,
+            YtDlpLiveTaskState(
+                statusText = "Connecting…",
+                progressPercent = -1f,
+            ),
+        )
+        scope.launch {
+            runCatching { tempDir.deleteRecursively() }
+            database.ytDlpDownloadDao().upsert(updatedEntity)
+            runDownloadJob(updatedEntity.id, updatedEntity, updatedConfig)
         }
     }
 
@@ -681,7 +873,9 @@ class YtDlpDownloadManager(
             YtDlpDownloadMode.VIDEO -> {
                 val vFmt = config.selectedVideoFormat
                 val aFmtId = config.audioTrackFormatId?.takeIf { it.isNotBlank() }
+                val overrideSelector = config.rawFormatSelectorOverride?.takeIf { it.isNotBlank() }
                 val formatSelector = when {
+                    overrideSelector != null -> overrideSelector
                     vFmt != null && vFmt.hasBoth -> "${vFmt.formatId}/best[ext=mp4]/best"
                     vFmt != null && config.includeAudioTrack && aFmtId != null ->
                         "${vFmt.formatId}+$aFmtId/${vFmt.formatId}+bestaudio/best[ext=mp4]/best"
@@ -1060,6 +1254,7 @@ class YtDlpDownloadManager(
             put("extraCommands", config.extraCommands)
             put("cutRange", config.cutRange)
             put("customCommand", config.customCommand)
+            put("rawFormatSelectorOverride", config.rawFormatSelectorOverride.orEmpty())
         }.toString()
     }
 
@@ -1099,6 +1294,7 @@ class YtDlpDownloadManager(
                 extraCommands = o.optString("extraCommands", ""),
                 cutRange = o.optString("cutRange", ""),
                 customCommand = o.optString("customCommand", ""),
+                rawFormatSelectorOverride = o.optString("rawFormatSelectorOverride").takeIf { it.isNotBlank() },
             )
         }.getOrElse {
             YtDlpDownloadConfig(

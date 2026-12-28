@@ -226,6 +226,7 @@ data class YtDlpDownloadConfig(
     val extraCommands: String = "",
     val cutRange: String = "",
     val customCommand: String = "",
+    val rawFormatSelectorOverride: String? = null,
 )
 
 /**
@@ -236,6 +237,7 @@ class YtDlpManager(
     private val appContext: Context,
 ) {
     private val initMutex = Mutex()
+    private val updateMutex = Mutex()
 
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized: StateFlow<Boolean> = _isInitialized.asStateFlow()
@@ -245,6 +247,10 @@ class YtDlpManager(
 
     private val _isUpdating = MutableStateFlow(false)
     val isUpdating: StateFlow<Boolean> = _isUpdating.asStateFlow()
+
+    fun getInstalledVersion(context: Context = appContext): String? {
+        return YtDlpErrorAdvisor.getInstalledVersion(context)
+    }
 
     suspend fun ensureInitialized(context: Context = appContext): Result<Unit> = withContext(Dispatchers.IO) {
         initMutex.withLock {
@@ -322,25 +328,33 @@ class YtDlpManager(
         }
     }
 
-    suspend fun updateYtDlp(): Result<String> = withContext(Dispatchers.IO) {
-        if (_isUpdating.value) {
-            return@withContext Result.success("yt-dlp update already running…")
-        }
-        ensureInitialized().getOrElse { return@withContext Result.failure(it) }
-        _isUpdating.value = true
-        try {
-            val status = YoutubeDL.getInstance()
-                .updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
-            val message = when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "yt-dlp updated to the latest stable version."
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is already up to date."
-                null -> "yt-dlp update completed."
+    suspend fun updateYtDlp(context: Context = appContext): Result<String> = withContext(Dispatchers.IO) {
+        updateMutex.withLock {
+            val targetCtx = context.applicationContext ?: context
+            ensureInitialized(targetCtx).getOrElse { return@withContext Result.failure(it) }
+            _isUpdating.value = true
+            try {
+                val status = try {
+                    YoutubeDL.getInstance()
+                        .updateYoutubeDL(targetCtx, YoutubeDL.UpdateChannel.NIGHTLY)
+                } catch (_: Throwable) {
+                    YoutubeDL.getInstance()
+                        .updateYoutubeDL(targetCtx, YoutubeDL.UpdateChannel.STABLE)
+                }
+                val newVersion = YtDlpErrorAdvisor.getInstalledVersion(targetCtx)
+                val versionTag = newVersion?.let { " ($it)" }.orEmpty()
+                val message = when (status) {
+                    YoutubeDL.UpdateStatus.DONE ->
+                        if (newVersion != null) "yt-dlp updated to $newVersion" else "yt-dlp updated successfully"
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is up to date$versionTag"
+                    null -> "yt-dlp update completed$versionTag"
+                }
+                Result.success(message)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                _isUpdating.value = false
             }
-            Result.success(message)
-        } catch (t: Throwable) {
-            Result.failure(t)
-        } finally {
-            _isUpdating.value = false
         }
     }
 

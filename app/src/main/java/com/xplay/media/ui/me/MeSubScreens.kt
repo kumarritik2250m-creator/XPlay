@@ -52,7 +52,9 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -97,6 +99,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -112,7 +116,10 @@ import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoItem
+import com.xplay.media.network.ErrorFixAction
 import com.xplay.media.network.YtDlpDownloadManager
+import com.xplay.media.network.YtDlpErrorAdvisor
+import com.xplay.media.network.YtDlpErrorDiagnosis
 import com.xplay.media.network.YtDlpLiveTaskState
 import com.xplay.media.network.YtDlpPaths
 import com.xplay.media.playback.ExtractionStatus
@@ -277,6 +284,9 @@ fun DownloadsSubScreen(
     onOpenDownloadsCleanup: () -> Unit = {},
     onCancelDownload: (String) -> Unit = {},
     onRetryDownload: (YtDlpDownloadEntity) -> Unit = {},
+    onErrorFixAction: (YtDlpDownloadEntity, ErrorFixAction) -> Unit = { job, action ->
+        if (action == ErrorFixAction.RETRY) onRetryDownload(job)
+    },
     onRemoveDownloadRecord: (String) -> Unit = {},
     onDeleteCompleted: (filePathOrUri: String?, displayName: String, isVideo: Boolean, recordId: String?) -> Unit = { _, _, _, _ -> },
     onShowMessage: (String) -> Unit = {},
@@ -295,10 +305,18 @@ fun DownloadsSubScreen(
     var selectedFilter by remember { mutableStateOf(DownloadsFilter.ALL) }
     var logDialogJob by remember { mutableStateOf<YtDlpDownloadEntity?>(null) }
     var pendingDeleteTarget by remember { mutableStateOf<CompletedDownloadDisplay?>(null) }
+    var installedYtDlpVersion by remember { mutableStateOf<String?>(null) }
 
     // Clean orphaned .part / .ytdl / .webp / fragment junk inside Download/XPlay/ on entry
     LaunchedEffect(Unit) {
         onOpenDownloadsCleanup()
+    }
+
+    // Refresh installed yt-dlp version off main thread whenever jobs/updates change
+    LaunchedEffect(ytDlpDownloads.size, liveStates.values.any { it.isUpdatingEngine }) {
+        installedYtDlpVersion = withContext(Dispatchers.IO) {
+            YtDlpErrorAdvisor.getInstalledVersion(context)
+        }
     }
 
     // Verify completed DB records and scan strictly Download/XPlay/{Video,Audio} off main thread
@@ -665,16 +683,44 @@ fun DownloadsSubScreen(
                         items = activeJobs,
                         key = { "act_${it.id}" },
                     ) { job ->
-                        ActiveDownloadCard(
-                            job = job,
-                            live = liveStates[job.id],
-                            accent = accent,
-                            accentContainer = accentContainer,
-                            onOpenLogs = { logDialogJob = job },
-                            onCancel = { onCancelDownload(job.id) },
-                            onRetry = { onRetryDownload(job) },
-                            onRemove = { onRemoveDownloadRecord(job.id) },
-                        )
+                        val live = liveStates[job.id]
+                        if (job.status == YtDlpDownloadManager.STATUS_FAILED) {
+                            val diagnosis = remember(
+                                job.id,
+                                job.errorMessage,
+                                job.mediaType,
+                                job.qualityLabel,
+                                live?.fullError,
+                                live?.recentLogs,
+                                installedYtDlpVersion,
+                            ) {
+                                YtDlpErrorAdvisor.diagnose(
+                                    fullError = live?.fullError ?: job.errorMessage,
+                                    recentLogs = live?.recentLogs.orEmpty(),
+                                    installedVersion = installedYtDlpVersion,
+                                    mediaType = job.mediaType,
+                                    qualityLabel = job.qualityLabel,
+                                )
+                            }
+                            FailedDownloadCard(
+                                job = job,
+                                diagnosis = diagnosis,
+                                isUpdatingEngine = live?.isUpdatingEngine == true,
+                                updatingStatusText = live?.statusText?.takeIf { it.isNotBlank() } ?: "Updating yt-dlp…",
+                                onOpenDetails = { logDialogJob = job },
+                                onPrimaryAction = { onErrorFixAction(job, diagnosis.primaryAction) },
+                                onDismissRemove = { onRemoveDownloadRecord(job.id) },
+                            )
+                        } else {
+                            ActiveDownloadCard(
+                                job = job,
+                                live = live,
+                                accent = accent,
+                                accentContainer = accentContainer,
+                                onOpenLogs = { logDialogJob = job },
+                                onCancel = { onCancelDownload(job.id) },
+                            )
+                        }
                     }
                 }
 
@@ -721,114 +767,122 @@ fun DownloadsSubScreen(
         }
     }
 
-    // Full untruncated error & last ~30 yt-dlp log lines dialog
+    // Smart Error & Solution Modal Dialog for failed jobs; simple log dialog for running jobs
     logDialogJob?.let { job ->
         val freshJob = ytDlpDownloads.firstOrNull { it.id == job.id } ?: job
         val live = liveStates[freshJob.id]
         val isFailed = freshJob.status == YtDlpDownloadManager.STATUS_FAILED
-        val fullErrorText = live?.fullError?.takeIf { it.isNotBlank() }
-            ?: freshJob.errorMessage?.takeIf { it.isNotBlank() }
-        val logText = remember(fullErrorText, live?.recentLogs) {
-            buildString {
-                if (!fullErrorText.isNullOrBlank()) {
-                    appendLine("ERROR:")
-                    appendLine(fullErrorText.trim())
-                    appendLine()
-                }
-                val lines = live?.recentLogs.orEmpty()
-                if (lines.isNotEmpty()) {
-                    appendLine("RECENT LOGS:")
-                    lines.forEach { appendLine(it) }
-                } else if (fullErrorText.isNullOrBlank()) {
-                    appendLine(live?.statusText ?: "Waiting for downloader output…")
-                }
-            }.trim()
-        }
-        AlertDialog(
-            onDismissRequest = { logDialogJob = null },
-            containerColor = MatteSurface,
-            titleContentColor = PrimaryWhite,
-            title = {
-                Text(
-                    text = if (isFailed) "Download error" else "Download log",
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = appFont,
+        if (isFailed) {
+            val diagnosis = remember(
+                freshJob.id,
+                freshJob.errorMessage,
+                freshJob.mediaType,
+                freshJob.qualityLabel,
+                live?.fullError,
+                live?.recentLogs,
+                installedYtDlpVersion,
+            ) {
+                YtDlpErrorAdvisor.diagnose(
+                    fullError = live?.fullError ?: freshJob.errorMessage,
+                    recentLogs = live?.recentLogs.orEmpty(),
+                    installedVersion = installedYtDlpVersion,
+                    mediaType = freshJob.mediaType,
+                    qualityLabel = freshJob.qualityLabel,
                 )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            }
+            SmartErrorSolutionDialog(
+                diagnosis = diagnosis,
+                isUpdatingEngine = live?.isUpdatingEngine == true,
+                onDismiss = { logDialogJob = null },
+                onAction = { action ->
+                    logDialogJob = null
+                    onErrorFixAction(freshJob, action)
+                },
+                onCopyLog = {
+                    clipboard.setText(AnnotatedString(diagnosis.fullTechnicalLog))
+                    onShowMessage("Technical log copied to clipboard")
+                },
+            )
+        } else {
+            val logText = remember(live?.fullError, live?.recentLogs, live?.statusText) {
+                buildString {
+                    val lines = live?.recentLogs.orEmpty()
+                    if (lines.isNotEmpty()) {
+                        lines.forEach { appendLine(it) }
+                    } else {
+                        appendLine(live?.statusText ?: "Waiting for downloader output…")
+                    }
+                }.trim()
+            }
+            AlertDialog(
+                onDismissRequest = { logDialogJob = null },
+                containerColor = ErrorCardSurface,
+                titleContentColor = PrimaryWhite,
+                title = {
                     Text(
-                        text = freshJob.title,
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        text = "Download log",
+                        fontWeight = FontWeight.Bold,
                         fontFamily = appFont,
                     )
-                    Box(
+                },
+                text = {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(M3Base)
-                            .border(1.dp, MatteHairline, RoundedCornerShape(12.dp))
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = logText,
-                            color = if (isFailed && !fullErrorText.isNullOrBlank()) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                Color(0xFFD4D4DC)
-                            },
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            fontFamily = FontFamily.Monospace,
+                            text = freshJob.title,
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = appFont,
                         )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ErrorTechLogBg)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = logText,
+                                color = Color(0xFFD4D4DC),
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
                     }
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                },
+                confirmButton = {
                     TextButton(
                         onClick = {
                             clipboard.setText(AnnotatedString(logText))
                             onShowMessage("Log copied to clipboard")
                         },
                     ) {
-                        Text("Copy", color = PrimaryWhite, fontWeight = FontWeight.SemiBold, fontFamily = appFont)
+                        Text("Copy", color = ErrorCoralSoft, fontWeight = FontWeight.SemiBold, fontFamily = appFont)
                     }
-                    if (isFailed) {
-                        TextButton(
-                            onClick = {
-                                logDialogJob = null
-                                onRetryDownload(freshJob)
-                            },
-                        ) {
-                            Text("Retry", color = accent, fontWeight = FontWeight.Bold, fontFamily = appFont)
-                        }
+                },
+                dismissButton = {
+                    TextButton(onClick = { logDialogJob = null }) {
+                        Text("Close", color = TextSecondary, fontFamily = appFont)
                     }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { logDialogJob = null }) {
-                    Text("Close", color = TextSecondary, fontFamily = appFont)
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     // Destructive Delete Confirmation Dialog for Completed Downloads
     pendingDeleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteTarget = null },
-            containerColor = MatteSurface,
+            containerColor = ErrorCardSurface,
             titleContentColor = PrimaryWhite,
             title = {
                 Text(
@@ -859,7 +913,7 @@ fun DownloadsSubScreen(
                 ) {
                     Text(
                         text = "Delete",
-                        color = MaterialTheme.colorScheme.error,
+                        color = ErrorCoralPrimary,
                         fontWeight = FontWeight.Bold,
                         fontFamily = appFont,
                     )
@@ -874,6 +928,464 @@ fun DownloadsSubScreen(
     }
 }
 
+private val ErrorCardSurface = Color(0xFF1C1D23)
+private val ErrorNeutralPill = Color(0xFF23252E)
+private val ErrorSolutionSurface = Color(0xFF261C1E)
+private val ErrorIconBadgeBg = Color(0xFF3A1E22)
+private val ErrorTechLogBg = Color(0xFF14151A)
+private val ErrorCoralPrimary = Color(0xFFF28B82)
+private val ErrorOnCoral = Color(0xFF3E0407)
+private val ErrorCoralSoft = Color(0xFFFFB4AB)
+
+@Composable
+private fun FailedDownloadCard(
+    job: YtDlpDownloadEntity,
+    diagnosis: YtDlpErrorDiagnosis,
+    isUpdatingEngine: Boolean,
+    updatingStatusText: String,
+    onOpenDetails: () -> Unit,
+    onPrimaryAction: () -> Unit,
+    onDismissRemove: () -> Unit,
+) {
+    val context = LocalContext.current
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(ErrorCardSurface)
+            .clickable(onClick = onOpenDetails)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Top row: thumbnail + title + concise error line + dismiss X
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (job.mediaType == "AUDIO") ErrorIconBadgeBg else ErrorNeutralPill),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (job.thumbnailUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(job.thumbnailUrl)
+                            .crossfade(120)
+                            .build(),
+                        contentDescription = job.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (job.mediaType == "AUDIO") Icons.Rounded.MusicNote else Icons.Outlined.Videocam,
+                        contentDescription = job.title,
+                        tint = if (job.mediaType == "AUDIO") ErrorCoralSoft else TextSecondary,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = job.title,
+                    color = PrimaryWhite,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 20.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    fontFamily = appFont,
+                )
+                Text(
+                    text = if (isUpdatingEngine) updatingStatusText else diagnosis.cardErrorLine,
+                    color = ErrorCoralSoft,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    fontFamily = appFont,
+                )
+            }
+            IconButton(
+                onClick = onDismissRemove,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove failed download",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        if (isUpdatingEngine) {
+            LinearProgressIndicator(
+                color = ErrorCoralPrimary,
+                trackColor = ErrorNeutralPill,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape),
+            )
+        } else {
+            // Inline solution box (borderless #261C1E)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ErrorSolutionSurface)
+                    .clickable(onClick = onOpenDetails)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lightbulb,
+                    contentDescription = "Suggested fix",
+                    tint = ErrorCoralSoft,
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(18.dp),
+                )
+                Text(
+                    text = diagnosis.inlineFixHint,
+                    color = Color(0xFFE8DCE0),
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    fontFamily = appFont,
+                )
+            }
+        }
+
+        // Action pills row: coral primary action + neutral Details pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onPrimaryAction,
+                enabled = !isUpdatingEngine,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ErrorCoralPrimary,
+                    contentColor = ErrorOnCoral,
+                    disabledContainerColor = ErrorCoralPrimary.copy(alpha = 0.45f),
+                    disabledContentColor = ErrorOnCoral.copy(alpha = 0.7f),
+                ),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = diagnosis.primaryAction.label,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isUpdatingEngine) "Updating yt-dlp…" else diagnosis.primaryAction.label,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontFamily = appFont,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .height(46.dp)
+                    .clip(CircleShape)
+                    .background(ErrorNeutralPill)
+                    .clickable(onClick = onOpenDetails)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Details",
+                    color = PrimaryWhite,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = appFont,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartErrorSolutionDialog(
+    diagnosis: YtDlpErrorDiagnosis,
+    isUpdatingEngine: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (ErrorFixAction) -> Unit,
+    onCopyLog: () -> Unit,
+) {
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+    var logExpanded by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(ErrorCardSurface)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // 1. Header: circular error icon badge + title/subtitle + X close button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(ErrorIconBadgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = "Download error",
+                        tint = ErrorCoralSoft,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = diagnosis.shortTitle,
+                        color = PrimaryWhite,
+                        fontSize = 18.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 22.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = appFont,
+                    )
+                    Text(
+                        text = diagnosis.subtitle,
+                        color = Color(0xFF9D9DA8),
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = appFont,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close dialog",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // 2. Recommended fix card (#261C1E borderless)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ErrorSolutionSurface)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lightbulb,
+                        contentDescription = "Recommended fix",
+                        tint = ErrorCoralSoft,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Recommended fix",
+                        color = ErrorCoralSoft,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = appFont,
+                    )
+                }
+                Text(
+                    text = diagnosis.explanation,
+                    color = Color(0xFFEAE3E4),
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    fontFamily = appFont,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    diagnosis.steps.forEach { step ->
+                        Text(
+                            text = step,
+                            color = Color(0xFFB7ABB0),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            fontFamily = appFont,
+                        )
+                    }
+                }
+            }
+
+            // 3. Action buttons row: coral primary + optional secondary tonal pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { onAction(diagnosis.primaryAction) },
+                    enabled = !isUpdatingEngine,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ErrorCoralPrimary,
+                        contentColor = ErrorOnCoral,
+                        disabledContainerColor = ErrorCoralPrimary.copy(alpha = 0.45f),
+                        disabledContentColor = ErrorOnCoral.copy(alpha = 0.7f),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = diagnosis.primaryAction.label,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isUpdatingEngine) "Updating yt-dlp…" else diagnosis.primaryAction.label,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = appFont,
+                    )
+                }
+                diagnosis.secondaryAction?.let { secondary ->
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .background(ErrorNeutralPill)
+                            .clickable(enabled = !isUpdatingEngine) { onAction(secondary) }
+                            .padding(horizontal = 20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = secondary.label,
+                            color = PrimaryWhite,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            fontFamily = appFont,
+                        )
+                    }
+                }
+            }
+
+            // 4. Expandable Technical log box (#14151A borderless)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ErrorTechLogBg)
+                    .clickable { logExpanded = !logExpanded }
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (logExpanded) "Technical log (tap to collapse)" else "Technical log",
+                        color = Color(0xFF9D9DA8),
+                        fontSize = 13.sp,
+                        fontFamily = appFont,
+                    )
+                    Text(
+                        text = "Copy log",
+                        color = ErrorCoralSoft,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(onClick = onCopyLog),
+                        fontFamily = appFont,
+                    )
+                }
+                if (logExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = diagnosis.fullTechnicalLog,
+                            color = Color(0xFFDCDCE2),
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = diagnosis.primaryErrorPreview,
+                        color = Color(0xFFDCDCE2),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+
+            // 5. Footer Close button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        text = "Close",
+                        color = Color(0xFFD8D8E0),
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = appFont,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ActiveDownloadCard(
     job: YtDlpDownloadEntity,
@@ -882,27 +1394,19 @@ private fun ActiveDownloadCard(
     accentContainer: Color,
     onOpenLogs: () -> Unit,
     onCancel: () -> Unit,
-    onRetry: () -> Unit,
-    onRemove: () -> Unit,
 ) {
     val context = LocalContext.current
     val appFont = XPlayThemeValues.tokens.appFontFamily
-    val isFailed = job.status == YtDlpDownloadManager.STATUS_FAILED
     val effectiveProgress = if (live != null && live.progressPercent >= 0f) {
         live.progressPercent
     } else {
         job.progressPercent
     }
-    val statusText = when {
-        isFailed -> {
-            live?.fullError?.takeIf { it.isNotBlank() }
-                ?: job.errorMessage?.takeIf { it.isNotBlank() }
-                ?: "Download failed · Tap to view log"
-        }
-        job.status == YtDlpDownloadManager.STATUS_QUEUED -> {
+    val statusText = when (job.status) {
+        YtDlpDownloadManager.STATUS_QUEUED -> {
             live?.statusText?.takeIf { it.isNotBlank() } ?: "Queued…"
         }
-        job.status == YtDlpDownloadManager.STATUS_MERGING -> {
+        YtDlpDownloadManager.STATUS_MERGING -> {
             live?.statusText?.takeIf { it.isNotBlank() } ?: "Merging with FFmpeg…"
         }
         else -> {
@@ -918,11 +1422,9 @@ private fun ActiveDownloadCard(
             }
         }
     }
-    val showIndeterminate = !isFailed && (
-        job.status == YtDlpDownloadManager.STATUS_QUEUED ||
-            job.status == YtDlpDownloadManager.STATUS_MERGING ||
-            effectiveProgress <= 0f
-        )
+    val showIndeterminate = job.status == YtDlpDownloadManager.STATUS_QUEUED ||
+        job.status == YtDlpDownloadManager.STATUS_MERGING ||
+        effectiveProgress <= 0f
 
     Row(
         modifier = Modifier
@@ -954,7 +1456,7 @@ private fun ActiveDownloadCard(
             } else {
                 Icon(
                     imageVector = if (job.mediaType == "AUDIO") Icons.Rounded.MusicNote else Icons.Outlined.Videocam,
-                    contentDescription = null,
+                    contentDescription = job.title,
                     tint = if (job.mediaType == "AUDIO") accentTonalText(accent) else TextSecondary,
                     modifier = Modifier.size(26.dp),
                 )
@@ -975,63 +1477,40 @@ private fun ActiveDownloadCard(
             )
             Text(
                 text = statusText,
-                color = if (isFailed) MaterialTheme.colorScheme.error else TextSecondary,
+                color = TextSecondary,
                 fontSize = 12.5.sp,
-                maxLines = if (isFailed) 2 else 1,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFont,
             )
-            if (!isFailed) {
-                if (showIndeterminate) {
-                    LinearProgressIndicator(
-                        color = accent,
-                        trackColor = M3SurfaceHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        progress = { (effectiveProgress / 100f).coerceIn(0f, 1f) },
-                        color = accent,
-                        trackColor = M3SurfaceHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                    )
-                }
-            }
-        }
-        if (isFailed) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onRetry, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Retry download",
-                        tint = accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Remove failed download",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        } else {
-            IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Cancel download",
-                    tint = PrimaryWhite,
-                    modifier = Modifier.size(22.dp),
+            if (showIndeterminate) {
+                LinearProgressIndicator(
+                    color = accent,
+                    trackColor = M3SurfaceHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { (effectiveProgress / 100f).coerceIn(0f, 1f) },
+                    color = accent,
+                    trackColor = M3SurfaceHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
                 )
             }
+        }
+        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel download",
+                tint = PrimaryWhite,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
