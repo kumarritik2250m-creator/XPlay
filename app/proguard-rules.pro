@@ -1,17 +1,22 @@
 # ProGuard / R8 rules for XPlay Release builds
 
 # Preserve reflection, generics, annotations, and readable crash stack traces
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+-keepattributes *Annotation*,Signature,Exceptions,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers class * {
     @androidx.annotation.Keep <methods>;
     @androidx.annotation.Keep <fields>;
 }
 
-# youtubedl-android (yt-dlp + ffmpeg) & transitive Jackson JSON parsing
--keep class com.yausername.youtubedl_android.** { *; }
--keep class com.yausername.ffmpeg.** { *; }
+# youtubedl-android (yt-dlp + ffmpeg), commons-compress/io zip extraction & Jackson JSON parsing
+-keep class com.yausername.** { *; }
+-keepclassmembers class com.yausername.** { *; }
+-keep class com.xplay.media.network.** { *; }
+-keep class org.apache.commons.compress.** { *; }
+-keepclassmembers class org.apache.commons.compress.** { *; }
+-keep class org.apache.commons.io.** { *; }
 -keep class com.fasterxml.jackson.** { *; }
+-keepclassmembers class com.fasterxml.jackson.** { *; }
 -dontwarn com.yausername.**
 -dontwarn com.fasterxml.jackson.**
 -dontwarn org.apache.commons.compress.**
@@ -41,6 +46,7 @@
 
 # Coil & video frame decoder (plus transitive OkHttp/Okio)
 -keep class coil.** { *; }
+-keep class okhttp3.** { *; }
 -dontwarn coil.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
