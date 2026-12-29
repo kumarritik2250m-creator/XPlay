@@ -2,6 +2,7 @@ package com.xplay.media.ui.me
 
 import android.os.Environment
 import android.os.StatFs
+import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -23,13 +24,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Checkroom
@@ -46,14 +50,25 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,10 +77,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xplay.media.BuildConfig
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.ui.components.XPlayWordmark
@@ -73,10 +90,17 @@ import com.xplay.media.ui.components.pressScale
 import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.MatteTrack
+import com.xplay.media.ui.theme.OnPrimaryBlack
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
+import com.xplay.media.update.AppUpdateCheckResult
+import com.xplay.media.update.AppUpdateInfo
+import com.xplay.media.update.AppUpdateManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.io.File
 
 enum class MeAction {
     DOWNLOADS,
@@ -111,6 +135,55 @@ fun MeScreen(
 ) {
     val canvas = XPlayThemeValues.tokens.canvas
     val accent = XPlayThemeValues.tokens.accent
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var showInstallPermissionDialog by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+
+    fun triggerUpdateCheck() {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        scope.launch {
+            val result = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)
+            isCheckingUpdate = false
+            when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    updateError = null
+                    downloadProgress = 0
+                    downloadedApkFile = null
+                    availableUpdate = result.info
+                }
+                is AppUpdateCheckResult.UpToDate -> {
+                    Toast.makeText(
+                        context,
+                        "You're on the latest version (v${result.currentVersion})",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                is AppUpdateCheckResult.Error -> {
+                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun installOrPrompt(apkFile: File) {
+        if (!AppUpdateManager.canInstallPackages(context)) {
+            showInstallPermissionDialog = true
+            return
+        }
+        AppUpdateManager.launchApkInstaller(context, apkFile)
+            .onFailure { err ->
+                updateError = err.localizedMessage ?: "Could not open installer."
+            }
+    }
 
     val videoBytes = scanState.totalVideoBytes
     val audioBytes = scanState.totalAudioBytes
@@ -413,8 +486,231 @@ fun MeScreen(
                     label = "About",
                     onClick = { onAction(MeAction.ABOUT) },
                 )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MatteHairline,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                MeListRow(
+                    icon = Icons.Outlined.SystemUpdate,
+                    label = "Check for updates",
+                    subtitle = if (isCheckingUpdate) "Checking…" else "Version ${BuildConfig.VERSION_NAME}",
+                    isLoading = isCheckingUpdate,
+                    onClick = { triggerUpdateCheck() },
+                )
             }
         }
+    }
+
+    availableUpdate?.let { info ->
+        val sizeText = remember(info.apkSizeBytes) { AppUpdateManager.formatSizeMb(info.apkSizeBytes) }
+        val notesText = info.releaseNotes.ifBlank { "A new version of XPlay is ready to install." }
+        val dialogBg = Color(0xFF1C1D23)
+        val hasApk = !info.apkUrl.isNullOrBlank()
+        val isReadyToInstall = downloadedApkFile != null && !isDownloadingUpdate
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDownloadingUpdate) {
+                    availableUpdate = null
+                    updateError = null
+                }
+            },
+            containerColor = dialogBg,
+            titleContentColor = PrimaryWhite,
+            textContentColor = TextSecondary,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "Update available (${info.versionTag})",
+                    color = PrimaryWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (sizeText.isNotEmpty()) {
+                        Text(
+                            text = "Size: $sizeText",
+                            color = TextMuted,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF121316))
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = notesText,
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                        )
+                    }
+                    if (isDownloadingUpdate) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                                color = accent,
+                                trackColor = Color(0xFF23252E),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape),
+                            )
+                            Text(
+                                text = "Downloading… $downloadProgress%",
+                                color = PrimaryWhite,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    updateError?.let { err ->
+                        Text(
+                            text = err,
+                            color = Color(0xFFF28B82),
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                    Text(
+                        text = "Download in browser",
+                        color = accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                AppUpdateManager.openInBrowser(context, info.apkUrl ?: info.htmlUrl)
+                            }
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        downloadJob?.cancel()
+                        downloadJob = null
+                        isDownloadingUpdate = false
+                        updateError = null
+                        availableUpdate = null
+                    },
+                ) {
+                    Text(
+                        text = "Later",
+                        color = TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDownloadingUpdate,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryWhite,
+                        contentColor = OnPrimaryBlack,
+                        disabledContainerColor = Color(0xFF23252E),
+                        disabledContentColor = TextMuted,
+                    ),
+                    onClick = {
+                        val readyApk = downloadedApkFile
+                        if (readyApk != null && readyApk.exists()) {
+                            installOrPrompt(readyApk)
+                            return@Button
+                        }
+                        val targetApkUrl = info.apkUrl
+                        if (!hasApk || targetApkUrl.isNullOrBlank()) {
+                            AppUpdateManager.openInBrowser(context, info.htmlUrl)
+                            return@Button
+                        }
+                        updateError = null
+                        isDownloadingUpdate = true
+                        downloadProgress = 0
+                        downloadJob = scope.launch {
+                            val res = AppUpdateManager.downloadApk(
+                                context = context,
+                                apkUrl = targetApkUrl,
+                                expectedSizeBytes = info.apkSizeBytes,
+                                onProgress = { pct -> downloadProgress = pct },
+                            )
+                            isDownloadingUpdate = false
+                            downloadJob = null
+                            res.onSuccess { file ->
+                                downloadedApkFile = file
+                                installOrPrompt(file)
+                            }.onFailure { err ->
+                                updateError = err.localizedMessage ?: "Download failed."
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = when {
+                            isDownloadingUpdate -> "$downloadProgress%"
+                            isReadyToInstall -> "Install Now"
+                            hasApk -> "Update Now"
+                            else -> "Open Release"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+        )
+    }
+
+    if (showInstallPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = { showInstallPermissionDialog = false },
+            containerColor = Color(0xFF1C1D23),
+            titleContentColor = PrimaryWhite,
+            textContentColor = TextSecondary,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "Allow app installs",
+                    color = PrimaryWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Allow XPlay to install unknown apps in Settings, then return and tap Install Now to finish updating.",
+                    color = TextSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showInstallPermissionDialog = false }) {
+                    Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryWhite,
+                        contentColor = OnPrimaryBlack,
+                    ),
+                    onClick = {
+                        showInstallPermissionDialog = false
+                        AppUpdateManager.openInstallPermissionSettings(context)
+                    },
+                ) {
+                    Text("Allow", fontWeight = FontWeight.Bold)
+                }
+            },
+        )
     }
 }
 
@@ -541,6 +837,8 @@ private fun MeCleanRingTile(
 private fun MeListRow(
     icon: ImageVector,
     label: String,
+    subtitle: String? = null,
+    isLoading: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -563,19 +861,38 @@ private fun MeListRow(
             modifier = Modifier.size(22.dp),
         )
         Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = label,
-            color = PrimaryWhite,
-            fontSize = 15.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            imageVector = Icons.Outlined.ChevronRight,
-            contentDescription = null,
-            tint = TextMuted,
-            modifier = Modifier.size(20.dp),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = PrimaryWhite,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = TextMuted,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (isLoading) {
+            CircularProgressIndicator(
+                color = PrimaryWhite,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
