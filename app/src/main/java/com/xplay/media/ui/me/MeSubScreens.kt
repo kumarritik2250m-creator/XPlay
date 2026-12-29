@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,16 +41,23 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -63,6 +71,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,13 +99,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +122,7 @@ import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.xplay.media.BuildConfig
 import com.xplay.media.data.db.PlaybackProgressEntity
 import com.xplay.media.data.db.PlaylistEntity
 import com.xplay.media.data.db.PlaylistWithItems
@@ -139,6 +156,7 @@ import com.xplay.media.ui.theme.AccentAmber
 import com.xplay.media.ui.theme.AccentEmerald
 import com.xplay.media.ui.theme.AccentIceBlue
 import com.xplay.media.ui.theme.AccentRed
+import com.xplay.media.ui.theme.InterFontFamily
 import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.MatteSurface
 import com.xplay.media.ui.theme.MatteTrack
@@ -148,6 +166,7 @@ import com.xplay.media.ui.theme.SurfaceGlassSheet
 import com.xplay.media.ui.theme.TextMuted
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
+import com.xplay.media.update.AppUpdateManager
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -156,15 +175,15 @@ import kotlinx.coroutines.withContext
 fun MatteSubScreenScaffold(
     title: String,
     onBack: () -> Unit,
+    backgroundColor: Color = XPlayThemeValues.tokens.canvas,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    val canvas = XPlayThemeValues.tokens.canvas
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(canvas)
+            .background(backgroundColor)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -2874,80 +2893,228 @@ fun HelpFeedbackSubScreen(onBack: () -> Unit) {
 @Composable
 fun AboutSubScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val updateState = rememberAppUpdateUiState()
     var showLicenses by remember { mutableStateOf(false) }
 
-    val versionInfo = remember(context) {
-        runCatching {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.PackageInfoFlags.of(0),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
-                @Suppress("DEPRECATION")
-                info.versionCode.toLong()
-            }
-            "${info.versionName ?: "1.0"} (build $code)"
-        }.getOrDefault("0.1.0")
-    }
+    val pageBg = Color(0xFF121316)
+    val cardBg = Color(0xFF1C1D23)
+    val pillBg = Color(0xFF23252E)
+    val secondaryText = Color(0xFFB0B3BE)
+    val accentCrimson = Color(0xFFE53935)
+    val rowDivider = Color.White.copy(alpha = 0.08f)
 
-    MatteSubScreenScaffold(title = "About XPlay", onBack = onBack) {
+    MatteSubScreenScaffold(
+        title = "About XPlay",
+        onBack = onBack,
+        backgroundColor = pageBg,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .background(pageBg)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // Centered Hero Section
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(88.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(88.dp)) {
+                    val s = size.minDimension / 108f
+                    val trianglePath = Path().apply {
+                        moveTo(44.5f * s, 38.5f * s)
+                        lineTo(68.5f * s, 54f * s)
+                        lineTo(44.5f * s, 69.5f * s)
+                        close()
+                    }
+                    drawPath(path = trianglePath, color = Color.White)
+                    drawPath(
+                        path = trianglePath,
+                        color = Color.White,
+                        style = Stroke(
+                            width = 6.2f * s,
+                            join = StrokeJoin.Round,
+                            cap = StrokeCap.Round,
+                        ),
+                    )
+                    val dotCenter = Offset(73f * s, 34f * s)
+                    val dotRadius = 5.4f * s
+                    val glowRadius = dotRadius * 3.6f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x66FF1717), Color.Transparent),
+                            center = dotCenter,
+                            radius = glowRadius,
+                        ),
+                        radius = glowRadius,
+                        center = dotCenter,
+                    )
+                    drawCircle(
+                        color = Color(0xFFFF1717),
+                        radius = dotRadius,
+                        center = dotCenter,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "XPlay",
+                color = PrimaryWhite,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = InterFontFamily,
+                letterSpacing = (-0.6).sp,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "video, music & more",
+                color = secondaryText,
+                fontSize = 13.5.sp,
+                letterSpacing = 0.4.sp,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(pillBg)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    color = PrimaryWhite,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // Card 1: POWERED BY (borderless M3 tonal card)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MatteSurface)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(cardBg)
+                    .padding(vertical = 16.dp),
             ) {
-                Text("XPlay Local Media Player", color = PrimaryWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text("Version $versionInfo", color = TextSecondary, fontSize = 13.sp)
-                Text("Android API ${Build.VERSION.SDK_INT} · ${Build.MANUFACTURER} ${Build.MODEL}", color = TextMuted, fontSize = 12.5.sp)
+                Text(
+                    text = "POWERED BY",
+                    color = accentCrimson,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.0.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                AboutInfoRow(
+                    icon = Icons.Outlined.PlayCircleOutline,
+                    title = "Media3 ExoPlayer",
+                    subtitle = "Hardware-accelerated video & audio",
+                    subtitleColor = secondaryText,
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = rowDivider,
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                AboutInfoRow(
+                    icon = Icons.Outlined.Download,
+                    title = "yt-dlp & FFmpeg",
+                    subtitle = "Stream resolver & media downloader",
+                    subtitleColor = secondaryText,
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = rowDivider,
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                AboutInfoRow(
+                    icon = Icons.Outlined.Lock,
+                    title = "Privacy Vault",
+                    subtitle = "Encrypted on-device storage",
+                    subtitleColor = secondaryText,
+                )
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Card 2: Actions (borderless M3 tonal card with chevrons)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MatteSurface)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(cardBg),
             ) {
-                MatteSectionLabel("MEDIA ENGINE")
-                Text("AndroidX Media3 ExoPlayer + MediaSessionService", color = PrimaryWhite, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                Text("Jellyfin Media3 FFmpeg Audio Decoder (MKV / AC3 / EAC3 / DTS / FLAC)", color = TextMuted, fontSize = 12.5.sp)
-                Text("Android Keystore AES-256-GCM Private Vault", color = TextMuted, fontSize = 12.5.sp)
+                AboutActionRow(
+                    icon = Icons.Outlined.SystemUpdate,
+                    title = "Check for Updates",
+                    subtitle = if (updateState.isCheckingUpdate) {
+                        "Checking…"
+                    } else {
+                        "Current · v${BuildConfig.VERSION_NAME}"
+                    },
+                    subtitleColor = secondaryText,
+                    isLoading = updateState.isCheckingUpdate,
+                    onClick = { updateState.triggerCheck() },
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = rowDivider,
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                AboutActionRow(
+                    icon = Icons.Outlined.Code,
+                    title = "Source Code on GitHub",
+                    subtitle = "kumarritik2250m-creator/XPlay",
+                    subtitleColor = secondaryText,
+                    onClick = {
+                        AppUpdateManager.openInBrowser(
+                            context,
+                            "https://github.com/kumarritik2250m-creator/XPlay",
+                        )
+                    },
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = rowDivider,
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                AboutActionRow(
+                    icon = Icons.Outlined.Description,
+                    title = "Open-Source Licenses",
+                    subtitle = "Third-party libraries & notices",
+                    subtitleColor = secondaryText,
+                    onClick = { showLicenses = true },
+                )
             }
 
-            Button(
-                onClick = { showLicenses = true },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = MatteSurface, contentColor = PrimaryWhite),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .border(1.dp, MatteHairline, CircleShape),
-            ) {
-                Text("Open-Source Licenses", fontWeight = FontWeight.SemiBold)
-            }
+            Spacer(modifier = Modifier.height(28.dp))
+
+            Text(
+                text = "Made with care by Ritik",
+                color = secondaryText.copy(alpha = 0.72f),
+                fontSize = 12.5.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
+
+    AppUpdateDialogs(state = updateState)
 
     if (showLicenses) {
         ModalBottomSheet(
             onDismissRequest = { showLicenses = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MatteSurface,
+            containerColor = cardBg,
             contentColor = PrimaryWhite,
         ) {
             Column(
@@ -2959,7 +3126,7 @@ fun AboutSubScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Open-Source Licenses", color = PrimaryWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                HorizontalDivider(color = MatteHairline)
+                HorizontalDivider(color = rowDivider)
                 listOf(
                     "AndroidX Media3" to "Apache License 2.0",
                     "Jellyfin Media3 FFmpeg Decoder" to "GPL-3.0 / LGPL FFmpeg",
@@ -2973,10 +3140,103 @@ fun AboutSubScreen(onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(lib, color = PrimaryWhite, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text(lic, color = TextMuted, fontSize = 12.sp)
+                        Text(lic, color = secondaryText, fontSize = 12.sp)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AboutInfoRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    subtitleColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = subtitleColor,
+            modifier = Modifier.size(21.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = PrimaryWhite,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = subtitleColor,
+                fontSize = 12.5.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    subtitleColor: Color,
+    isLoading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = subtitleColor,
+            modifier = Modifier.size(21.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = PrimaryWhite,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = subtitleColor,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (isLoading) {
+            CircularProgressIndicator(
+                color = PrimaryWhite,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = subtitleColor,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

@@ -135,55 +135,7 @@ fun MeScreen(
 ) {
     val canvas = XPlayThemeValues.tokens.canvas
     val accent = XPlayThemeValues.tokens.accent
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var isCheckingUpdate by remember { mutableStateOf(false) }
-    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableIntStateOf(0) }
-    var updateError by remember { mutableStateOf<String?>(null) }
-    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
-    var showInstallPermissionDialog by remember { mutableStateOf(false) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-
-    fun triggerUpdateCheck() {
-        if (isCheckingUpdate) return
-        isCheckingUpdate = true
-        scope.launch {
-            val result = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)
-            isCheckingUpdate = false
-            when (result) {
-                is AppUpdateCheckResult.UpdateAvailable -> {
-                    updateError = null
-                    downloadProgress = 0
-                    downloadedApkFile = null
-                    availableUpdate = result.info
-                }
-                is AppUpdateCheckResult.UpToDate -> {
-                    Toast.makeText(
-                        context,
-                        "You're on the latest version (v${result.currentVersion})",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-                is AppUpdateCheckResult.Error -> {
-                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    fun installOrPrompt(apkFile: File) {
-        if (!AppUpdateManager.canInstallPackages(context)) {
-            showInstallPermissionDialog = true
-            return
-        }
-        AppUpdateManager.launchApkInstaller(context, apkFile)
-            .onFailure { err ->
-                updateError = err.localizedMessage ?: "Could not open installer."
-            }
-    }
+    val updateState = rememberAppUpdateUiState()
 
     val videoBytes = scanState.totalVideoBytes
     val audioBytes = scanState.totalAudioBytes
@@ -494,29 +446,143 @@ fun MeScreen(
                 MeListRow(
                     icon = Icons.Outlined.SystemUpdate,
                     label = "Check for updates",
-                    subtitle = if (isCheckingUpdate) "Checking…" else "Version ${BuildConfig.VERSION_NAME}",
-                    isLoading = isCheckingUpdate,
-                    onClick = { triggerUpdateCheck() },
+                    subtitle = if (updateState.isCheckingUpdate) "Checking…" else "Version ${BuildConfig.VERSION_NAME}",
+                    isLoading = updateState.isCheckingUpdate,
+                    onClick = { updateState.triggerCheck() },
                 )
             }
         }
     }
 
-    availableUpdate?.let { info ->
+    AppUpdateDialogs(state = updateState)
+}
+
+internal class AppUpdateUiState(
+    private val context: android.content.Context,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+) {
+    var isCheckingUpdate by mutableStateOf(false)
+        private set
+    var availableUpdate by mutableStateOf<AppUpdateInfo?>(null)
+        private set
+    var isDownloadingUpdate by mutableStateOf(false)
+        private set
+    var downloadProgress by mutableIntStateOf(0)
+        private set
+    var updateError by mutableStateOf<String?>(null)
+        private set
+    var downloadedApkFile by mutableStateOf<File?>(null)
+        private set
+    var showInstallPermissionDialog by mutableStateOf(false)
+    private var downloadJob: Job? = null
+
+    fun triggerCheck() {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        scope.launch {
+            val result = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)
+            isCheckingUpdate = false
+            when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    updateError = null
+                    downloadProgress = 0
+                    downloadedApkFile = null
+                    availableUpdate = result.info
+                }
+                is AppUpdateCheckResult.UpToDate -> {
+                    Toast.makeText(
+                        context,
+                        "You're on the latest version (v${result.currentVersion})",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                is AppUpdateCheckResult.Error -> {
+                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun startOrInstall(info: AppUpdateInfo) {
+        val readyApk = downloadedApkFile
+        if (readyApk != null && readyApk.exists()) {
+            installOrPrompt(readyApk)
+            return
+        }
+        val targetApkUrl = info.apkUrl
+        if (targetApkUrl.isNullOrBlank()) {
+            AppUpdateManager.openInBrowser(context, info.htmlUrl)
+            return
+        }
+        updateError = null
+        isDownloadingUpdate = true
+        downloadProgress = 0
+        downloadJob = scope.launch {
+            val res = AppUpdateManager.downloadApk(
+                context = context,
+                apkUrl = targetApkUrl,
+                expectedSizeBytes = info.apkSizeBytes,
+                onProgress = { pct -> downloadProgress = pct },
+            )
+            isDownloadingUpdate = false
+            downloadJob = null
+            res.onSuccess { file ->
+                downloadedApkFile = file
+                installOrPrompt(file)
+            }.onFailure { err ->
+                updateError = err.localizedMessage ?: "Download failed."
+            }
+        }
+    }
+
+    fun dismissIfIdle() {
+        if (!isDownloadingUpdate) {
+            availableUpdate = null
+            updateError = null
+        }
+    }
+
+    fun cancelDownloadAndDismiss() {
+        downloadJob?.cancel()
+        downloadJob = null
+        isDownloadingUpdate = false
+        updateError = null
+        availableUpdate = null
+    }
+
+    private fun installOrPrompt(apkFile: File) {
+        if (!AppUpdateManager.canInstallPackages(context)) {
+            showInstallPermissionDialog = true
+            return
+        }
+        AppUpdateManager.launchApkInstaller(context, apkFile)
+            .onFailure { err ->
+                updateError = err.localizedMessage ?: "Could not open installer."
+            }
+    }
+}
+
+@Composable
+internal fun rememberAppUpdateUiState(): AppUpdateUiState {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return remember(context, scope) { AppUpdateUiState(context, scope) }
+}
+
+@Composable
+internal fun AppUpdateDialogs(state: AppUpdateUiState) {
+    val context = LocalContext.current
+    val accent = XPlayThemeValues.tokens.accent
+
+    state.availableUpdate?.let { info ->
         val sizeText = remember(info.apkSizeBytes) { AppUpdateManager.formatSizeMb(info.apkSizeBytes) }
         val notesText = info.releaseNotes.ifBlank { "A new version of XPlay is ready to install." }
-        val dialogBg = Color(0xFF1C1D23)
         val hasApk = !info.apkUrl.isNullOrBlank()
-        val isReadyToInstall = downloadedApkFile != null && !isDownloadingUpdate
+        val isReadyToInstall = state.downloadedApkFile != null && !state.isDownloadingUpdate
 
         AlertDialog(
-            onDismissRequest = {
-                if (!isDownloadingUpdate) {
-                    availableUpdate = null
-                    updateError = null
-                }
-            },
-            containerColor = dialogBg,
+            onDismissRequest = { state.dismissIfIdle() },
+            containerColor = Color(0xFF1C1D23),
             titleContentColor = PrimaryWhite,
             textContentColor = TextSecondary,
             shape = RoundedCornerShape(24.dp),
@@ -554,10 +620,10 @@ fun MeScreen(
                             lineHeight = 19.sp,
                         )
                     }
-                    if (isDownloadingUpdate) {
+                    if (state.isDownloadingUpdate) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             LinearProgressIndicator(
-                                progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                                progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
                                 color = accent,
                                 trackColor = Color(0xFF23252E),
                                 modifier = Modifier
@@ -566,14 +632,14 @@ fun MeScreen(
                                     .clip(CircleShape),
                             )
                             Text(
-                                text = "Downloading… $downloadProgress%",
+                                text = "Downloading… ${state.downloadProgress}%",
                                 color = PrimaryWhite,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
                     }
-                    updateError?.let { err ->
+                    state.updateError?.let { err ->
                         Text(
                             text = err,
                             color = Color(0xFFF28B82),
@@ -595,15 +661,7 @@ fun MeScreen(
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        downloadJob?.cancel()
-                        downloadJob = null
-                        isDownloadingUpdate = false
-                        updateError = null
-                        availableUpdate = null
-                    },
-                ) {
+                TextButton(onClick = { state.cancelDownloadAndDismiss() }) {
                     Text(
                         text = "Later",
                         color = TextSecondary,
@@ -613,7 +671,7 @@ fun MeScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = !isDownloadingUpdate,
+                    enabled = !state.isDownloadingUpdate,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = PrimaryWhite,
@@ -621,41 +679,11 @@ fun MeScreen(
                         disabledContainerColor = Color(0xFF23252E),
                         disabledContentColor = TextMuted,
                     ),
-                    onClick = {
-                        val readyApk = downloadedApkFile
-                        if (readyApk != null && readyApk.exists()) {
-                            installOrPrompt(readyApk)
-                            return@Button
-                        }
-                        val targetApkUrl = info.apkUrl
-                        if (!hasApk || targetApkUrl.isNullOrBlank()) {
-                            AppUpdateManager.openInBrowser(context, info.htmlUrl)
-                            return@Button
-                        }
-                        updateError = null
-                        isDownloadingUpdate = true
-                        downloadProgress = 0
-                        downloadJob = scope.launch {
-                            val res = AppUpdateManager.downloadApk(
-                                context = context,
-                                apkUrl = targetApkUrl,
-                                expectedSizeBytes = info.apkSizeBytes,
-                                onProgress = { pct -> downloadProgress = pct },
-                            )
-                            isDownloadingUpdate = false
-                            downloadJob = null
-                            res.onSuccess { file ->
-                                downloadedApkFile = file
-                                installOrPrompt(file)
-                            }.onFailure { err ->
-                                updateError = err.localizedMessage ?: "Download failed."
-                            }
-                        }
-                    },
+                    onClick = { state.startOrInstall(info) },
                 ) {
                     Text(
                         text = when {
-                            isDownloadingUpdate -> "$downloadProgress%"
+                            state.isDownloadingUpdate -> "${state.downloadProgress}%"
                             isReadyToInstall -> "Install Now"
                             hasApk -> "Update Now"
                             else -> "Open Release"
@@ -667,9 +695,9 @@ fun MeScreen(
         )
     }
 
-    if (showInstallPermissionDialog) {
+    if (state.showInstallPermissionDialog) {
         AlertDialog(
-            onDismissRequest = { showInstallPermissionDialog = false },
+            onDismissRequest = { state.showInstallPermissionDialog = false },
             containerColor = Color(0xFF1C1D23),
             titleContentColor = PrimaryWhite,
             textContentColor = TextSecondary,
@@ -691,7 +719,7 @@ fun MeScreen(
                 )
             },
             dismissButton = {
-                TextButton(onClick = { showInstallPermissionDialog = false }) {
+                TextButton(onClick = { state.showInstallPermissionDialog = false }) {
                     Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)
                 }
             },
@@ -703,7 +731,7 @@ fun MeScreen(
                         contentColor = OnPrimaryBlack,
                     ),
                     onClick = {
-                        showInstallPermissionDialog = false
+                        state.showInstallPermissionDialog = false
                         AppUpdateManager.openInstallPermissionSettings(context)
                     },
                 ) {
