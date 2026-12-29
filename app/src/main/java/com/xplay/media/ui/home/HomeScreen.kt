@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -111,6 +112,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.xplay.media.data.db.PlaylistEntity
 import com.xplay.media.data.db.PlaylistWithItems
@@ -118,6 +120,7 @@ import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.model.VideoSortOrder
+import com.xplay.media.network.RemoteStreamRegistry
 import com.xplay.media.network.YtDlpManager
 import com.xplay.media.network.YtDlpMediaInfo
 import com.xplay.media.ui.components.FolderMosaicThumbnail
@@ -288,7 +291,9 @@ fun HomeScreen(
 
                 else -> {
                     val heroVideo = scanState.lastWatchedVideo ?: scanState.sortedVideos.firstOrNull()
+                    val listState = rememberLazyListState()
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -639,8 +644,10 @@ private fun MatteHeroCard(
     val imageRequest = remember(video.contentUri) {
         ImageRequest.Builder(context)
             .data(Uri.parse(video.contentUri))
-            .size(800, 450)
-            .crossfade(120)
+            .size(640, 360)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
             .build()
     }
 
@@ -1001,8 +1008,10 @@ private fun OpenMonthVideoRow(
     val imageRequest = remember(video.contentUri) {
         ImageRequest.Builder(context)
             .data(Uri.parse(video.contentUri))
-            .size(440, 248)
-            .crossfade(120)
+            .size(256, 144)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
             .build()
     }
     val metaText = remember(video.resolutionBadge, video.formattedSize) {
@@ -1161,8 +1170,10 @@ private fun HomeVideoGridCard(
     val imageRequest = remember(video.contentUri) {
         ImageRequest.Builder(context)
             .data(Uri.parse(video.contentUri))
-            .size(440, 248)
-            .crossfade(120)
+            .size(256, 144)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
             .build()
     }
 
@@ -1952,7 +1963,10 @@ internal fun HomeSearchOverlay(
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(info.thumbnailUrl)
-                                    .crossfade(160)
+                                    .size(640, 360)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
                                     .build(),
                                 contentDescription = info.title,
                                 contentScale = ContentScale.Crop,
@@ -2029,11 +2043,13 @@ internal fun HomeSearchOverlay(
                             onClick = {
                                 if (state.isResolvingStream) return@Button
                                 val mgr = ytDlpManager
-                                if (info.directStreamUrl.startsWith("http")) {
+                                val cachedStream = info.directStreamResult
+                                if (cachedStream != null && cachedStream.videoUrl.startsWith("http")) {
+                                    RemoteStreamRegistry.put(cachedStream)
                                     onPlayRemoteStream(
                                         VideoItem(
                                             mediaStoreId = -1L,
-                                            contentUri = info.directStreamUrl,
+                                            contentUri = cachedStream.videoUrl,
                                             displayName = info.title,
                                             title = info.title,
                                             bucketId = "online_stream",
@@ -2043,7 +2059,7 @@ internal fun HomeSearchOverlay(
                                             durationMs = info.durationMs,
                                             width = info.videoFormats.firstOrNull()?.width ?: 0,
                                             height = info.videoFormats.firstOrNull()?.height ?: 0,
-                                            mimeType = "video/mp4",
+                                            mimeType = cachedStream.mimeType,
                                             dateModifiedSec = System.currentTimeMillis() / 1000L,
                                             dateAddedSec = System.currentTimeMillis() / 1000L,
                                         ),
@@ -2051,13 +2067,14 @@ internal fun HomeSearchOverlay(
                                 } else if (mgr != null) {
                                     state.isResolvingStream = true
                                     scope.launch {
-                                        val res = mgr.resolvePlayableStreamUrl(info.sourceUrl)
+                                        val res = mgr.resolvePlayableStreamResult(info.sourceUrl)
                                         state.isResolvingStream = false
-                                        res.onSuccess { streamUrl ->
+                                        res.onSuccess { stream ->
+                                            RemoteStreamRegistry.put(stream)
                                             onPlayRemoteStream(
                                                 VideoItem(
                                                     mediaStoreId = -1L,
-                                                    contentUri = streamUrl,
+                                                    contentUri = stream.videoUrl,
                                                     displayName = info.title,
                                                     title = info.title,
                                                     bucketId = "online_stream",
@@ -2067,7 +2084,7 @@ internal fun HomeSearchOverlay(
                                                     durationMs = info.durationMs,
                                                     width = info.videoFormats.firstOrNull()?.width ?: 0,
                                                     height = info.videoFormats.firstOrNull()?.height ?: 0,
-                                                    mimeType = "video/mp4",
+                                                    mimeType = stream.mimeType,
                                                     dateModifiedSec = System.currentTimeMillis() / 1000L,
                                                     dateAddedSec = System.currentTimeMillis() / 1000L,
                                                 ),
@@ -2227,8 +2244,10 @@ internal fun HomeSearchOverlay(
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(Uri.parse(video.contentUri))
-                                    .size(320, 180)
-                                    .crossfade(120)
+                                    .size(256, 144)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
                                     .build(),
                                 contentDescription = video.title,
                                 contentScale = ContentScale.Crop,

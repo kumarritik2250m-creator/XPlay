@@ -1053,35 +1053,19 @@ private fun XPlayRootShell(
                     .padding(bottom = innerPadding.calculateBottomPadding()),
             ) {
                 // Keep-Alive Tab Container: preserves visited Compose trees in memory
-                // so switching back between Videos, Music, Vault, and Me renders in < 16ms.
+                // and switches instantly with zero full-screen animation overdraw.
                 val renderedTabs = if (selectedDestination in visitedTabs) visitedTabs else visitedTabs + selectedDestination
                 Box(modifier = Modifier.fillMaxSize()) {
                     renderedTabs.forEach { destination ->
                         key(destination) {
                             val isActiveTab = destination == selectedDestination
-                            val tabAlpha by animateFloatAsState(
-                                targetValue = if (isActiveTab) 1f else 0f,
-                                animationSpec = tween(160, easing = FastOutSlowInEasing),
-                                label = "tabAlpha_${destination.name}",
-                            )
-                            val targetOffsetFraction = when {
-                                isActiveTab -> 0f
-                                destination.ordinal < selectedDestination.ordinal -> -0.04f
-                                else -> 0.04f
-                            }
-                            val tabOffsetFrac by animateFloatAsState(
-                                targetValue = targetOffsetFraction,
-                                animationSpec = tween(160, easing = FastOutSlowInEasing),
-                                label = "tabOffset_${destination.name}",
-                            )
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(if (isActiveTab) 1f else 0f)
                                     .graphicsLayer {
-                                        alpha = tabAlpha
-                                        translationX = size.width * tabOffsetFrac
+                                        alpha = if (isActiveTab) 1f else 0f
                                     }
                                     .then(
                                         if (!isActiveTab) {

@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -81,6 +82,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -106,8 +108,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaScanState
@@ -160,6 +165,14 @@ private data class AlbumGroup(
     val tracks: List<AudioItem>,
 )
 
+@Immutable
+private data class MusicHeaderMeta(
+    val hasActiveItem: Boolean = false,
+    val mediaId: String = "",
+    val isPlaying: Boolean = false,
+    val isShuffleEnabled: Boolean = false,
+)
+
 /**
  * Redesigned Music Tab strictly matching design_refs/04_music_screen.png.
  * 100% real local MediaStore.Audio & MediaSessionService state — zero mock items.
@@ -184,7 +197,27 @@ fun MusicScreen(
 ) {
     val context = LocalContext.current
     val canvas = XPlayThemeValues.tokens.canvas
-    val audioState by audioStateFlow.collectAsStateWithLifecycle()
+    val musicMetaFlow = remember(audioStateFlow) {
+        audioStateFlow.map {
+            MusicHeaderMeta(
+                hasActiveItem = it.hasActiveItem,
+                mediaId = it.mediaId,
+                isPlaying = it.isPlaying,
+                isShuffleEnabled = it.isShuffleEnabled,
+            )
+        }.distinctUntilChanged()
+    }
+    val initialMeta = remember(audioStateFlow) {
+        val v = audioStateFlow.value
+        MusicHeaderMeta(
+            hasActiveItem = v.hasActiveItem,
+            mediaId = v.mediaId,
+            isPlaying = v.isPlaying,
+            isShuffleEnabled = v.isShuffleEnabled,
+        )
+    }
+    val audioMeta by musicMetaFlow.collectAsStateWithLifecycle(initialValue = initialMeta)
+    val listState = rememberLazyListState()
     var selectedTab by remember { mutableStateOf(MusicSubTab.TRACKS) }
     var selectedFolder by remember { mutableStateOf<String?>(null) } // null = All Audio
     var openedArtistName by remember { mutableStateOf<String?>(null) }
@@ -246,15 +279,15 @@ fun MusicScreen(
     }
 
     // Featured track: currently playing/loaded local audio, or most recent real track
-    val activeTrack = remember(scanState.audioTracks, audioState.mediaId) {
-        scanState.audioTracks.firstOrNull { it.mediaKey == audioState.mediaId }
+    val activeTrack = remember(scanState.audioTracks, audioMeta.mediaId) {
+        scanState.audioTracks.firstOrNull { it.mediaKey == audioMeta.mediaId }
     }
     val featuredTrack = activeTrack ?: folderFilteredTracks.firstOrNull() ?: scanState.audioTracks.firstOrNull()
-    val isFeaturedActive = featuredTrack != null && audioState.mediaId == featuredTrack.mediaKey
-    val isFeaturedPlaying = isTabActive && isFeaturedActive && audioState.isPlaying
+    val isFeaturedActive = featuredTrack != null && audioMeta.mediaId == featuredTrack.mediaKey
+    val isFeaturedPlaying = isTabActive && isFeaturedActive && audioMeta.isPlaying
 
     // Scroll clearance above the docked mini-player (Scaffold already clears bottom bar)
-    val bottomClearance = if (audioState.hasActiveItem) 84.dp else 20.dp
+    val bottomClearance = if (audioMeta.hasActiveItem) 84.dp else 20.dp
 
     BackHandler(enabled = isTabActive && !showSearchOverlay && (openedArtistName != null || openedAlbumKey != null)) {
         openedArtistName = null
@@ -281,6 +314,7 @@ fun MusicScreen(
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomClearance),
             ) {
@@ -292,8 +326,8 @@ fun MusicScreen(
                             heroHeight = heroHeight,
                             isActive = isFeaturedActive,
                             isPlaying = isFeaturedPlaying,
-                            elapsedMs = if (isFeaturedActive) audioState.positionMs else 0L,
-                            isShuffleEnabled = audioState.isShuffleEnabled,
+                            audioStateFlow = audioStateFlow,
+                            isShuffleEnabled = audioMeta.isShuffleEnabled,
                             sleepTimerState = sleepTimerState,
                             onSearchClick = { showSearchOverlay = true },
                             onSleepTimerClick = { showSleepTimerSheet = true },
@@ -348,7 +382,7 @@ fun MusicScreen(
                                 key = { it.mediaKey },
                                 contentType = { "music_track_row" },
                             ) { track ->
-                                val isCurrent = audioState.mediaId == track.mediaKey
+                                val isCurrent = audioMeta.mediaId == track.mediaKey
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -357,7 +391,7 @@ fun MusicScreen(
                                     MusicTrackRow(
                                         track = track,
                                         isActive = isCurrent,
-                                        isPlaying = isTabActive && isCurrent && audioState.isPlaying,
+                                        isPlaying = isTabActive && isCurrent && audioMeta.isPlaying,
                                         onClick = { onPlayTrack(track, folderFilteredTracks) },
                                         onMoreClick = { quickMenuTrack = track },
                                     )
@@ -383,7 +417,7 @@ fun MusicScreen(
                                 key = { "artist_${it.mediaKey}" },
                                 contentType = { "music_track_row" },
                             ) { track ->
-                                val isCurrent = audioState.mediaId == track.mediaKey
+                                val isCurrent = audioMeta.mediaId == track.mediaKey
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -392,7 +426,7 @@ fun MusicScreen(
                                     MusicTrackRow(
                                         track = track,
                                         isActive = isCurrent,
-                                        isPlaying = isTabActive && isCurrent && audioState.isPlaying,
+                                        isPlaying = isTabActive && isCurrent && audioMeta.isPlaying,
                                         onClick = { onPlayTrack(track, opened.tracks) },
                                         onMoreClick = { quickMenuTrack = track },
                                     )
@@ -448,7 +482,7 @@ fun MusicScreen(
                                 key = { "album_${it.mediaKey}" },
                                 contentType = { "music_track_row" },
                             ) { track ->
-                                val isCurrent = audioState.mediaId == track.mediaKey
+                                val isCurrent = audioMeta.mediaId == track.mediaKey
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -457,7 +491,7 @@ fun MusicScreen(
                                     MusicTrackRow(
                                         track = track,
                                         isActive = isCurrent,
-                                        isPlaying = isTabActive && isCurrent && audioState.isPlaying,
+                                        isPlaying = isTabActive && isCurrent && audioMeta.isPlaying,
                                         onClick = { onPlayTrack(track, opened.tracks) },
                                         onMoreClick = { quickMenuTrack = track },
                                     )
@@ -507,8 +541,8 @@ fun MusicScreen(
         ) {
             MusicSearchOverlay(
                 tracks = scanState.audioTracks,
-                activeMediaId = audioState.mediaId,
-                isPlaying = audioState.isPlaying,
+                activeMediaId = audioMeta.mediaId,
+                isPlaying = audioMeta.isPlaying,
                 onDismiss = { showSearchOverlay = false },
                 onPlayTrack = { track, list ->
                     showSearchOverlay = false
@@ -557,7 +591,7 @@ private fun MusicHeroSection(
     heroHeight: Dp,
     isActive: Boolean,
     isPlaying: Boolean,
-    elapsedMs: Long,
+    audioStateFlow: StateFlow<AudioPlaybackUiState>,
     isShuffleEnabled: Boolean,
     sleepTimerState: SleepTimerState,
     onSearchClick: () -> Unit,
@@ -589,12 +623,6 @@ private fun MusicHeroSection(
         isActive && isPlaying -> "Playing"
         isActive -> "Resume"
         else -> "Play"
-    }
-
-    val pillSubtext = if (isActive && elapsedMs > 0L) {
-        MediaFormatters.formatTimestamp(elapsedMs)
-    } else {
-        track.formattedDuration
     }
 
     val compactTimerBadge = remember(sleepTimerState) {
@@ -629,8 +657,10 @@ private fun MusicHeroSection(
             val heroModel = remember(ctx, artworkUri) {
                 ImageRequest.Builder(ctx)
                     .data(artworkUri)
-                    .size(800, 500)
-                    .crossfade(120)
+                    .size(640, 400)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
                     .build()
             }
             AsyncImage(
@@ -817,12 +847,10 @@ private fun MusicHeroSection(
                             fontWeight = FontWeight.Bold,
                             lineHeight = 16.sp,
                         )
-                        Text(
-                            text = pillSubtext,
-                            color = OnWhiteMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 13.sp,
+                        HeroPlayPillSubtitle(
+                            audioStateFlow = audioStateFlow,
+                            isActive = isActive,
+                            fallbackDuration = track.formattedDuration,
                         )
                     }
                 }
@@ -848,6 +876,32 @@ private fun MusicHeroSection(
             }
         }
     }
+}
+
+@Composable
+private fun HeroPlayPillSubtitle(
+    audioStateFlow: StateFlow<AudioPlaybackUiState>,
+    isActive: Boolean,
+    fallbackDuration: String,
+) {
+    val elapsedMsFlow = remember(audioStateFlow, isActive) {
+        audioStateFlow.map { if (isActive) it.positionMs else 0L }.distinctUntilChanged()
+    }
+    val elapsedMs by elapsedMsFlow.collectAsStateWithLifecycle(
+        initialValue = if (isActive) audioStateFlow.value.positionMs else 0L,
+    )
+    val text = if (isActive && elapsedMs > 0L) {
+        MediaFormatters.formatTimestamp(elapsedMs)
+    } else {
+        fallbackDuration
+    }
+    Text(
+        text = text,
+        color = OnWhiteMuted,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Medium,
+        lineHeight = 13.sp,
+    )
 }
 
 @Composable
@@ -1094,7 +1148,9 @@ private fun MusicTrackRow(
                     ImageRequest.Builder(ctx)
                         .data(artworkUri)
                         .size(138, 138)
-                        .crossfade(120)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
                         .build()
                 }
                 AsyncImage(
@@ -1185,7 +1241,9 @@ private fun GroupBrowserRow(
                     ImageRequest.Builder(ctx)
                         .data(artworkUri)
                         .size(144, 144)
-                        .crossfade(120)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
                         .build()
                 }
                 AsyncImage(

@@ -31,6 +31,37 @@ enum class YtDlpFormatSort(val label: String) {
 }
 
 @Immutable
+data class PlayableStreamResult(
+    val videoUrl: String,
+    val audioUrl: String? = null,
+    val httpHeaders: Map<String, String> = emptyMap(),
+    val mimeType: String = "video/mp4",
+)
+
+/**
+ * Small bounded in-memory registry mapping resolved remote video URLs to their
+ * optional split audio track and CDN HTTP headers for ExoPlayer playback.
+ */
+object RemoteStreamRegistry {
+    private const val MAX_ENTRIES = 24
+    private val cache = object : LinkedHashMap<String, PlayableStreamResult>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PlayableStreamResult>?): Boolean {
+            return size > MAX_ENTRIES
+        }
+    }
+
+    @Synchronized
+    fun put(result: PlayableStreamResult) {
+        if (result.videoUrl.isNotBlank()) {
+            cache[result.videoUrl] = result
+        }
+    }
+
+    @Synchronized
+    fun get(videoUrl: String): PlayableStreamResult? = cache[videoUrl]
+}
+
+@Immutable
 data class YtDlpFormat(
     val formatId: String,
     val ext: String,
@@ -46,6 +77,7 @@ data class YtDlpFormat(
     val fileSizeBytes: Long,
     val formatNote: String,
     val url: String,
+    val httpHeaders: Map<String, String> = emptyMap(),
 ) {
     val isAudioOnly: Boolean
         get() = (vcodec.isBlank() || vcodec.equals("none", ignoreCase = true)) &&
@@ -160,6 +192,7 @@ data class YtDlpMediaInfo(
     val audioFormats: List<YtDlpFormat>,
     val bestAudioFormatId: String?,
     val isLive: Boolean,
+    val directStreamResult: PlayableStreamResult? = null,
 ) {
     val durationMs: Long get() = (durationSec * 1000L).coerceAtLeast(0L)
 
@@ -297,36 +330,47 @@ class YtDlpManager(
         }
     }
 
+    suspend fun resolvePlayableStreamResult(
+        rawUrl: String,
+        preferredFormatId: String? = null,
+    ): Result<PlayableStreamResult> = withContext(Dispatchers.IO) {
+        val infoResult = fetchMediaInfo(rawUrl)
+        val info = infoResult.getOrElse { return@withContext Result.failure(it) }
+        val preferred = if (!preferredFormatId.isNullOrBlank()) {
+            info.videoFormats.firstOrNull {
+                it.formatId == preferredFormatId &&
+                    (it.url.startsWith("http://", true) || it.url.startsWith("https://", true))
+            }
+        } else {
+            null
+        }
+        val picked = if (preferred != null) {
+            val pairedAudioUrl = if (preferred.hasBoth) {
+                null
+            } else {
+                selectBestAudioFormat(info.audioFormats)?.url?.takeIf { it != preferred.url }
+            }
+            PlayableStreamResult(
+                videoUrl = preferred.url,
+                audioUrl = pairedAudioUrl,
+                httpHeaders = preferred.httpHeaders,
+                mimeType = if (isHlsFormat(preferred)) "application/x-mpegURL" else "video/mp4",
+            )
+        } else {
+            info.directStreamResult
+        }
+        if (picked != null && picked.videoUrl.isNotBlank()) {
+            RemoteStreamRegistry.put(picked)
+            Result.success(picked)
+        } else {
+            Result.failure(IllegalStateException("Could not resolve a playable video stream URL."))
+        }
+    }
+
     suspend fun resolvePlayableStreamUrl(
         rawUrl: String,
         preferredFormatId: String? = null,
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val url = extractSupportedUrl(rawUrl)
-            ?: return@withContext Result.failure(IllegalArgumentException("Invalid stream URL."))
-        ensureInitialized().getOrElse { return@withContext Result.failure(it) }
-
-        runCatching {
-            val formatSelector = when {
-                !preferredFormatId.isNullOrBlank() -> "$preferredFormatId/best[ext=mp4]/best"
-                else -> "best[ext=mp4][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]/best"
-            }
-            val request = YoutubeDLRequest(url).apply {
-                addOption("-f", formatSelector)
-                addOption("--get-url")
-                addOption("--no-playlist")
-                addOption("--no-warnings")
-            }
-            val response = YoutubeDL.getInstance().execute(request)
-            val firstLine = response.out
-                .lineSequence()
-                .map { it.trim() }
-                .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
-            if (!firstLine.isNullOrBlank()) {
-                return@runCatching firstLine
-            }
-            error(response.err.trim().ifBlank { "Could not resolve a direct playable stream URL." })
-        }
-    }
+    ): Result<String> = resolvePlayableStreamResult(rawUrl, preferredFormatId).map { it.videoUrl }
 
     suspend fun updateYtDlp(context: Context = appContext): Result<String> = withContext(Dispatchers.IO) {
         updateMutex.withLock {
@@ -359,6 +403,7 @@ class YtDlpManager(
     }
 
     private fun parseMediaInfoJson(sourceUrl: String, root: JSONObject): YtDlpMediaInfo {
+        val rootHeaders = extractHttpHeaders(root.optJSONObject("http_headers"))
         val rawFormats = root.optJSONArray("formats") ?: JSONArray()
         val parsedFormats = mutableListOf<YtDlpFormat>()
         for (i in 0 until rawFormats.length()) {
@@ -390,6 +435,10 @@ class YtDlpManager(
             val sampleRateHz = obj.optInt("asr", 0).coerceAtLeast(0)
             val channels = obj.optInt("audio_channels", 0).coerceAtLeast(0)
             val streamUrl = obj.optString("url").trim()
+            val fmtHeaders = mergeHeaders(
+                base = rootHeaders,
+                override = extractHttpHeaders(obj.optJSONObject("http_headers")),
+            )
 
             parsedFormats.add(
                 YtDlpFormat(
@@ -407,6 +456,7 @@ class YtDlpManager(
                     fileSizeBytes = sizeBytes,
                     formatNote = note,
                     url = streamUrl,
+                    httpHeaders = fmtHeaders,
                 ),
             )
         }
@@ -429,10 +479,14 @@ class YtDlpManager(
             )
             .distinctBy { "${it.formatId}_${it.ext}" }
 
-        val directUrl = root.optString("url").trim().ifBlank {
-            videoFormats.firstOrNull { it.hasBoth && it.url.startsWith("http") }?.url
-                ?: parsedFormats.firstOrNull { it.url.startsWith("http") }?.url
-                ?: ""
+        val selectedStream = selectBestPlayableStream(
+            root = root,
+            parsedFormats = parsedFormats,
+            audioFormats = audioFormats,
+            rootHeaders = rootHeaders,
+        )
+        if (selectedStream != null) {
+            RemoteStreamRegistry.put(selectedStream)
         }
 
         val author = root.optString("uploader")
@@ -451,12 +505,162 @@ class YtDlpManager(
             durationSec = root.optLong("duration", 0L).coerceAtLeast(0L),
             thumbnailUrl = root.optString("thumbnail").trim(),
             chaptersCount = chaptersCount,
-            directStreamUrl = directUrl,
+            directStreamUrl = selectedStream?.videoUrl.orEmpty(),
             videoFormats = videoFormats,
             audioFormats = audioFormats,
             bestAudioFormatId = audioFormats.firstOrNull()?.formatId,
             isLive = root.optBoolean("is_live", false),
+            directStreamResult = selectedStream,
         )
+    }
+
+    private fun extractHttpHeaders(json: JSONObject?): Map<String, String> {
+        if (json == null) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()?.trim().orEmpty()
+            val v = json.optString(k, "").trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun mergeHeaders(
+        base: Map<String, String>,
+        override: Map<String, String>,
+    ): Map<String, String> {
+        if (override.isEmpty()) return base
+        if (base.isEmpty()) return override
+        val merged = LinkedHashMap<String, String>(base)
+        merged.putAll(override)
+        return merged
+    }
+
+    private fun isHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    private fun isH264Video(fmt: YtDlpFormat): Boolean {
+        val vc = fmt.vcodec.lowercase(Locale.US)
+        return vc.startsWith("avc") || vc.startsWith("h264")
+    }
+
+    private fun isAvoidedCodec(fmt: YtDlpFormat): Boolean {
+        val vc = fmt.vcodec.lowercase(Locale.US)
+        return vc.startsWith("av01") || vc.startsWith("av1")
+    }
+
+    private fun isHlsFormat(fmt: YtDlpFormat): Boolean {
+        return fmt.url.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ||
+            fmt.ext.equals("m3u8", ignoreCase = true) ||
+            fmt.ext.equals("m3u8_native", ignoreCase = true)
+    }
+
+    private fun hasVideoTrack(fmt: YtDlpFormat): Boolean {
+        return fmt.vcodec.isNotBlank() && !fmt.vcodec.equals("none", ignoreCase = true)
+    }
+
+    private fun selectBestAudioFormat(audioFormats: List<YtDlpFormat>): YtDlpFormat? {
+        val httpAudio = audioFormats.filter { isHttpUrl(it.url) && it.isAudioOnly }
+        if (httpAudio.isEmpty()) return null
+        return httpAudio.sortedWith(
+            compareByDescending<YtDlpFormat> {
+                val ac = it.acodec.lowercase(Locale.US)
+                it.ext.equals("m4a", ignoreCase = true) || ac.startsWith("mp4a") || ac.startsWith("aac")
+            }
+                .thenByDescending { if (it.abrKbps > 0.0) it.abrKbps else it.tbrKbps }
+                .thenByDescending { it.sampleRateHz },
+        ).firstOrNull()
+    }
+
+    private fun selectBestPlayableStream(
+        root: JSONObject,
+        parsedFormats: List<YtDlpFormat>,
+        audioFormats: List<YtDlpFormat>,
+        rootHeaders: Map<String, String>,
+    ): PlayableStreamResult? {
+        val httpFormats = parsedFormats.filter { isHttpUrl(it.url) }
+        val videoRank = compareByDescending<YtDlpFormat> { it.height in 1..1080 }
+            .thenByDescending { if (it.height in 1..1080) it.height else 0 }
+            .thenByDescending { isH264Video(it) }
+            .thenByDescending { !isAvoidedCodec(it) }
+            .thenByDescending { it.ext.equals("mp4", ignoreCase = true) }
+            .thenByDescending { it.fps }
+            .thenByDescending { it.tbrKbps }
+
+        // Priority 1: Best Progressive / Muxed MP4 with H.264 (up to 1080p)
+        val progressive = httpFormats.filter { it.hasBoth }
+        if (progressive.isNotEmpty()) {
+            val picked = progressive.sortedWith(
+                compareByDescending<YtDlpFormat> {
+                    it.ext.equals("mp4", ignoreCase = true) && isH264Video(it) && it.height in 1..1080
+                }
+                    .thenByDescending { it.ext.equals("mp4", ignoreCase = true) && isH264Video(it) }
+                    .thenByDescending { it.ext.equals("mp4", ignoreCase = true) }
+                    .then(videoRank),
+            ).first()
+            return PlayableStreamResult(
+                videoUrl = picked.url,
+                audioUrl = null,
+                httpHeaders = picked.httpHeaders.ifEmpty { rootHeaders },
+                mimeType = if (isHlsFormat(picked)) "application/x-mpegURL" else "video/mp4",
+            )
+        }
+
+        // Priority 2: HLS / Combined Manifest URL that includes video
+        val hlsVideo = httpFormats.filter { isHlsFormat(it) && (hasVideoTrack(it) || it.height > 0) }
+        if (hlsVideo.isNotEmpty()) {
+            val picked = hlsVideo.sortedWith(videoRank).first()
+            return PlayableStreamResult(
+                videoUrl = picked.url,
+                audioUrl = null,
+                httpHeaders = picked.httpHeaders.ifEmpty { rootHeaders },
+                mimeType = "application/x-mpegURL",
+            )
+        }
+
+        // Priority 3: Split Video-Only + Audio-Only Streams (common on Instagram / Facebook / Reddit)
+        val videoCandidates = httpFormats.filter { hasVideoTrack(it) }
+        if (videoCandidates.isNotEmpty()) {
+            val bestVideo = videoCandidates.sortedWith(
+                compareByDescending<YtDlpFormat> {
+                    isH264Video(it) && it.ext.equals("mp4", ignoreCase = true) && it.height in 1..1080
+                }
+                    .thenByDescending { it.ext.equals("mp4", ignoreCase = true) && it.height in 1..1080 }
+                    .thenByDescending { isH264Video(it) }
+                    .thenByDescending { !isAvoidedCodec(it) }
+                    .then(videoRank),
+            ).first()
+            val bestAudio = selectBestAudioFormat(audioFormats)
+            val audioUrl = bestAudio?.url?.takeIf { it != bestVideo.url }
+            val mergedHeaders = mergeHeaders(
+                base = rootHeaders,
+                override = bestVideo.httpHeaders,
+            )
+            return PlayableStreamResult(
+                videoUrl = bestVideo.url,
+                audioUrl = audioUrl,
+                httpHeaders = mergedHeaders,
+                mimeType = if (isHlsFormat(bestVideo)) "application/x-mpegURL" else "video/mp4",
+            )
+        }
+
+        // Root URL fallback only when it is NOT explicitly audio-only
+        val rootUrl = root.optString("url").trim()
+        val rootVcodec = root.optString("vcodec", "").trim()
+        val isRootAudioOnly = rootVcodec.equals("none", ignoreCase = true)
+        if (isHttpUrl(rootUrl) && !isRootAudioOnly) {
+            val isHls = rootUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            return PlayableStreamResult(
+                videoUrl = rootUrl,
+                audioUrl = null,
+                httpHeaders = rootHeaders,
+                mimeType = if (isHls) "application/x-mpegURL" else "video/mp4",
+            )
+        }
+        return null
     }
 
     companion object {

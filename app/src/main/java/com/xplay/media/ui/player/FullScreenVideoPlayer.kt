@@ -134,8 +134,10 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.xplay.media.R
@@ -144,6 +146,8 @@ import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.repository.MediaRepository
+import com.xplay.media.network.PlayableStreamResult
+import com.xplay.media.network.RemoteStreamRegistry
 import com.xplay.media.network.SmbDataSourceFactory
 import com.xplay.media.playback.AudioEqualizerManager
 import com.xplay.media.playback.VideoTrimmer
@@ -617,7 +621,38 @@ fun FullScreenVideoPlayer(
         statusBannerText = text
     }
 
-    // Load video (honors decoder rebuild exact millisecond resume, auto-resume, & external position extras)
+    fun buildRemoteHttpMediaSource(
+        primaryItem: MediaItem,
+        remoteStream: PlayableStreamResult?,
+    ): androidx.media3.exoplayer.source.MediaSource {
+        val headers = remoteStream?.httpHeaders.orEmpty()
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .apply {
+                val userAgent = headers.entries.firstOrNull {
+                    it.key.equals("User-Agent", ignoreCase = true)
+                }?.value
+                if (!userAgent.isNullOrBlank()) {
+                    setUserAgent(userAgent)
+                }
+                if (headers.isNotEmpty()) {
+                    setDefaultRequestProperties(headers)
+                }
+            }
+        val sourceFactory = DefaultMediaSourceFactory(httpFactory)
+        val videoSource = sourceFactory.createMediaSource(primaryItem)
+        val splitAudioUrl = remoteStream?.audioUrl?.takeIf {
+            it.isNotBlank() && it != video.contentUri
+        }
+        return if (splitAudioUrl != null) {
+            val audioSource = sourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(splitAudioUrl)))
+            MergingMediaSource(videoSource, audioSource)
+        } else {
+            videoSource
+        }
+    }
+
+    // Load video (honors decoder rebuild exact millisecond resume, auto-resume, split remote streams & headers)
     LaunchedEffect(exoPlayer, video.contentUri) {
         val resumeMs = when {
             decoderResumeMs >= 0L -> decoderResumeMs.also { decoderResumeMs = -1L }
@@ -625,8 +660,9 @@ fun FullScreenVideoPlayer(
             userPrefs.autoResumeEnabled && video.isResumable && video.progressMs > 1_500L -> video.progressMs
             else -> 0L
         }
-        val isHlsStream = (video.contentUri.startsWith("http://", ignoreCase = true) ||
-            video.contentUri.startsWith("https://", ignoreCase = true)) && (
+        val isHttpStream = video.contentUri.startsWith("http://", ignoreCase = true) ||
+            video.contentUri.startsWith("https://", ignoreCase = true)
+        val isHlsStream = isHttpStream && (
             video.mimeType.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true) ||
                 video.mimeType.equals("application/vnd.apple.mpegurl", ignoreCase = true) ||
                 video.contentUri.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
@@ -639,7 +675,13 @@ fun FullScreenVideoPlayer(
             .setSubtitleConfigurations(externalSubtitles)
             .build()
         exoPlayer.volume = if (isMuted) 0f else if (isNightMode) 0.72f else 1f
-        exoPlayer.setMediaItem(mediaItem, resumeMs)
+        if (isHttpStream) {
+            val remoteStream = RemoteStreamRegistry.get(video.contentUri)
+            val source = buildRemoteHttpMediaSource(mediaItem, remoteStream)
+            exoPlayer.setMediaSource(source, resumeMs)
+        } else {
+            exoPlayer.setMediaItem(mediaItem, resumeMs)
+        }
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         if (resumeMs > 1_500L && !enterPipOnLaunch) {
@@ -675,11 +717,26 @@ fun FullScreenVideoPlayer(
             externalSubtitles = listOf(subtitleConfig)
             val keepPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
             val keepPlaying = exoPlayer.playWhenReady
+            val isHttpStream = video.contentUri.startsWith("http://", ignoreCase = true) ||
+                video.contentUri.startsWith("https://", ignoreCase = true)
+            val isHlsStream = isHttpStream && (
+                video.mimeType.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true) ||
+                    video.mimeType.equals("application/vnd.apple.mpegurl", ignoreCase = true) ||
+                    video.contentUri.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+                )
             val updatedItem = MediaItem.Builder()
                 .setUri(Uri.parse(video.contentUri))
+                .apply {
+                    if (isHlsStream) setMimeType(MimeTypes.APPLICATION_M3U8)
+                }
                 .setSubtitleConfigurations(listOf(subtitleConfig))
                 .build()
-            exoPlayer.setMediaItem(updatedItem, keepPosition)
+            if (isHttpStream) {
+                val remoteStream = RemoteStreamRegistry.get(video.contentUri)
+                exoPlayer.setMediaSource(buildRemoteHttpMediaSource(updatedItem, remoteStream), keepPosition)
+            } else {
+                exoPlayer.setMediaItem(updatedItem, keepPosition)
+            }
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)

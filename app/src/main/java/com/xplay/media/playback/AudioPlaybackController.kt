@@ -357,19 +357,27 @@ class AudioPlaybackController(private val appContext: Context) {
             if (_hasActiveItem.value) _hasActiveItem.value = false
             return
         }
-        val queueSnapshot = buildList {
-            for (i in 0 until ctrl.mediaItemCount) {
-                val mi = ctrl.getMediaItemAt(i)
-                val md = mi.mediaMetadata
-                add(
-                    QueueEntry(
-                        index = i,
-                        mediaId = mi.mediaId,
-                        title = md.title?.toString().orEmpty().ifBlank { "Track ${i + 1}" },
-                        artist = md.artist?.toString().orEmpty(),
-                        artworkUri = md.artworkUri?.toString(),
-                    ),
-                )
+        val prev = _state.value
+        val needsQueueRebuild = prev.queue.size != ctrl.mediaItemCount ||
+            prev.currentIndex != ctrl.currentMediaItemIndex ||
+            prev.mediaId != item.mediaId
+        val queueSnapshot = if (!needsQueueRebuild) {
+            prev.queue
+        } else {
+            buildList {
+                for (i in 0 until ctrl.mediaItemCount) {
+                    val mi = ctrl.getMediaItemAt(i)
+                    val md = mi.mediaMetadata
+                    add(
+                        QueueEntry(
+                            index = i,
+                            mediaId = mi.mediaId,
+                            title = md.title?.toString().orEmpty().ifBlank { "Track ${i + 1}" },
+                            artist = md.artist?.toString().orEmpty(),
+                            artworkUri = md.artworkUri?.toString(),
+                        ),
+                    )
+                }
             }
         }
         val meta = item.mediaMetadata

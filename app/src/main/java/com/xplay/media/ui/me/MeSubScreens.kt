@@ -103,6 +103,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.Coil
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.xplay.media.data.db.PlaybackProgressEntity
 import com.xplay.media.data.db.PlaylistEntity
@@ -682,6 +683,7 @@ fun DownloadsSubScreen(
                     items(
                         items = activeJobs,
                         key = { "act_${it.id}" },
+                        contentType = { if (it.status == YtDlpDownloadManager.STATUS_FAILED) "dl_failed" else "dl_active" },
                     ) { job ->
                         val live = liveStates[job.id]
                         if (job.status == YtDlpDownloadManager.STATUS_FAILED) {
@@ -738,6 +740,7 @@ fun DownloadsSubScreen(
                     items(
                         items = completedItems,
                         key = { it.key },
+                        contentType = { if (it.isVideo) "dl_done_video" else "dl_done_audio" },
                     ) { item ->
                         CompletedDownloadCard(
                             item = item,
@@ -976,7 +979,10 @@ private fun FailedDownloadCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(job.thumbnailUrl)
-                            .crossfade(120)
+                            .size(160, 160)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(false)
                             .build(),
                         contentDescription = job.title,
                         contentScale = ContentScale.Crop,
@@ -1447,7 +1453,10 @@ private fun ActiveDownloadCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(job.thumbnailUrl)
-                        .crossfade(120)
+                        .size(160, 160)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
                         .build(),
                     contentDescription = job.title,
                     contentScale = ContentScale.Crop,
@@ -1549,8 +1558,10 @@ private fun CompletedDownloadCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.thumbnailModel)
-                        .size(240, 240)
-                        .crossfade(120)
+                        .size(160, 160)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
                         .build(),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
