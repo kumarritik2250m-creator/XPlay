@@ -94,6 +94,7 @@ import com.xplay.media.ui.components.QuickMenuSheet
 import com.xplay.media.ui.components.XPlayBottomBar
 import com.xplay.media.ui.components.XPlayDestination
 import com.xplay.media.ui.components.XPlayEaseOutStrong
+import com.xplay.media.ui.components.XPlaySplashOverlay
 import com.xplay.media.ui.components.shareVideo
 import com.xplay.media.ui.detail.VideoDetailOverlay
 import com.xplay.media.ui.home.HomeScreen
@@ -217,6 +218,7 @@ class MainActivity : FragmentActivity() {
     private val vaultUnlockModeState = mutableStateOf(VaultUnlockMode.LOCKED)
     private val externalMediaEventState = mutableStateOf<ExternalMediaEvent?>(null)
     private val sharedUrlEventState = mutableStateOf<SharedUrlEvent?>(null)
+    private val showSplashState = mutableStateOf(false)
     private var pipCommandCounter = 0L
     private var externalEventCounter = 0L
     private var sharedUrlEventCounter = 0L
@@ -269,6 +271,16 @@ class MainActivity : FragmentActivity() {
             handleIncomingShareIntent(intent)
         }
 
+        val launchedViaExternalIntent = externalMediaEventState.value != null ||
+            sharedUrlEventState.value != null
+        val shouldShowSplash = savedInstanceState == null &&
+            !hasShownColdStartSplash &&
+            !launchedViaExternalIntent
+        if (shouldShowSplash) {
+            hasShownColdStartSplash = true
+        }
+        showSplashState.value = shouldShowSplash
+
         setContent {
             val userPrefsOrNull by repository.userPrefs.collectAsStateWithLifecycle(initialValue = null)
             val userPrefs = userPrefsOrNull ?: remember { UserPrefsEntity() }
@@ -301,6 +313,8 @@ class MainActivity : FragmentActivity() {
                     onExternalMediaConsumed = { externalMediaEventState.value = null },
                     sharedUrlEvent = sharedUrlEventState.value,
                     onSharedUrlConsumed = { sharedUrlEventState.value = null },
+                    showSplash = showSplashState.value,
+                    onSplashFinished = { showSplashState.value = false },
                     vaultUnlockMode = vaultUnlockModeState.value,
                     onVaultUnlockModeChanged = { mode ->
                         vaultUnlockModeState.value = mode
@@ -345,6 +359,9 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         handleIncomingViewIntent(intent)
         handleIncomingShareIntent(intent)
+        if (externalMediaEventState.value != null || sharedUrlEventState.value != null) {
+            showSplashState.value = false
+        }
     }
 
     private fun handleIncomingViewIntent(incoming: Intent?) {
@@ -509,6 +526,7 @@ class MainActivity : FragmentActivity() {
         private const val ACTION_PIP_PLAY_PAUSE = "com.xplay.media.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_FORWARD = "com.xplay.media.PIP_FORWARD"
         private val HTTP_URL_REGEX = Regex("""https?://[^\s<>"{}|\\^`]+""", RegexOption.IGNORE_CASE)
+        private var hasShownColdStartSplash = false
     }
 }
 
@@ -528,6 +546,8 @@ private fun XPlayRootShell(
     onExternalMediaConsumed: () -> Unit,
     sharedUrlEvent: SharedUrlEvent?,
     onSharedUrlConsumed: () -> Unit,
+    showSplash: Boolean,
+    onSplashFinished: () -> Unit,
     vaultUnlockMode: VaultUnlockMode,
     onVaultUnlockModeChanged: (VaultUnlockMode) -> Unit,
     onActivePlayerChanged: (active: Boolean, autoPip: Boolean) -> Unit,
@@ -2010,6 +2030,11 @@ private fun XPlayRootShell(
                 onUpdatePrefs = { transform -> scope.launch { repository.updatePrefs(transform) } },
                 onDismiss = { showThemeSheet = false },
             )
+        }
+
+        // Seamless pure-black opening splash overlay (plays once per cold start; removed on finish)
+        if (showSplash) {
+            XPlaySplashOverlay(onFinished = onSplashFinished)
         }
     }
 }
