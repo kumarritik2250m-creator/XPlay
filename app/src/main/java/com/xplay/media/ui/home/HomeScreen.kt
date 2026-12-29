@@ -1604,6 +1604,7 @@ class YtDlpSearchState {
     var errorMessage by mutableStateOf<String?>(null)
     var lastFetchedUrl by mutableStateOf<String?>(null)
     var isResolvingStream by mutableStateOf(false)
+    var pendingAutoFetchUrl by mutableStateOf<String?>(null)
 
     fun resetQuery() {
         query = ""
@@ -1612,6 +1613,7 @@ class YtDlpSearchState {
         errorMessage = null
         lastFetchedUrl = null
         isResolvingStream = false
+        pendingAutoFetchUrl = null
     }
 }
 
@@ -1713,6 +1715,13 @@ internal fun HomeSearchOverlay(
             state.fetchedInfo = null
             state.errorMessage = null
         }
+    }
+
+    // Auto-fetch URLs delivered from Android Share Sheet (ACTION_SEND).
+    LaunchedEffect(state.pendingAutoFetchUrl) {
+        val pending = state.pendingAutoFetchUrl ?: return@LaunchedEffect
+        state.pendingAutoFetchUrl = null
+        triggerFetchUrl(pending)
     }
 
     val isUrlInput = remember(state.query) { YtDlpManager.isLikelyUrl(state.query) }

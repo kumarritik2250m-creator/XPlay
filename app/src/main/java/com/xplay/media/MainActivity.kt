@@ -172,6 +172,11 @@ private data class ExternalMediaEvent(
     val id: Long,
 )
 
+private data class SharedUrlEvent(
+    val url: String,
+    val id: Long,
+)
+
 private data class PendingVaultLock(
     val vaultItem: VaultItemEntity,
     val originalUri: Uri,
@@ -211,8 +216,10 @@ class MainActivity : FragmentActivity() {
     private val pipCommandEventState = mutableStateOf<PipCommandEvent?>(null)
     private val vaultUnlockModeState = mutableStateOf(VaultUnlockMode.LOCKED)
     private val externalMediaEventState = mutableStateOf<ExternalMediaEvent?>(null)
+    private val sharedUrlEventState = mutableStateOf<SharedUrlEvent?>(null)
     private var pipCommandCounter = 0L
     private var externalEventCounter = 0L
+    private var sharedUrlEventCounter = 0L
 
     private var hasActiveVideoPlayer = false
     private var autoEnterPipEnabled = false
@@ -259,6 +266,7 @@ class MainActivity : FragmentActivity() {
 
         if (savedInstanceState == null) {
             handleIncomingViewIntent(intent)
+            handleIncomingShareIntent(intent)
         }
 
         setContent {
@@ -291,6 +299,8 @@ class MainActivity : FragmentActivity() {
                     pipCommandEvent = pipCommandEventState.value,
                     externalMediaEvent = externalMediaEventState.value,
                     onExternalMediaConsumed = { externalMediaEventState.value = null },
+                    sharedUrlEvent = sharedUrlEventState.value,
+                    onSharedUrlConsumed = { sharedUrlEventState.value = null },
                     vaultUnlockMode = vaultUnlockModeState.value,
                     onVaultUnlockModeChanged = { mode ->
                         vaultUnlockModeState.value = mode
@@ -334,6 +344,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingViewIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
     private fun handleIncomingViewIntent(incoming: Intent?) {
@@ -354,6 +365,29 @@ class MainActivity : FragmentActivity() {
         // Consume intent action/data so config changes / rotations never replay it
         incoming.action = null
         incoming.data = null
+    }
+
+    private fun handleIncomingShareIntent(incoming: Intent?) {
+        if (incoming == null || incoming.action != Intent.ACTION_SEND) return
+        val mime = incoming.type?.lowercase(java.util.Locale.US) ?: return
+        if (!mime.startsWith("text/plain")) return
+        val rawText = incoming.getStringExtra(Intent.EXTRA_TEXT)
+            ?: incoming.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        val url = extractFirstHttpUrl(rawText) ?: return
+        sharedUrlEventCounter++
+        sharedUrlEventState.value = SharedUrlEvent(url = url, id = sharedUrlEventCounter)
+        // Consume intent action/extras so config changes / rotations never replay it
+        incoming.action = null
+        incoming.removeExtra(Intent.EXTRA_TEXT)
+        incoming.removeExtra(Intent.EXTRA_SUBJECT)
+        incoming.clipData = null
+    }
+
+    private fun extractFirstHttpUrl(rawText: String?): String? {
+        if (rawText.isNullOrBlank()) return null
+        val match = HTTP_URL_REGEX.find(rawText) ?: return null
+        val trimmed = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '"', '\'')
+        return trimmed.takeIf { it.length > 10 && it.contains('.') }
     }
 
     override fun onResume() {
@@ -474,6 +508,7 @@ class MainActivity : FragmentActivity() {
         private const val ACTION_PIP_REWIND = "com.xplay.media.PIP_REWIND"
         private const val ACTION_PIP_PLAY_PAUSE = "com.xplay.media.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_FORWARD = "com.xplay.media.PIP_FORWARD"
+        private val HTTP_URL_REGEX = Regex("""https?://[^\s<>"{}|\\^`]+""", RegexOption.IGNORE_CASE)
     }
 }
 
@@ -491,6 +526,8 @@ private fun XPlayRootShell(
     pipCommandEvent: PipCommandEvent?,
     externalMediaEvent: ExternalMediaEvent?,
     onExternalMediaConsumed: () -> Unit,
+    sharedUrlEvent: SharedUrlEvent?,
+    onSharedUrlConsumed: () -> Unit,
     vaultUnlockMode: VaultUnlockMode,
     onVaultUnlockModeChanged: (VaultUnlockMode) -> Unit,
     onActivePlayerChanged: (active: Boolean, autoPip: Boolean) -> Unit,
@@ -984,6 +1021,24 @@ private fun XPlayRootShell(
             launchVideoPlayer(externalVideo, startInPip = false)
         }
         onExternalMediaConsumed()
+    }
+
+    LaunchedEffect(sharedUrlEvent?.id) {
+        val event = sharedUrlEvent ?: return@LaunchedEffect
+        activePlayerVideo = null
+        activeDetailVideo = null
+        activeDownloadSheetInfo = null
+        quickMenuVideo = null
+        showNowPlayingSheet = false
+        showEqualizerSheet = false
+        showThemeSheet = false
+        overlayRoute = OverlayRoute.None
+        selectedDestination = XPlayDestination.VIDEOS
+        searchState.resetQuery()
+        searchState.query = event.url
+        searchState.isOpen = true
+        searchState.pendingAutoFetchUrl = event.url
+        onSharedUrlConsumed()
     }
 
 
