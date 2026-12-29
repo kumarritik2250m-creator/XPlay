@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -125,6 +126,8 @@ import com.xplay.media.network.YtDlpLiveTaskState
 import com.xplay.media.network.YtDlpPaths
 import com.xplay.media.playback.ExtractionStatus
 import com.xplay.media.playback.ExtractionTask
+import com.xplay.media.ui.components.FastScrollerLabels
+import com.xplay.media.ui.components.XPlayFastScroller
 import com.xplay.media.ui.components.shareVideo
 import com.xplay.media.ui.downloader.M3Base
 import com.xplay.media.ui.downloader.M3Card
@@ -213,6 +216,7 @@ private data class CompletedDownloadDisplay(
     val recordId: String? = null,
     val filePathOrUri: String? = null,
     val displayName: String = title,
+    val dateModifiedMs: Long = 0L,
 )
 
 private data class VerifiedDownloadTarget(
@@ -467,6 +471,7 @@ fun DownloadsSubScreen(
                             recordId = rec.id,
                             filePathOrUri = verified.pathOrUri,
                             displayName = fileName,
+                            dateModifiedMs = verified.lastModifiedMs,
                         ),
                         dedupToken = "v_${fileName.lowercase()}",
                     )
@@ -502,6 +507,7 @@ fun DownloadsSubScreen(
                             recordId = rec.id,
                             filePathOrUri = verified.pathOrUri,
                             displayName = fileName,
+                            dateModifiedMs = verified.lastModifiedMs,
                         ),
                         dedupToken = "a_${fileName.lowercase()}",
                     )
@@ -536,6 +542,7 @@ fun DownloadsSubScreen(
                     videoItem = matchedVideo,
                     filePathOrUri = f.absolutePath,
                     displayName = f.name,
+                    dateModifiedMs = f.lastModified(),
                 ),
                 dedupToken = "v_${f.name.lowercase()}",
             )
@@ -555,6 +562,7 @@ fun DownloadsSubScreen(
                     videoItem = video,
                     filePathOrUri = video.contentUri,
                     displayName = name,
+                    dateModifiedMs = video.dateModifiedSec * 1000L,
                 ),
                 dedupToken = "v_${name.lowercase()}",
             )
@@ -579,6 +587,7 @@ fun DownloadsSubScreen(
                     audioItem = track,
                     filePathOrUri = pathOrUri,
                     displayName = name,
+                    dateModifiedMs = track.dateModifiedSec * 1000L,
                 ),
                 dedupToken = "a_${name.lowercase()}",
             )
@@ -665,105 +674,136 @@ fun DownloadsSubScreen(
         if (activeJobs.isEmpty() && completedItems.isEmpty()) {
             EmptyMatteState("No downloads yet. Paste any link in Search to download videos or audio.")
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            val downloadsListState = rememberLazyListState()
+            val downloadLabelsByIndex = remember(activeJobs, completedItems) {
+                val labels = HashMap<Int, String>()
+                var idx = 0
                 if (activeJobs.isNotEmpty()) {
-                    item(key = "active_downloads_header") {
-                        Text(
-                            text = "Active downloads",
-                            color = TextSecondary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = appFont,
-                        )
-                    }
-                    items(
-                        items = activeJobs,
-                        key = { "act_${it.id}" },
-                        contentType = { if (it.status == YtDlpDownloadManager.STATUS_FAILED) "dl_failed" else "dl_active" },
-                    ) { job ->
-                        val live = liveStates[job.id]
-                        if (job.status == YtDlpDownloadManager.STATUS_FAILED) {
-                            val diagnosis = remember(
-                                job.id,
-                                job.errorMessage,
-                                job.mediaType,
-                                job.qualityLabel,
-                                live?.fullError,
-                                live?.recentLogs,
-                                installedYtDlpVersion,
-                            ) {
-                                YtDlpErrorAdvisor.diagnose(
-                                    fullError = live?.fullError ?: job.errorMessage,
-                                    recentLogs = live?.recentLogs.orEmpty(),
-                                    installedVersion = installedYtDlpVersion,
-                                    mediaType = job.mediaType,
-                                    qualityLabel = job.qualityLabel,
-                                )
-                            }
-                            FailedDownloadCard(
-                                job = job,
-                                diagnosis = diagnosis,
-                                isUpdatingEngine = live?.isUpdatingEngine == true,
-                                updatingStatusText = live?.statusText?.takeIf { it.isNotBlank() } ?: "Updating yt-dlp…",
-                                onOpenDetails = { logDialogJob = job },
-                                onPrimaryAction = { onErrorFixAction(job, diagnosis.primaryAction) },
-                                onDismissRemove = { onRemoveDownloadRecord(job.id) },
-                            )
-                        } else {
-                            ActiveDownloadCard(
-                                job = job,
-                                live = live,
-                                accent = accent,
-                                accentContainer = accentContainer,
-                                onOpenLogs = { logDialogJob = job },
-                                onCancel = { onCancelDownload(job.id) },
-                            )
-                        }
+                    idx++ // active_downloads_header
+                    activeJobs.forEach { job ->
+                        val lbl = FastScrollerLabels.formatMonthYearMs(job.createdAtMs)
+                            ?: FastScrollerLabels.firstLetter(job.title)
+                        if (lbl != null) labels[idx] = lbl
+                        idx++
                     }
                 }
-
                 if (completedItems.isNotEmpty()) {
-                    item(key = "completed_downloads_header") {
-                        Text(
-                            text = "Completed",
-                            color = TextSecondary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = if (activeJobs.isNotEmpty()) 8.dp else 0.dp),
-                            fontFamily = appFont,
-                        )
+                    idx++ // completed_downloads_header
+                    completedItems.forEach { item ->
+                        val lbl = FastScrollerLabels.formatMonthYearMs(item.dateModifiedMs)
+                            ?: FastScrollerLabels.firstLetter(item.title)
+                        if (lbl != null) labels[idx] = lbl
+                        idx++
                     }
-                    items(
-                        items = completedItems,
-                        key = { it.key },
-                        contentType = { if (it.isVideo) "dl_done_video" else "dl_done_audio" },
-                    ) { item ->
-                        CompletedDownloadCard(
-                            item = item,
-                            accent = accent,
-                            accentContainer = accentContainer,
-                            onClick = {
-                                if (item.isVideo) {
-                                    item.videoItem?.let(onPlayVideo)
-                                        ?: onShowMessage("File is no longer available on device.")
-                                } else {
-                                    item.audioItem?.let { onPlayAudio(it, allAudioForQueue) }
-                                        ?: onShowMessage("Audio file is no longer available on device.")
+                }
+                labels
+            }
+            XPlayFastScroller(
+                state = downloadsListState,
+                modifier = Modifier.weight(1f),
+                labelProvider = { firstIdx -> downloadLabelsByIndex[firstIdx] },
+            ) {
+                LazyColumn(
+                    state = downloadsListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (activeJobs.isNotEmpty()) {
+                        item(key = "active_downloads_header") {
+                            Text(
+                                text = "Active downloads",
+                                color = TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = appFont,
+                            )
+                        }
+                        items(
+                            items = activeJobs,
+                            key = { "act_${it.id}" },
+                            contentType = { if (it.status == YtDlpDownloadManager.STATUS_FAILED) "dl_failed" else "dl_active" },
+                        ) { job ->
+                            val live = liveStates[job.id]
+                            if (job.status == YtDlpDownloadManager.STATUS_FAILED) {
+                                val diagnosis = remember(
+                                    job.id,
+                                    job.errorMessage,
+                                    job.mediaType,
+                                    job.qualityLabel,
+                                    live?.fullError,
+                                    live?.recentLogs,
+                                    installedYtDlpVersion,
+                                ) {
+                                    YtDlpErrorAdvisor.diagnose(
+                                        fullError = live?.fullError ?: job.errorMessage,
+                                        recentLogs = live?.recentLogs.orEmpty(),
+                                        installedVersion = installedYtDlpVersion,
+                                        mediaType = job.mediaType,
+                                        qualityLabel = job.qualityLabel,
+                                    )
                                 }
-                            },
-                            onShare = {
-                                if (item.isVideo) {
-                                    item.videoItem?.let { shareVideo(context, it) }
-                                } else {
-                                    item.audioItem?.let { shareAudio(context, it) }
-                                }
-                            },
-                            onDeleteClick = { pendingDeleteTarget = item },
-                        )
+                                FailedDownloadCard(
+                                    job = job,
+                                    diagnosis = diagnosis,
+                                    isUpdatingEngine = live?.isUpdatingEngine == true,
+                                    updatingStatusText = live?.statusText?.takeIf { it.isNotBlank() } ?: "Updating yt-dlp…",
+                                    onOpenDetails = { logDialogJob = job },
+                                    onPrimaryAction = { onErrorFixAction(job, diagnosis.primaryAction) },
+                                    onDismissRemove = { onRemoveDownloadRecord(job.id) },
+                                )
+                            } else {
+                                ActiveDownloadCard(
+                                    job = job,
+                                    live = live,
+                                    accent = accent,
+                                    accentContainer = accentContainer,
+                                    onOpenLogs = { logDialogJob = job },
+                                    onCancel = { onCancelDownload(job.id) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (completedItems.isNotEmpty()) {
+                        item(key = "completed_downloads_header") {
+                            Text(
+                                text = "Completed",
+                                color = TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(top = if (activeJobs.isNotEmpty()) 8.dp else 0.dp),
+                                fontFamily = appFont,
+                            )
+                        }
+                        items(
+                            items = completedItems,
+                            key = { it.key },
+                            contentType = { if (it.isVideo) "dl_done_video" else "dl_done_audio" },
+                        ) { item ->
+                            CompletedDownloadCard(
+                                item = item,
+                                accent = accent,
+                                accentContainer = accentContainer,
+                                onClick = {
+                                    if (item.isVideo) {
+                                        item.videoItem?.let(onPlayVideo)
+                                            ?: onShowMessage("File is no longer available on device.")
+                                    } else {
+                                        item.audioItem?.let { onPlayAudio(it, allAudioForQueue) }
+                                            ?: onShowMessage("Audio file is no longer available on device.")
+                                    }
+                                },
+                                onShare = {
+                                    if (item.isVideo) {
+                                        item.videoItem?.let { shareVideo(context, it) }
+                                    } else {
+                                        item.audioItem?.let { shareAudio(context, it) }
+                                    }
+                                },
+                                onDeleteClick = { pendingDeleteTarget = item },
+                            )
+                        }
                     }
                 }
             }
@@ -1844,9 +1884,30 @@ fun FileTransferSubScreen(
     val selectedKeys = remember { mutableStateListOf<String>() }
 
     val allEntries = remember(scanState.allVideosRaw, scanState.allAudioRaw) {
-        scanState.allVideosRaw.map { TransferCandidate(it.mediaKey, it.title, it.contentUri, it.mimeType, true, it.formattedSize) } +
-            scanState.allAudioRaw.map { TransferCandidate(it.mediaKey, it.title, it.contentUri, it.mimeType, false, it.formattedSize) }
+        scanState.allVideosRaw.map {
+            TransferCandidate(
+                key = it.mediaKey,
+                title = it.title,
+                uri = it.contentUri,
+                mimeType = it.mimeType,
+                isVideo = true,
+                formattedSize = it.formattedSize,
+                dateModifiedSec = it.dateModifiedSec,
+            )
+        } + scanState.allAudioRaw.map {
+            TransferCandidate(
+                key = it.mediaKey,
+                title = it.title,
+                uri = it.contentUri,
+                mimeType = it.mimeType,
+                isVideo = false,
+                formattedSize = it.formattedSize,
+                dateModifiedSec = it.dateModifiedSec,
+                albumArtUri = if (it.albumId > 0L) "content://media/external/audio/albumart/${it.albumId}" else null,
+            )
+        }
     }
+    val transferListState = rememberLazyListState()
 
     MatteSubScreenScaffold(
         title = "File Transfer",
@@ -1860,37 +1921,87 @@ fun FileTransferSubScreen(
         },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
+            XPlayFastScroller(
+                state = transferListState,
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                labelProvider = { idx ->
+                    allEntries.getOrNull(idx)?.let {
+                        FastScrollerLabels.formatMonthYear(it.dateModifiedSec)
+                            ?: FastScrollerLabels.firstLetter(it.title)
+                    }
+                },
             ) {
-                if (allEntries.isEmpty()) {
-                    item { EmptyMatteState("No local media files available to share.") }
-                } else {
-                    items(allEntries, key = { it.key }) { item ->
-                        val checked = item.key in selectedKeys
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MatteSurface)
-                                .clickable {
-                                    if (checked) selectedKeys.remove(item.key) else selectedKeys.add(item.key)
+                LazyColumn(
+                    state = transferListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (allEntries.isEmpty()) {
+                        item { EmptyMatteState("No local media files available to share.") }
+                    } else {
+                        items(
+                            items = allEntries,
+                            key = { it.key },
+                            contentType = { if (it.isVideo) "transfer_video" else "transfer_audio" },
+                        ) { item ->
+                            val checked = item.key in selectedKeys
+                            val thumbModel = remember(item.isVideo, item.uri, item.albumArtUri) {
+                                val raw = if (item.isVideo) item.uri else item.albumArtUri
+                                raw?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MatteSurface)
+                                    .clickable {
+                                        if (checked) selectedKeys.remove(item.key) else selectedKeys.add(item.key)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (checked) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = if (checked) "Selected" else "Not selected",
+                                    tint = if (checked) accent else TextMuted,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF23252E)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.isVideo) Icons.Outlined.Videocam else Icons.Rounded.MusicNote,
+                                        contentDescription = null,
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    if (thumbModel != null) {
+                                        AsyncImage(
+                                            model = remember(thumbModel) {
+                                                ImageRequest.Builder(context)
+                                                    .data(thumbModel)
+                                                    .size(160)
+                                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                                    .crossfade(false)
+                                                    .build()
+                                            },
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (checked) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                contentDescription = null,
-                                tint = if (checked) accent else TextMuted,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.title, color = PrimaryWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${if (item.isVideo) "Video" else "Audio"} · ${item.formattedSize}", color = TextMuted, fontSize = 12.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.title, color = PrimaryWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${if (item.isVideo) "Video" else "Audio"} · ${item.formattedSize}", color = TextMuted, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -1961,6 +2072,8 @@ private data class TransferCandidate(
     val mimeType: String,
     val isVideo: Boolean,
     val formattedSize: String,
+    val dateModifiedSec: Long = 0L,
+    val albumArtUri: String? = null,
 )
 
 @Composable

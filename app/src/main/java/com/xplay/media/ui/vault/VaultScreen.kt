@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -85,6 +86,8 @@ import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.MediaFormatters
 import com.xplay.media.data.model.MediaKind
 import com.xplay.media.data.model.VideoItem
+import com.xplay.media.ui.components.FastScrollerLabels
+import com.xplay.media.ui.components.XPlayFastScroller
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
 import com.xplay.media.ui.theme.MatteHairline
@@ -404,18 +407,35 @@ fun VaultScreen(
                             }
                         }
                     } else {
-                        LazyColumn(
+                        val vaultListState = rememberLazyListState()
+                        XPlayFastScroller(
+                            state = vaultListState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            labelProvider = { idx ->
+                                displayedItems.getOrNull(idx)?.let {
+                                    FastScrollerLabels.formatMonthYearMs(it.lockedAtMs)
+                                        ?: FastScrollerLabels.firstLetter(it.originalDisplayName)
+                                }
+                            },
                         ) {
-                            items(displayedItems, key = { it.id }) { item ->
-                                VaultItemCard(
-                                    item = item,
-                                    onPlay = { onPlayVaultItem(item) },
-                                    onRestore = { onRestoreVaultItem(item) },
-                                    onDelete = { deleteCandidate = item },
-                                )
+                            LazyColumn(
+                                state = vaultListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(
+                                    items = displayedItems,
+                                    key = { it.id },
+                                    contentType = { if (it.mediaType == "VIDEO") "vault_video" else "vault_audio" },
+                                ) { item ->
+                                    VaultItemCard(
+                                        item = item,
+                                        onPlay = { onPlayVaultItem(item) },
+                                        onRestore = { onRestoreVaultItem(item) },
+                                        onDelete = { deleteCandidate = item },
+                                    )
+                                }
                             }
                         }
                     }

@@ -123,8 +123,10 @@ import com.xplay.media.data.model.VideoSortOrder
 import com.xplay.media.network.RemoteStreamRegistry
 import com.xplay.media.network.YtDlpManager
 import com.xplay.media.network.YtDlpMediaInfo
+import com.xplay.media.ui.components.FastScrollerLabels
 import com.xplay.media.ui.components.FolderMosaicThumbnail
 import com.xplay.media.ui.components.XPlayEaseOutStrong
+import com.xplay.media.ui.components.XPlayFastScroller
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
 import com.xplay.media.ui.downloader.M3Base
@@ -292,11 +294,86 @@ fun HomeScreen(
                 else -> {
                     val heroVideo = scanState.lastWatchedVideo ?: scanState.sortedVideos.firstOrNull()
                     val listState = rememberLazyListState()
-                    LazyColumn(
+                    val headerOffset = (if (heroVideo != null) 1 else 0) + 1
+                    val monthLabelsByIndex = remember(
+                        selectedTab,
+                        isGridLayout,
+                        gridRows,
+                        scanState.sortedVideoMonthGroups,
+                        scanState.videoFolders,
+                        openedFolderId,
+                        openedFolderVideos,
+                        openedPlaylistId,
+                        openedPlaylistVideos,
+                        playlists,
+                        headerOffset,
+                    ) {
+                        val labels = HashMap<Int, String>()
+                        var idx = headerOffset
+                        when (selectedTab) {
+                            HomeSubTab.VIDEO -> {
+                                if (isGridLayout) {
+                                    gridRows.forEach { row ->
+                                        val lbl = FastScrollerLabels.formatMonthYear(row.first().dateModifiedSec)
+                                            ?: FastScrollerLabels.firstLetter(row.first().title)
+                                        if (lbl != null) labels[idx] = lbl
+                                        idx++
+                                    }
+                                } else {
+                                    scanState.sortedVideoMonthGroups.forEach { group ->
+                                        labels[idx] = group.label
+                                        idx++
+                                        group.videos.forEach { video ->
+                                            val lbl = FastScrollerLabels.formatMonthYear(video.dateModifiedSec)
+                                                ?: group.label
+                                            labels[idx] = lbl
+                                            idx++
+                                        }
+                                    }
+                                }
+                            }
+                            HomeSubTab.FOLDER -> {
+                                if (openedFolderId != null) {
+                                    idx++ // drill header
+                                    openedFolderVideos.forEach { video ->
+                                        FastScrollerLabels.formatMonthYear(video.dateModifiedSec)?.let { labels[idx] = it }
+                                        idx++
+                                    }
+                                } else {
+                                    scanState.videoFolders.forEach { folder ->
+                                        FastScrollerLabels.firstLetter(folder.bucketName)?.let { labels[idx] = it }
+                                        idx++
+                                    }
+                                }
+                            }
+                            HomeSubTab.PLAYLIST -> {
+                                if (openedPlaylistId != null) {
+                                    idx++ // drill header
+                                    openedPlaylistVideos.forEach { video ->
+                                        FastScrollerLabels.formatMonthYear(video.dateModifiedSec)?.let { labels[idx] = it }
+                                        idx++
+                                    }
+                                } else {
+                                    idx++ // create row
+                                    playlists.forEach { pl ->
+                                        FastScrollerLabels.firstLetter(pl.playlist.name)?.let { labels[idx] = it }
+                                        idx++
+                                    }
+                                }
+                            }
+                        }
+                        labels
+                    }
+                    XPlayFastScroller(
                         state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
+                        labelProvider = { firstIdx -> monthLabelsByIndex[firstIdx] },
+                    ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 86.dp else 20.dp),
                     ) {
                         // Matte OLED Featured Hero Card (#141418, 16.dp radius, #1C1C22 border)
@@ -568,6 +645,7 @@ fun HomeScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1806,9 +1884,27 @@ internal fun HomeSearchOverlay(
         }
 
         val showUrlPreviewSection = state.fetchedInfo != null || state.isFetching || state.errorMessage != null
+        val searchListState = rememberLazyListState()
 
-        LazyColumn(
+        XPlayFastScroller(
+            state = searchListState,
             modifier = Modifier.weight(1f),
+            labelProvider = { firstIdx ->
+                if (!showUrlPreviewSection && state.query.isNotBlank() && !isUrlInput && localMatches.isNotEmpty()) {
+                    // Offset: 0 = search_action_chips, 1 = local_videos_header, 2+ = localMatches
+                    val dataIdx = (firstIdx - 2).coerceAtLeast(0)
+                    localMatches.getOrNull(dataIdx)?.let {
+                        FastScrollerLabels.formatMonthYear(it.dateModifiedSec)
+                            ?: FastScrollerLabels.firstLetter(it.title)
+                    }
+                } else {
+                    null
+                }
+            },
+        ) {
+        LazyColumn(
+            state = searchListState,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -2305,6 +2401,7 @@ internal fun HomeSearchOverlay(
                     }
                 }
             }
+        }
         }
     }
 }

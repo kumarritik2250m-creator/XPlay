@@ -120,9 +120,11 @@ import com.xplay.media.playback.AudioPlaybackUiState
 import com.xplay.media.playback.SleepTimerOption
 import com.xplay.media.playback.SleepTimerState
 import com.xplay.media.ui.components.AnimatedEqualizerBars
+import com.xplay.media.ui.components.FastScrollerLabels
 import com.xplay.media.ui.components.GlassBadge
 import com.xplay.media.ui.components.GlassCircleButton
 import com.xplay.media.ui.components.XPlayEaseOutStrong
+import com.xplay.media.ui.components.XPlayFastScroller
 import com.xplay.media.ui.components.XPlayWordmark
 import com.xplay.media.ui.components.pressScale
 import com.xplay.media.ui.theme.BorderGlass
@@ -313,6 +315,46 @@ fun MusicScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
+            val heroOffset = (if (featuredTrack != null) 1 else 0) + 1
+            XPlayFastScroller(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                labelProvider = { firstIdx ->
+                    val dataIdx = (firstIdx - heroOffset).coerceAtLeast(0)
+                    when (selectedTab) {
+                        MusicSubTab.TRACKS -> folderFilteredTracks.getOrNull(dataIdx)?.let {
+                            FastScrollerLabels.formatMonthYear(it.dateModifiedSec)
+                                ?: FastScrollerLabels.firstLetter(it.title)
+                        }
+                        MusicSubTab.ARTISTS -> {
+                            val opened = artistGroups.firstOrNull { it.name == openedArtistName }
+                            if (opened != null) {
+                                opened.tracks.getOrNull((dataIdx - 1).coerceAtLeast(0))?.let {
+                                    FastScrollerLabels.formatMonthYear(it.dateModifiedSec)
+                                        ?: FastScrollerLabels.firstLetter(it.title)
+                                }
+                            } else {
+                                artistGroups.getOrNull(dataIdx)?.let {
+                                    FastScrollerLabels.firstLetter(it.name)
+                                }
+                            }
+                        }
+                        MusicSubTab.ALBUMS -> {
+                            val opened = albumGroups.firstOrNull { "${it.albumId}_${it.name}" == openedAlbumKey }
+                            if (opened != null) {
+                                opened.tracks.getOrNull((dataIdx - 1).coerceAtLeast(0))?.let {
+                                    FastScrollerLabels.formatMonthYear(it.dateModifiedSec)
+                                        ?: FastScrollerLabels.firstLetter(it.title)
+                                }
+                            } else {
+                                albumGroups.getOrNull(dataIdx)?.let {
+                                    FastScrollerLabels.firstLetter(it.name)
+                                }
+                            }
+                        }
+                    }
+                },
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -530,6 +572,7 @@ fun MusicScreen(
                         }
                     }
                 }
+            }
             }
         }
 
@@ -1872,28 +1915,45 @@ private fun MusicSearchOverlay(
             )
         }
 
-        LazyColumn(
+        val searchListState = rememberLazyListState()
+        XPlayFastScroller(
+            state = searchListState,
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
-        ) {
-            if (matching.isEmpty()) {
-                item {
-                    EmptyMusicBanner(
-                        title = "No matching tracks",
-                        subtitle = "Try another title, artist, album, or folder name.",
-                    )
+            labelProvider = { idx ->
+                matching.getOrNull(idx)?.let {
+                    FastScrollerLabels.formatMonthYear(it.dateModifiedSec)
+                        ?: FastScrollerLabels.firstLetter(it.title)
                 }
-            } else {
-                items(matching, key = { it.mediaKey }) { track ->
-                    val isCurrent = activeMediaId == track.mediaKey
-                    MusicTrackRow(
-                        track = track,
-                        isActive = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        onClick = { onPlayTrack(track, matching) },
-                        onMoreClick = { onMoreClick(track) },
-                    )
+            },
+        ) {
+            LazyColumn(
+                state = searchListState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                if (matching.isEmpty()) {
+                    item {
+                        EmptyMusicBanner(
+                            title = "No matching tracks",
+                            subtitle = "Try another title, artist, album, or folder name.",
+                        )
+                    }
+                } else {
+                    items(
+                        items = matching,
+                        key = { it.mediaKey },
+                        contentType = { "music_track_row" },
+                    ) { track ->
+                        val isCurrent = activeMediaId == track.mediaKey
+                        MusicTrackRow(
+                            track = track,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            onClick = { onPlayTrack(track, matching) },
+                            onMoreClick = { onMoreClick(track) },
+                        )
+                    }
                 }
             }
         }
