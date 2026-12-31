@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -123,14 +124,47 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 (function() {
   var styleId = '__xplay_yt_ui_style';
   var pipStyleId = '__xplay_yt_pip_style';
+  var lastStyleKey = '';
 
-  function isShorts() {
-    return (location.pathname || '').indexOf('/shorts/') === 0;
+  function isWatchPage() {
+    var p = (location.pathname || '').toLowerCase();
+    return p === '/watch' || p.indexOf('/watch/') === 0;
   }
 
-  function injectBaseStyles() {
+  function isFullscreenActive() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function resetPlayerInlineStyles() {
+    var els = document.querySelectorAll('#player-container-id, .player-container, .player-size, #movie_player, .html5-video-player, .html5-video-container, video.html5-main-video');
+    for (var i = 0; i < els.length; i++) {
+      var st = els[i].style;
+      if (!st) continue;
+      st.removeProperty('height');
+      st.removeProperty('min-height');
+      st.removeProperty('max-height');
+      st.removeProperty('width');
+      st.removeProperty('top');
+      st.removeProperty('left');
+      st.removeProperty('padding-top');
+      st.removeProperty('padding-bottom');
+    }
+  }
+
+  function dispatchResizeSoon() {
+    try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+    setTimeout(function() {
+      try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+    }, 120);
+  }
+
+  function injectBaseStyles(force) {
     if (!document.head) return;
+    var applyWatchFix = isWatchPage() && !isFullscreenActive() && !window.__xplayPipActive;
+    var key = applyWatchFix ? 'watch' : 'other';
     var s = document.getElementById(styleId);
+    if (!force && s && lastStyleKey === key) return;
+    lastStyleKey = key;
     if (!s) {
       s = document.createElement('style');
       s.id = styleId;
@@ -166,13 +200,10 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       '[class*="app-upsell"]'
     ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;width:0!important;margin:0!important;padding:0!important;pointer-events:none!important;}';
 
-    var playerFixCss = isShorts() ? '' : [
-      '.player-container,#player-container-id,#player,.player-container.sticky-player,ytm-watch .player-container{position:relative!important;top:0!important;left:0!important;width:100vw!important;max-width:100%!important;height:auto!important;aspect-ratio:16/9!important;overflow:hidden!important;transform:none!important;z-index:2!important;}',
-      '#movie_player,.html5-video-player,.html5-video-container{width:100%!important;max-width:100%!important;height:100%!important;max-height:100%!important;}',
-      '#player video,.player-container video,.html5-main-video{width:100vw!important;max-width:100%!important;height:100%!important;min-height:0!important;aspect-ratio:16/9!important;object-fit:contain!important;left:0!important;top:0!important;}',
-      'ytm-watch .watch-below-the-player,ytm-single-column-watch-next-results-renderer,.related-chips-slot-wrapper,ytm-slim-video-metadata-section-renderer{position:relative!important;top:0!important;margin-top:0!important;padding-top:0!important;}',
-      'ytm-app.sticky-player,ytm-app{padding-top:0!important;}'
-    ].join('\n');
+    var playerFixCss = applyWatchFix ? [
+      '#player-container-id, .player-size { aspect-ratio: 16 / 9 !important; width: 100% !important; max-width: 100% !important; height: auto !important; min-height: 0 !important; max-height: 56.25vw !important; padding-top: 0 !important; padding-bottom: 0 !important; overflow: hidden !important; }',
+      '#player-container-id .html5-video-player, #player-container-id .html5-video-container, #player-container-id video.html5-main-video, .player-size .html5-video-player, .player-size .html5-video-container, .player-size video.html5-main-video { width: 100% !important; height: 100% !important; top: 0 !important; left: 0 !important; object-fit: contain !important; }'
+    ].join('\n') : '';
 
     var nextText = adAndPromoCss + '\n' + playerFixCss;
     if (s.textContent !== nextText) {
@@ -182,9 +213,13 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   window.__xplaySetPip = function(enabled) {
     if (!document.head) return;
+    window.__xplayPipActive = !!enabled;
     var existing = document.getElementById(pipStyleId);
     if (!enabled) {
       if (existing) existing.remove();
+      resetPlayerInlineStyles();
+      injectBaseStyles(true);
+      dispatchResizeSoon();
       return;
     }
     if (!existing) {
@@ -198,13 +233,15 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       '#player-container-id,#player,.player-container,#movie_player,.html5-video-player,.html5-video-container{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:999999!important;background:#000!important;}',
       'video,.html5-main-video{width:100vw!important;height:100vh!important;object-fit:contain!important;top:0!important;left:0!important;}'
     ].join('\n');
+    injectBaseStyles(true);
   };
 
   if (window.__xplayAdCleanerInstalled) {
-    injectBaseStyles();
+    injectBaseStyles(true);
     return;
   }
   window.__xplayAdCleanerInstalled = true;
+  window.__xplayPipActive = false;
 
   var prevMuted = null;
   var speedingAd = false;
@@ -221,7 +258,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   }
 
   function sweepAdsAndUi() {
-    injectBaseStyles();
+    injectBaseStyles(false);
     hideOpenAppButtonsByText();
 
     var skipSelectors = [
@@ -263,10 +300,38 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     }
   }
 
+  function onFullscreenChange() {
+    if (!isFullscreenActive() && !window.__xplayPipActive) {
+      resetPlayerInlineStyles();
+    }
+    injectBaseStyles(true);
+    dispatchResizeSoon();
+  }
+
+  document.addEventListener('fullscreenchange', onFullscreenChange, { passive: true });
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange, { passive: true });
+
+  window.addEventListener('yt-navigate-finish', function() {
+    if (!isFullscreenActive() && !window.__xplayPipActive) {
+      resetPlayerInlineStyles();
+    }
+    injectBaseStyles(true);
+    dispatchResizeSoon();
+  }, { passive: true });
+
+  var moTimer = null;
+  function scheduleSweep() {
+    if (moTimer) return;
+    moTimer = setTimeout(function() {
+      moTimer = null;
+      sweepAdsAndUi();
+    }, 180);
+  }
+
   sweepAdsAndUi();
   setInterval(sweepAdsAndUi, 250);
   if (document.documentElement) {
-    new MutationObserver(sweepAdsAndUi).observe(document.documentElement, { childList: true, subtree: true });
+    new MutationObserver(scheduleSweep).observe(document.documentElement, { childList: true, subtree: true });
   }
 })();
 """
@@ -550,7 +615,7 @@ private class XPlayWebJsBridge(
  * with Material 3 pill toolbar, YouTube-scoped ad filtering, background audio playback,
  * PiP mini-player, and a debounced auto-hiding Download pill on playable video/post URLs.
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 internal fun InAppBrowserOverlay(
     initialUrl: String,
@@ -583,11 +648,13 @@ internal fun InAppBrowserOverlay(
     ) { }
 
     fun onScrollDirectionEvent(scrollingDown: Boolean) {
-        scrollSettleJob?.cancel()
         if (!scrollingDown) {
-            isScrollingDown = false
+            scrollSettleJob?.cancel()
+            scrollSettleJob = null
+            if (isScrollingDown) isScrollingDown = false
         } else {
-            isScrollingDown = true
+            if (!isScrollingDown) isScrollingDown = true
+            scrollSettleJob?.cancel()
             scrollSettleJob = scope.launch {
                 delay(420L)
                 isScrollingDown = false
@@ -682,6 +749,7 @@ internal fun InAppBrowserOverlay(
             webViewRef?.let { wv ->
                 WebMediaBridge.detach(wv)
                 runCatching {
+                    wv.setOnTouchListener(null)
                     wv.onScrollDirectionChanged = null
                     wv.keepPlayingInBackground = false
                     wv.stopLoading()
@@ -905,34 +973,53 @@ internal fun InAppBrowserOverlay(
                 }
             }
 
-            AndroidView(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                factory = { ctx ->
-                    BackgroundAudioWebView(ctx).apply {
-                        keepPlayingInBackground = isYouTubeUrl(initialUrl)
-                        onScrollDirectionChanged = { scrollingDown ->
-                            onScrollDirectionEvent(scrollingDown)
-                        }
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.loadsImagesAutomatically = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.setSupportMultipleWindows(false)
-                        settings.javaScriptCanOpenWindowsAutomatically = false
-                        // Clean Android Mobile Chrome User-Agent (strip "; wv") for YouTube, Facebook & Instagram
-                        val defaultUa = settings.userAgentString.orEmpty()
-                        settings.userAgentString = if (defaultUa.contains("Mobile", ignoreCase = true)) {
-                            defaultUa.replace("; wv", "")
-                        } else {
-                            "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                        }
-                        setInitialScale(0)
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        BackgroundAudioWebView(ctx).apply {
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                            isVerticalScrollBarEnabled = true
+                            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                            isNestedScrollingEnabled = true
+                            setOnTouchListener { v, event ->
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN,
+                                    MotionEvent.ACTION_MOVE,
+                                    -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    MotionEvent.ACTION_UP,
+                                    MotionEvent.ACTION_CANCEL,
+                                    -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+                                false
+                            }
+                            keepPlayingInBackground = isYouTubeUrl(initialUrl)
+                            onScrollDirectionChanged = { scrollingDown ->
+                                onScrollDirectionEvent(scrollingDown)
+                            }
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.loadsImagesAutomatically = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.textZoom = 100
+                            settings.setSupportMultipleWindows(false)
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            // Clean Android Mobile Chrome User-Agent (strip "; wv") for YouTube, Facebook & Instagram
+                            val defaultUa = settings.userAgentString.orEmpty()
+                            settings.userAgentString = if (defaultUa.contains("Mobile", ignoreCase = true)) {
+                                defaultUa.replace("; wv", "")
+                            } else {
+                                "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                            }
+                            setInitialScale(0)
 
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.setAcceptCookie(true)
@@ -1052,7 +1139,8 @@ internal fun InAppBrowserOverlay(
                         loadUrl(initialUrl)
                     }
                 },
-            )
+                )
+            }
         }
 
         // Compact floating red Download pill (ONLY on playable video/post pages, sits above YT bottom bar & Next bar)
