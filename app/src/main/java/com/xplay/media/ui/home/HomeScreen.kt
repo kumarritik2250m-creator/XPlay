@@ -1636,6 +1636,7 @@ internal fun HomeSearchOverlay(
     onPlayRemoteStream: (VideoItem) -> Unit,
     onOpenDownloadSheet: (YtDlpMediaInfo) -> Unit,
     onShowMessage: (String) -> Unit,
+    isInPipMode: Boolean = false,
 ) {
     BackHandler(onBack = onDismiss)
     val context = LocalContext.current
@@ -1675,6 +1676,7 @@ internal fun HomeSearchOverlay(
     if (openBrowserUrl != null) {
         InAppBrowserOverlay(
             initialUrl = openBrowserUrl,
+            isInPipMode = isInPipMode,
             onDismiss = { activeBrowserUrl = null },
             onDownloadUrl = { grabbedUrl ->
                 activeBrowserUrl = null

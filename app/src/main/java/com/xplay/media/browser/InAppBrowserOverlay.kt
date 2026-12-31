@@ -20,13 +20,15 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,8 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +70,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.TextMuted
@@ -92,17 +95,24 @@ private val AD_BLOCK_URL_SUBSTRINGS = listOf(
     "youtube.com/api/stats/ads",
 )
 
-private const val YOUTUBE_AD_CLEANER_JS = """
+private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 (function() {
-  if (window.__xplayAdCleanerInstalled) return;
-  window.__xplayAdCleanerInstalled = true;
+  var styleId = '__xplay_yt_ui_style';
+  var pipStyleId = '__xplay_yt_pip_style';
 
-  var styleId = '__xplay_yt_ad_style';
-  function injectStyle() {
-    if (document.getElementById(styleId) || !document.head) return;
-    var s = document.createElement('style');
-    s.id = styleId;
-    s.textContent = [
+  function isShorts() {
+    return (location.pathname || '').indexOf('/shorts/') === 0;
+  }
+
+  function injectBaseStyles() {
+    if (!document.head) return;
+    var s = document.getElementById(styleId);
+    if (!s) {
+      s = document.createElement('style');
+      s.id = styleId;
+      document.head.appendChild(s);
+    }
+    var adAndPromoCss = [
       'ytm-promoted-sparkles-web-renderer',
       'ytm-promoted-video-renderer',
       'ytm-ad-slot-renderer',
@@ -113,16 +123,83 @@ private const val YOUTUBE_AD_CLEANER_JS = """
       '.ytp-ad-overlay-container',
       '.ytp-ad-message-container',
       '.video-ads',
-      '#masthead-ad'
-    ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;}';
-    document.head.appendChild(s);
+      '#masthead-ad',
+      'ytm-mobile-topbar-renderer .open-app-button',
+      'ytm-mobile-topbar-renderer a[href*="vnd.youtube"]',
+      'ytm-mobile-topbar-renderer a[href*="play.google.com"]',
+      'ytm-mobile-topbar-renderer [aria-label*="Open App" i]',
+      'ytm-mobile-topbar-renderer [aria-label*="Open in app" i]',
+      'button[aria-label*="Open App" i]',
+      'button[aria-label*="Open in app" i]',
+      'ytm-upsell-dialog-renderer',
+      'ytm-app-banner-renderer',
+      'ytm-promo-banner-renderer',
+      'ytm-mealbar-promo-renderer',
+      'ytm-open-in-app-banner-renderer',
+      '.open-in-app-banner',
+      '.ytm-autonav-bar-open-app',
+      '[class*="open-app"]',
+      '[class*="app-upsell"]'
+    ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;width:0!important;margin:0!important;padding:0!important;pointer-events:none!important;}';
+
+    var playerFixCss = isShorts() ? '' : [
+      '.player-container,#player-container-id,#player,.player-container.sticky-player,ytm-watch .player-container{position:relative!important;top:0!important;left:0!important;width:100vw!important;max-width:100%!important;height:auto!important;aspect-ratio:16/9!important;overflow:hidden!important;transform:none!important;z-index:2!important;}',
+      '#movie_player,.html5-video-player,.html5-video-container{width:100%!important;max-width:100%!important;height:100%!important;max-height:100%!important;}',
+      '#player video,.player-container video,.html5-main-video{width:100vw!important;max-width:100%!important;height:100%!important;min-height:0!important;aspect-ratio:16/9!important;object-fit:contain!important;left:0!important;top:0!important;}',
+      'ytm-watch .watch-below-the-player,ytm-single-column-watch-next-results-renderer,.related-chips-slot-wrapper,ytm-slim-video-metadata-section-renderer{position:relative!important;top:0!important;margin-top:0!important;padding-top:0!important;}',
+      'ytm-app.sticky-player,ytm-app{padding-top:0!important;}'
+    ].join('\n');
+
+    var nextText = adAndPromoCss + '\n' + playerFixCss;
+    if (s.textContent !== nextText) {
+      s.textContent = nextText;
+    }
   }
+
+  window.__xplaySetPip = function(enabled) {
+    if (!document.head) return;
+    var existing = document.getElementById(pipStyleId);
+    if (!enabled) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (!existing) {
+      existing = document.createElement('style');
+      existing.id = pipStyleId;
+      document.head.appendChild(existing);
+    }
+    existing.textContent = [
+      'html,body{overflow:hidden!important;background:#000!important;margin:0!important;padding:0!important;}',
+      'ytm-mobile-topbar-renderer,ytm-pivot-bar-renderer,.watch-below-the-player,ytm-single-column-watch-next-results-renderer{display:none!important;}',
+      '#player-container-id,#player,.player-container,#movie_player,.html5-video-player,.html5-video-container{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:999999!important;background:#000!important;}',
+      'video,.html5-main-video{width:100vw!important;height:100vh!important;object-fit:contain!important;top:0!important;left:0!important;}'
+    ].join('\n');
+  };
+
+  if (window.__xplayAdCleanerInstalled) {
+    injectBaseStyles();
+    return;
+  }
+  window.__xplayAdCleanerInstalled = true;
 
   var prevMuted = null;
   var speedingAd = false;
 
-  function sweepAds() {
-    injectStyle();
+  function hideOpenAppButtonsByText() {
+    var nodes = document.querySelectorAll('ytm-mobile-topbar-renderer a, ytm-mobile-topbar-renderer button, ytm-banner-promo-renderer, ytm-upsell-dialog-renderer');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var txt = (el.textContent || '').trim().toLowerCase();
+      if (txt === 'open app' || txt === 'open in app' || txt === 'get the app' || txt === 'use app') {
+        el.style.setProperty('display', 'none', 'important');
+      }
+    }
+  }
+
+  function sweepAdsAndUi() {
+    injectBaseStyles();
+    hideOpenAppButtonsByText();
+
     var skipSelectors = [
       '.ytp-ad-skip-button',
       '.ytp-ad-skip-button-modern',
@@ -156,10 +233,10 @@ private const val YOUTUBE_AD_CLEANER_JS = """
     }
   }
 
-  sweepAds();
-  setInterval(sweepAds, 500);
+  sweepAdsAndUi();
+  setInterval(sweepAdsAndUi, 500);
   if (document.documentElement) {
-    new MutationObserver(sweepAds).observe(document.documentElement, { childList: true, subtree: true });
+    new MutationObserver(sweepAdsAndUi).observe(document.documentElement, { childList: true, subtree: true });
   }
 })();
 """
@@ -183,11 +260,55 @@ private const val YOUTUBE_BG_PLAY_JS = """
   document.addEventListener('webkitvisibilitychange', blockEvent, true);
   window.addEventListener('pagehide', blockEvent, true);
 
-  function notify(playing) {
+  function readTitle() {
+    var selectors = [
+      'ytm-slim-video-information-renderer h2',
+      'h2.slim-video-information-title',
+      '.slim-video-metadata-title',
+      'ytm-video-description-header-renderer h2'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var el = document.querySelector(selectors[i]);
+      if (el && el.textContent && el.textContent.trim()) {
+        return el.textContent.trim();
+      }
+    }
+    var docTitle = (document.title || 'YouTube').replace(/\s*-\s*YouTube$/i, '').trim();
+    return docTitle || 'YouTube';
+  }
+
+  function readChannel() {
+    var selectors = [
+      'ytm-slim-owner-renderer .slim-owner-channel-name',
+      '.slim-owner-channel-name',
+      '.reel-player-header-renderer .channel-name',
+      'ytm-slim-owner-renderer a'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var el = document.querySelector(selectors[i]);
+      if (el && el.textContent && el.textContent.trim()) {
+        return el.textContent.trim().split('\n')[0].trim();
+      }
+    }
+    return 'YouTube';
+  }
+
+  var lastTimeUpdatePush = 0;
+  function pushMeta(video, force) {
     try {
-      if (window.XPlayBridge && window.XPlayBridge.onPlaybackChanged) {
-        var title = (document.title || 'YouTube').replace(/\s*-\s*YouTube$/i, '').trim();
-        window.XPlayBridge.onPlaybackChanged(!!playing, title || 'YouTube');
+      if (!window.XPlayBridge) return;
+      var now = Date.now();
+      if (!force && now - lastTimeUpdatePush < 1000) return;
+      lastTimeUpdatePush = now;
+      var playing = !!(video && !video.paused && !video.ended);
+      var dur = (video && isFinite(video.duration) && video.duration > 0) ? Math.round(video.duration * 1000) : 0;
+      var pos = (video && isFinite(video.currentTime) && video.currentTime >= 0) ? Math.round(video.currentTime * 1000) : 0;
+      var title = readTitle();
+      var channel = readChannel();
+      if (window.XPlayBridge.onMetadataChanged) {
+        window.XPlayBridge.onMetadataChanged(playing, title, channel, dur, pos);
+      } else if (window.XPlayBridge.onPlaybackChanged) {
+        window.XPlayBridge.onPlaybackChanged(playing, title);
       }
     } catch (e) {}
   }
@@ -195,10 +316,14 @@ private const val YOUTUBE_BG_PLAY_JS = """
   function hookVideo(v) {
     if (!v || v.__xplayHooked) return;
     v.__xplayHooked = true;
-    v.addEventListener('play', function() { notify(true); });
-    v.addEventListener('playing', function() { notify(true); });
-    v.addEventListener('pause', function() { notify(false); });
-    v.addEventListener('ended', function() { notify(false); });
+    v.addEventListener('play', function() { pushMeta(v, true); });
+    v.addEventListener('playing', function() { pushMeta(v, true); });
+    v.addEventListener('pause', function() { pushMeta(v, true); });
+    v.addEventListener('ended', function() { pushMeta(v, true); });
+    v.addEventListener('seeked', function() { pushMeta(v, true); });
+    v.addEventListener('loadedmetadata', function() { pushMeta(v, true); });
+    v.addEventListener('durationchange', function() { pushMeta(v, true); });
+    v.addEventListener('timeupdate', function() { pushMeta(v, false); });
   }
 
   function scanVideos() {
@@ -208,6 +333,38 @@ private const val YOUTUBE_BG_PLAY_JS = """
 
   scanVideos();
   setInterval(scanVideos, 1200);
+})();
+"""
+
+private const val SCROLL_WATCHER_JS = """
+(function() {
+  if (window.__xplayScrollWatcherInstalled) return;
+  window.__xplayScrollWatcherInstalled = true;
+  var lastY = window.scrollY || 0;
+  var lastReportedDown = false;
+  function handleScroll(y) {
+    var dy = y - lastY;
+    if (y < 40) {
+      if (lastReportedDown && window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
+        lastReportedDown = false;
+        window.XPlayBridge.onScrollDirection(false);
+      }
+    } else if (dy > 14 && !lastReportedDown) {
+      lastReportedDown = true;
+      if (window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
+        window.XPlayBridge.onScrollDirection(true);
+      }
+    } else if (dy < -10 && lastReportedDown) {
+      lastReportedDown = false;
+      if (window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
+        window.XPlayBridge.onScrollDirection(false);
+      }
+    }
+    lastY = y;
+  }
+  window.addEventListener('scroll', function() {
+    handleScroll(window.scrollY || document.documentElement.scrollTop || 0);
+  }, { passive: true, capture: true });
 })();
 """
 
@@ -233,11 +390,15 @@ private fun displayHost(url: String): String {
 
 /**
  * Custom WebView subclass that keeps Chromium media decoders alive when the
- * window becomes hidden (screen off / app minimized) while on YouTube.
+ * window becomes hidden (screen off / app minimized) while on YouTube, and
+ * notifies scroll direction so the compact Download pill can auto-hide cleanly.
  */
 private class BackgroundAudioWebView(context: Context) : WebView(context) {
     @Volatile
     var keepPlayingInBackground: Boolean = false
+
+    @Volatile
+    var onScrollDirectionChanged: ((isScrollingDown: Boolean) -> Unit)? = null
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (keepPlayingInBackground && visibility != View.VISIBLE) {
@@ -246,25 +407,60 @@ private class BackgroundAudioWebView(context: Context) : WebView(context) {
             super.onWindowVisibilityChanged(visibility)
         }
     }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        val dy = t - oldt
+        when {
+            t < 40 -> onScrollDirectionChanged?.invoke(false)
+            dy > 14 -> onScrollDirectionChanged?.invoke(true)
+            dy < -10 -> onScrollDirectionChanged?.invoke(false)
+        }
+    }
 }
 
 private class XPlayWebJsBridge(
     private val appContext: Context,
+    private val scrollDirectionListener: (Boolean) -> Unit,
 ) {
     @JavascriptInterface
     fun onPlaybackChanged(playing: Boolean, title: String?) {
         WebMediaBridge.onPlaybackEvent(appContext, playing, title)
     }
+
+    @JavascriptInterface
+    fun onMetadataChanged(
+        playing: Boolean,
+        title: String?,
+        channel: String?,
+        durationMs: Long,
+        positionMs: Long,
+    ) {
+        WebMediaBridge.onMetadataEvent(
+            context = appContext,
+            playing = playing,
+            title = title,
+            channel = channel,
+            durationMsValue = durationMs,
+            positionMsValue = positionMs,
+        )
+    }
+
+    @JavascriptInterface
+    fun onScrollDirection(isScrollingDown: Boolean) {
+        scrollDirectionListener(isScrollingDown)
+    }
 }
 
 /**
  * Full-screen in-app dark WebView overlay for Quick-Browse sites (YouTube, Facebook, Instagram)
- * with YouTube ad filtering, background YouTube audio playback, and a floating Download pill.
+ * with YouTube ad filtering, UI fixes, background audio playback, PiP mini-player, and auto-hiding Download pill.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun InAppBrowserOverlay(
     initialUrl: String,
+    isInPipMode: Boolean = false,
     onDismiss: () -> Unit,
     onDownloadUrl: (String) -> Unit,
 ) {
@@ -278,6 +474,7 @@ internal fun InAppBrowserOverlay(
     var pageTitle by remember(initialUrl) { mutableStateOf(displayHost(initialUrl)) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<BackgroundAudioWebView?>(null) }
+    var showDownloadPill by remember { mutableStateOf(true) }
 
     // Keep thread-safe copy of active page URL for shouldInterceptRequest (background thread)
     val pageUrlHolder = remember { arrayOf(initialUrl) }
@@ -286,6 +483,17 @@ internal fun InAppBrowserOverlay(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
+
+    val downloadPillAlpha by animateFloatAsState(
+        targetValue = if (!isInPipMode && showDownloadPill) 1f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "browserDownloadPillAlpha",
+    )
+    val downloadPillOffsetY by animateFloatAsState(
+        targetValue = if (!isInPipMode && showDownloadPill) 0f else 28f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "browserDownloadPillOffset",
+    )
 
     LaunchedEffect(isCurrentYouTube) {
         webViewRef?.keepPlayingInBackground = isCurrentYouTube
@@ -301,6 +509,15 @@ internal fun InAppBrowserOverlay(
         }
         if (!isCurrentYouTube) {
             WebMediaPlaybackService.stop(appContext)
+        }
+    }
+
+    LaunchedEffect(isInPipMode, isCurrentYouTube) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (isCurrentYouTube) {
+            wv.post {
+                wv.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip($isInPipMode);}", null)
+            }
         }
     }
 
@@ -332,8 +549,9 @@ internal fun InAppBrowserOverlay(
                     wv.onResume()
                     if (isYouTubeUrl(pageUrlHolder[0])) {
                         wv.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                        wv.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null)
+                        wv.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
                     }
+                    wv.evaluateJavascript(SCROLL_WATCHER_JS, null)
                 }
                 else -> Unit
             }
@@ -351,6 +569,7 @@ internal fun InAppBrowserOverlay(
             webViewRef?.let { wv ->
                 WebMediaBridge.detach(wv)
                 runCatching {
+                    wv.onScrollDirectionChanged = null
                     wv.keepPlayingInBackground = false
                     wv.stopLoading()
                     wv.loadUrl("about:blank")
@@ -366,93 +585,102 @@ internal fun InAppBrowserOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(BrowserBaseColor)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(if (isInPipMode) Color.Black else BrowserBaseColor)
+            .then(
+                if (isInPipMode) {
+                    Modifier
+                } else {
+                    Modifier
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                },
+            ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Compact Dark Matte Top Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .background(BrowserBarColor)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { handleBackOrClose() }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = PrimaryWhite,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Column(
+            if (!isInPipMode) {
+                // Compact Dark Matte Top Bar
+                Row(
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .background(BrowserBarColor)
                         .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = pageTitle.ifBlank { displayHost(currentUrl) },
-                        color = PrimaryWhite,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontFamily = appFont,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    IconButton(onClick = { handleBackOrClose() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
                     ) {
-                        if (isCurrentYouTube) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = "Ad blocking active",
-                                tint = BrowserShieldGreen,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
                         Text(
-                            text = displayHost(currentUrl),
-                            color = TextMuted,
-                            fontSize = 11.5.sp,
+                            text = pageTitle.ifBlank { displayHost(currentUrl) },
+                            color = PrimaryWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontFamily = appFont,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (isCurrentYouTube) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = "Ad blocking active",
+                                    tint = BrowserShieldGreen,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = displayHost(currentUrl),
+                                color = TextMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontFamily = appFont,
+                            )
+                        }
+                    }
+                    IconButton(onClick = { webViewRef?.reload() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reload page",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close browser",
+                            tint = PrimaryWhite,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
-                IconButton(onClick = { webViewRef?.reload() }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Reload page",
-                        tint = PrimaryWhite,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close browser",
-                        tint = PrimaryWhite,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
 
-            if (loadProgress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
-                    color = accent,
-                    trackColor = BrowserBarColor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                )
-            } else {
-                HorizontalDivider(thickness = 1.dp, color = MatteHairline)
+                if (loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
+                        color = accent,
+                        trackColor = BrowserBarColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                    )
+                } else {
+                    HorizontalDivider(thickness = 1.dp, color = MatteHairline)
+                }
             }
 
             AndroidView(
@@ -462,6 +690,9 @@ internal fun InAppBrowserOverlay(
                 factory = { ctx ->
                     BackgroundAudioWebView(ctx).apply {
                         keepPlayingInBackground = isYouTubeUrl(initialUrl)
+                        onScrollDirectionChanged = { scrollingDown ->
+                            showDownloadPill = !scrollingDown
+                        }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
@@ -471,12 +702,28 @@ internal fun InAppBrowserOverlay(
                         settings.loadWithOverviewMode = true
                         settings.setSupportMultipleWindows(false)
                         settings.javaScriptCanOpenWindowsAutomatically = false
+                        // Force clean mobile Chrome User-Agent so m.youtube.com serves full-width mobile player
+                        val defaultUa = settings.userAgentString.orEmpty()
+                        settings.userAgentString = if (defaultUa.contains("Mobile", ignoreCase = true)) {
+                            defaultUa.replace("; wv", "")
+                        } else {
+                            "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        }
+                        setInitialScale(0)
 
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.setAcceptCookie(true)
                         cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                        addJavascriptInterface(XPlayWebJsBridge(appContext), "XPlayBridge")
+                        addJavascriptInterface(
+                            XPlayWebJsBridge(
+                                appContext = appContext,
+                                scrollDirectionListener = { scrollingDown ->
+                                    post { showDownloadPill = !scrollingDown }
+                                },
+                            ),
+                            "XPlayBridge",
+                        )
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -488,7 +735,10 @@ internal fun InAppBrowserOverlay(
                                 if (!cleaned.isNullOrEmpty()) {
                                     pageTitle = cleaned
                                     if (isYouTubeUrl(pageUrlHolder[0])) {
-                                        val ytTitle = cleaned.replace(Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE), "").trim()
+                                        val ytTitle = cleaned.replace(
+                                            Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
+                                            "",
+                                        ).trim()
                                         WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
                                     }
                                 }
@@ -538,13 +788,15 @@ internal fun InAppBrowserOverlay(
                                 if (!url.isNullOrBlank()) {
                                     pageUrlHolder[0] = url
                                     currentUrl = url
+                                    showDownloadPill = true
                                     val yt = isYouTubeUrl(url)
                                     (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
                                     WebMediaBridge.updateYouTubeFlag(yt)
                                     if (yt && view != null) {
                                         view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null)
+                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
                                     }
+                                    view?.evaluateJavascript(SCROLL_WATCHER_JS, null)
                                 }
                             }
 
@@ -553,13 +805,15 @@ internal fun InAppBrowserOverlay(
                                 if (!url.isNullOrBlank()) {
                                     pageUrlHolder[0] = url
                                     currentUrl = url
+                                    showDownloadPill = true
                                     val yt = isYouTubeUrl(url)
                                     (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
                                     WebMediaBridge.updateYouTubeFlag(yt)
                                     if (yt && view != null) {
                                         view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null)
+                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
                                     }
+                                    view?.evaluateJavascript(SCROLL_WATCHER_JS, null)
                                 }
                             }
 
@@ -570,8 +824,9 @@ internal fun InAppBrowserOverlay(
                                     currentUrl = url
                                     if (isYouTubeUrl(url) && view != null) {
                                         view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_CLEANER_JS, null)
+                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
                                     }
+                                    view?.evaluateJavascript(SCROLL_WATCHER_JS, null)
                                 }
                             }
                         }
@@ -588,35 +843,41 @@ internal fun InAppBrowserOverlay(
             )
         }
 
-        // Floating bottom-right dark maroon/red Download pill button
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 20.dp)
-                .height(46.dp)
-                .clip(CircleShape)
-                .background(BrowserDownloadMaroon)
-                .clickable {
-                    val urlToDownload = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
-                    onDownloadUrl(urlToDownload)
-                }
-                .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Download,
-                contentDescription = "Download current video",
-                tint = PrimaryWhite,
-                modifier = Modifier.size(19.dp),
-            )
-            Text(
-                text = "Download",
-                color = PrimaryWhite,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = appFont,
-            )
+        // Compact floating bottom-right dark maroon/red Download pill (hidden in PiP & auto-hides on scroll down)
+        if (!isInPipMode && downloadPillAlpha > 0.01f) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 14.dp)
+                    .graphicsLayer {
+                        alpha = downloadPillAlpha
+                        translationY = downloadPillOffsetY
+                    }
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(BrowserDownloadMaroon)
+                    .clickable(enabled = showDownloadPill) {
+                        val urlToDownload = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                        onDownloadUrl(urlToDownload)
+                    }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "Download current video",
+                    tint = PrimaryWhite,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Download",
+                    color = PrimaryWhite,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = appFont,
+                )
+            }
         }
     }
 }
