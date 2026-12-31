@@ -2,9 +2,9 @@ name: Build Debug APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ debug-build ]
   pull_request:
-    branches: [ main ]
+    branches: [ debug-build ]
   workflow_dispatch:
 
 jobs:
