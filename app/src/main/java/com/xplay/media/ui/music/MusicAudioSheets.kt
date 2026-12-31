@@ -554,9 +554,14 @@ fun ExpandedNowPlayingSheet(
                             tint = TextMuted,
                             modifier = Modifier.size(52.dp),
                         )
-                        audioState.artworkUri?.let { art ->
+                        val artModel: Any? = remember(audioState.mediaUri, audioState.artworkUri) {
+                            audioState.mediaUri?.takeIf { it.isNotBlank() }?.let {
+                                com.xplay.media.ui.components.EmbeddedAudioArtRequest(it)
+                            } ?: audioState.artworkUri?.let { Uri.parse(it) }
+                        }
+                        if (artModel != null) {
                             AsyncImage(
-                                model = Uri.parse(art),
+                                model = artModel,
                                 contentDescription = audioState.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),

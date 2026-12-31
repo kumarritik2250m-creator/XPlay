@@ -41,6 +41,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
@@ -64,6 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +79,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.xplay.media.data.db.TrashItemEntity
 import com.xplay.media.data.db.UserPrefsEntity
 import com.xplay.media.data.db.VaultItemEntity
@@ -142,6 +146,7 @@ import com.xplay.media.ui.theme.XPlayThemeValues
 import com.xplay.media.ui.vault.VaultScreen
 import com.xplay.media.ui.vault.VaultUnlockMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -276,6 +281,21 @@ class MainActivity : FragmentActivity() {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+
+        // Keep API 31+ auto-enter PiP params strictly synced with active confirmed video playback
+        lifecycleScope.launch {
+            combine(
+                com.xplay.media.browser.WebMediaBridge.isBrowserActiveFlow,
+                com.xplay.media.browser.WebMediaBridge.isYouTubeActiveFlow,
+                com.xplay.media.browser.WebMediaBridge.isPlaying,
+            ) { browserActive, ytActive, webPlaying ->
+                browserActive && ytActive && webPlaying
+            }.collect { webCanPip ->
+                if (!hasActiveVideoPlayer) {
+                    updateActivityPipParams(16, 9, webCanPip)
+                }
+            }
+        }
 
         if (savedInstanceState == null) {
             handleIncomingViewIntent(intent)
@@ -420,7 +440,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
-        com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+        if (!isInPictureInPictureMode) {
+            com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+        }
     }
 
     override fun onResume() {
@@ -444,8 +466,7 @@ class MainActivity : FragmentActivity() {
             enterXPlayPipMode()
         } else if (
             !hasActiveVideoPlayer &&
-            com.xplay.media.browser.WebMediaBridge.isBrowserActive &&
-            com.xplay.media.browser.WebMediaBridge.isPlaying.value &&
+            com.xplay.media.browser.WebMediaBridge.canEnterPip() &&
             !isInPictureInPictureMode
         ) {
             enterBrowserPipMode()
@@ -457,6 +478,7 @@ class MainActivity : FragmentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        com.xplay.media.browser.WebMediaBridge.isInPipMode = isInPictureInPictureMode
         isInPipModeState.value = isInPictureInPictureMode
     }
 
@@ -468,6 +490,7 @@ class MainActivity : FragmentActivity() {
 
     private fun enterBrowserPipMode() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        if (!com.xplay.media.browser.WebMediaBridge.canEnterPip()) return
         runCatching {
             val params = buildPipParams(
                 width = 16,
@@ -498,9 +521,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun buildPipParams(width: Int, height: Int, isPlaying: Boolean): PictureInPictureParams {
-        val rawRatio = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 16f / 9f
-        val safeRatio = rawRatio.coerceIn(0.45f, 2.35f)
-        val rational = Rational((safeRatio * 1000).toInt(), 1000)
+        val browserCanPip = !hasActiveVideoPlayer && com.xplay.media.browser.WebMediaBridge.canEnterPip()
+        val nativeCanPip = hasActiveVideoPlayer && autoEnterPipEnabled && isPlaying
+        val rational = if (!hasActiveVideoPlayer) {
+            Rational(16, 9)
+        } else {
+            val rawRatio = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 16f / 9f
+            val safeRatio = rawRatio.coerceIn(0.45f, 2.35f)
+            Rational((safeRatio * 1000).toInt(), 1000)
+        }
 
         val immutableFlag = PendingIntent.FLAG_IMMUTABLE
         val rewIntent = PendingIntent.getBroadcast(
@@ -551,7 +580,7 @@ class MainActivity : FragmentActivity() {
             .setActions(actions)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(hasActiveVideoPlayer && autoEnterPipEnabled && isPlaying)
+            builder.setAutoEnterEnabled(nativeCanPip || browserCanPip)
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
@@ -1433,20 +1462,34 @@ private fun XPlayRootShell(
                     }
                 }
 
-                // Now-Playing Mini-Player Bar sitting 8.dp above the docked universal bottom bar
+                // Now-Playing Mini-Player Bar with opaque bottom backdrop down to the bottom navigation bar
                 AnimatedVisibility(
                     visible = showMiniPlayer,
                     enter = fadeIn(tween(140, easing = XPlayEaseOutStrong)),
                     exit = fadeOut(tween(100, easing = XPlayEaseOutStrong)),
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
-                    FloatingAudioMiniPlayer(
-                        audioStateFlow = audioController.state,
-                        onPrevious = { audioController.skipPrevious() },
-                        onTogglePlayPause = { audioController.togglePlayPause() },
-                        onNext = { audioController.skipNext() },
-                        onClickBar = { showNowPlayingSheet = true },
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.32f to canvas.copy(alpha = 0.92f),
+                                    0.55f to canvas,
+                                    1.0f to canvas,
+                                ),
+                            )
+                            .padding(top = 10.dp),
+                    ) {
+                        FloatingAudioMiniPlayer(
+                            audioStateFlow = audioController.state,
+                            onPrevious = { audioController.skipPrevious() },
+                            onTogglePlayPause = { audioController.togglePlayPause() },
+                            onNext = { audioController.skipNext() },
+                            onClickBar = { showNowPlayingSheet = true },
+                        )
+                    }
                 }
             }
         }

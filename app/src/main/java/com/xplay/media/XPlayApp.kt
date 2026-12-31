@@ -15,6 +15,7 @@ import com.xplay.media.network.YtDlpManager
 import com.xplay.media.playback.AudioEqualizerManager
 import com.xplay.media.playback.AudioExtractor
 import com.xplay.media.playback.AudioPlaybackController
+import com.xplay.media.ui.components.EmbeddedAudioArtFetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,6 +60,7 @@ class XPlayApp : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             .components {
                 add(VideoFrameDecoder.Factory())
+                add(EmbeddedAudioArtFetcher.Factory())
             }
             .memoryCache {
                 MemoryCache.Builder(this)

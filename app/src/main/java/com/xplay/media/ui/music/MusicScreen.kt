@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,9 +39,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -120,6 +123,7 @@ import com.xplay.media.playback.AudioPlaybackUiState
 import com.xplay.media.playback.SleepTimerOption
 import com.xplay.media.playback.SleepTimerState
 import com.xplay.media.ui.components.AnimatedEqualizerBars
+import com.xplay.media.ui.components.EmbeddedAudioArtRequest
 import com.xplay.media.ui.components.FastScrollerLabels
 import com.xplay.media.ui.components.GlassBadge
 import com.xplay.media.ui.components.GlassCircleButton
@@ -288,8 +292,8 @@ fun MusicScreen(
     val isFeaturedActive = featuredTrack != null && audioMeta.mediaId == featuredTrack.mediaKey
     val isFeaturedPlaying = isTabActive && isFeaturedActive && audioMeta.isPlaying
 
-    // Scroll clearance above the docked mini-player (Scaffold already clears bottom bar)
-    val bottomClearance = if (audioMeta.hasActiveItem) 84.dp else 20.dp
+    // Scroll clearance above the docked mini-player & bottom backdrop (Scaffold already clears bottom bar)
+    val bottomClearance = if (audioMeta.hasActiveItem) 96.dp else 20.dp
 
     BackHandler(enabled = isTabActive && !showSearchOverlay && (openedArtistName != null || openedAlbumKey != null)) {
         openedArtistName = null
@@ -498,7 +502,7 @@ fun MusicScreen(
                                     GroupBrowserRow(
                                         title = group.name,
                                         subtitle = "${group.tracks.size} $noun",
-                                        albumId = group.artworkAlbumId,
+                                        sampleTrackUri = group.tracks.firstOrNull()?.contentUri,
                                         fallbackIcon = Icons.Outlined.Person,
                                         onClick = { openedArtistName = group.name },
                                     )
@@ -563,7 +567,7 @@ fun MusicScreen(
                                     GroupBrowserRow(
                                         title = group.name,
                                         subtitle = "${group.artist} · ${group.tracks.size} $noun",
-                                        albumId = group.albumId,
+                                        sampleTrackUri = group.tracks.firstOrNull()?.contentUri,
                                         fallbackIcon = Icons.Outlined.Album,
                                         onClick = { openedAlbumKey = "${group.albumId}_${group.name}" },
                                     )
@@ -575,6 +579,15 @@ fun MusicScreen(
             }
             }
         }
+
+        // Pinned solid status-bar backdrop so scrolled tracks never bleed behind clock/battery icons
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsTopHeight(WindowInsets.statusBars)
+                .background(Color(0xFF0F0F0F))
+                .align(Alignment.TopCenter),
+        )
 
         // Instant local audio search overlay
         AnimatedVisibility(
@@ -643,8 +656,8 @@ private fun MusicHeroSection(
     onShuffleClick: () -> Unit,
     onEqualizerClick: () -> Unit,
 ) {
-    val artworkUri = remember(track.albumId) {
-        if (track.albumId > 0L) Uri.parse("content://media/external/audio/albumart/${track.albumId}") else null
+    val artRequest = remember(track.contentUri) {
+        if (track.contentUri.isNotBlank()) EmbeddedAudioArtRequest(track.contentUri) else null
     }
     val playInteraction = remember { MutableInteractionSource() }
 
@@ -695,14 +708,14 @@ private fun MusicHeroSection(
                 ),
         )
 
-        if (artworkUri != null) {
+        if (artRequest != null) {
             val ctx = LocalContext.current
-            val heroModel = remember(ctx, artworkUri) {
+            val heroModel = remember(ctx, artRequest) {
                 ImageRequest.Builder(ctx)
-                    .data(artworkUri)
+                    .data(artRequest)
                     .size(640, 400)
                     .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.DISABLED)
                     .crossfade(false)
                     .build()
             }
@@ -1136,8 +1149,8 @@ private fun MusicTrackRow(
     onMoreClick: () -> Unit,
 ) {
     val rowInteraction = remember { MutableInteractionSource() }
-    val artworkUri = remember(track.albumId) {
-        if (track.albumId > 0L) Uri.parse("content://media/external/audio/albumart/${track.albumId}") else null
+    val artRequest = remember(track.contentUri) {
+        if (track.contentUri.isNotBlank()) EmbeddedAudioArtRequest(track.contentUri) else null
     }
 
     Row(
@@ -1185,14 +1198,14 @@ private fun MusicTrackRow(
                 tint = TextMuted,
                 modifier = Modifier.size(20.dp),
             )
-            if (artworkUri != null) {
+            if (artRequest != null) {
                 val ctx = LocalContext.current
-                val artModel = remember(ctx, artworkUri) {
+                val artModel = remember(ctx, artRequest) {
                     ImageRequest.Builder(ctx)
-                        .data(artworkUri)
+                        .data(artRequest)
                         .size(138, 138)
                         .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.DISABLED)
                         .crossfade(false)
                         .build()
                 }
@@ -1241,13 +1254,13 @@ private fun MusicTrackRow(
 private fun GroupBrowserRow(
     title: String,
     subtitle: String,
-    albumId: Long,
+    sampleTrackUri: String?,
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val artworkUri = remember(albumId) {
-        if (albumId > 0L) Uri.parse("content://media/external/audio/albumart/$albumId") else null
+    val artRequest = remember(sampleTrackUri) {
+        sampleTrackUri?.takeIf { it.isNotBlank() }?.let { EmbeddedAudioArtRequest(it) }
     }
     Row(
         modifier = Modifier
@@ -1278,14 +1291,14 @@ private fun GroupBrowserRow(
                 tint = TextMuted,
                 modifier = Modifier.size(22.dp),
             )
-            if (artworkUri != null) {
+            if (artRequest != null) {
                 val ctx = LocalContext.current
-                val groupArtModel = remember(ctx, artworkUri) {
+                val groupArtModel = remember(ctx, artRequest) {
                     ImageRequest.Builder(ctx)
-                        .data(artworkUri)
+                        .data(artRequest)
                         .size(144, 144)
                         .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.DISABLED)
                         .crossfade(false)
                         .build()
                 }
@@ -1423,9 +1436,14 @@ fun FloatingAudioMiniPlayer(
                             tint = TextMuted,
                             modifier = Modifier.size(19.dp),
                         )
-                        audioState.artworkUri?.let { art ->
+                        val miniArtModel: Any? = remember(audioState.mediaUri, audioState.artworkUri) {
+                            audioState.mediaUri?.takeIf { it.isNotBlank() }?.let {
+                                EmbeddedAudioArtRequest(it)
+                            } ?: audioState.artworkUri?.let { Uri.parse(it) }
+                        }
+                        if (miniArtModel != null) {
                             AsyncImage(
-                                model = Uri.parse(art),
+                                model = miniArtModel,
                                 contentDescription = audioState.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),

@@ -1161,8 +1161,8 @@ private fun DetailAudioSection(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 previewTracks.forEach { track ->
-                    val artworkUri = remember(track.albumId) {
-                        if (track.albumId > 0L) Uri.parse("content://media/external/audio/albumart/${track.albumId}") else null
+                    val artRequest = remember(track.contentUri) {
+                        com.xplay.media.ui.components.EmbeddedAudioArtRequest(track.contentUri)
                     }
                     Row(
                         modifier = Modifier
@@ -1188,14 +1188,12 @@ private fun DetailAudioSection(
                                 tint = TextMuted,
                                 modifier = Modifier.size(18.dp),
                             )
-                            if (artworkUri != null) {
-                                AsyncImage(
-                                    model = artworkUri,
-                                    contentDescription = track.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                            AsyncImage(
+                                model = artRequest,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(

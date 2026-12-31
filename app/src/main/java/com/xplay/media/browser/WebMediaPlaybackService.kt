@@ -44,21 +44,39 @@ object WebMediaBridge {
     @Volatile
     var isAppInBackground: Boolean = false
 
+    @Volatile
+    var isInPipMode: Boolean = false
+
+    val isBrowserActiveFlow = MutableStateFlow(false)
+    val isYouTubeActiveFlow = MutableStateFlow(false)
     val isPlaying = MutableStateFlow(false)
     val currentTitle = MutableStateFlow("YouTube")
     val currentChannel = MutableStateFlow("YouTube")
     val durationMs = MutableStateFlow(0L)
     val positionMs = MutableStateFlow(0L)
 
+    fun canEnterPip(): Boolean = isBrowserActive && isYouTubeActive && isPlaying.value
+
     fun attach(webView: WebView, isYouTube: Boolean, onClose: () -> Unit) {
         webViewRef = WeakReference(webView)
         onCloseCallback = onClose
         isBrowserActive = true
         isYouTubeActive = isYouTube
+        isBrowserActiveFlow.value = true
+        isYouTubeActiveFlow.value = isYouTube
+        if (!isYouTube) {
+            isPlaying.value = false
+        }
     }
 
     fun updateYouTubeFlag(isYouTube: Boolean) {
         isYouTubeActive = isYouTube
+        isYouTubeActiveFlow.value = isYouTube
+        if (!isYouTube) {
+            isPlaying.value = false
+            durationMs.value = 0L
+            positionMs.value = 0L
+        }
     }
 
     fun detach(webView: WebView) {
@@ -67,6 +85,9 @@ object WebMediaBridge {
             onCloseCallback = null
             isBrowserActive = false
             isYouTubeActive = false
+            isInPipMode = false
+            isBrowserActiveFlow.value = false
+            isYouTubeActiveFlow.value = false
             isPlaying.value = false
             currentTitle.value = "YouTube"
             currentChannel.value = "YouTube"

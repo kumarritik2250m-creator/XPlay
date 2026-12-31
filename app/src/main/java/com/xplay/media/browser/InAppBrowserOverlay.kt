@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -18,6 +19,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -113,11 +115,19 @@ private val AD_BLOCK_URL_SUBSTRINGS = listOf(
 
 private val NEVER_BLOCK_HOSTS = listOf(
     "googlevideo.com",
+    "ytimg.com",
     "facebook.com",
     "fbcdn.net",
     "instagram.com",
     "cdninstagram.com",
     "fbsbx.com",
+)
+
+private val NEVER_BLOCK_URL_SUBSTRINGS = listOf(
+    "youtubei/v1/player",
+    "youtubei/v1/next",
+    "s/player/",
+    "base.js",
 )
 
 private const val YOUTUBE_AD_AND_UI_FIX_JS = """
@@ -201,8 +211,8 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;width:0!important;margin:0!important;padding:0!important;pointer-events:none!important;}';
 
     var playerFixCss = applyWatchFix ? [
-      '#player-container-id, .player-size { aspect-ratio: 16 / 9 !important; width: 100% !important; max-width: 100% !important; height: auto !important; min-height: 0 !important; max-height: 56.25vw !important; padding-top: 0 !important; padding-bottom: 0 !important; overflow: hidden !important; }',
-      '#player-container-id .html5-video-player, #player-container-id .html5-video-container, #player-container-id video.html5-main-video, .player-size .html5-video-player, .player-size .html5-video-container, .player-size video.html5-main-video { width: 100% !important; height: 100% !important; top: 0 !important; left: 0 !important; object-fit: contain !important; }'
+      '#player-container-id, .player-size { aspect-ratio: 16 / 9 !important; width: 100% !important; max-width: 100% !important; height: auto !important; padding-top: 0 !important; padding-bottom: 0 !important; overflow: hidden !important; background: #000 !important; }',
+      '#player-container-id .html5-video-player, #player-container-id .html5-video-container, #player-container-id video.html5-main-video, .player-size .html5-video-player, .player-size .html5-video-container, .player-size video.html5-main-video { width: 100% !important; height: 100% !important; top: 0 !important; left: 0 !important; object-fit: contain !important; visibility: visible !important; opacity: 1 !important; }'
     ].join('\n') : '';
 
     var nextText = adAndPromoCss + '\n' + playerFixCss;
@@ -230,8 +240,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     existing.textContent = [
       'html,body{overflow:hidden!important;background:#000!important;margin:0!important;padding:0!important;}',
       'ytm-mobile-topbar-renderer,ytm-pivot-bar-renderer,.watch-below-the-player,ytm-single-column-watch-next-results-renderer{display:none!important;}',
-      '#player-container-id,#player,.player-container,#movie_player,.html5-video-player,.html5-video-container{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:999999!important;background:#000!important;}',
-      'video,.html5-main-video{width:100vw!important;height:100vh!important;object-fit:contain!important;top:0!important;left:0!important;}'
+      'video,.html5-main-video{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:2147483647!important;background:#000!important;object-fit:contain!important;visibility:visible!important;opacity:1!important;}'
     ].join('\n');
     injectBaseStyles(true);
   };
@@ -261,42 +270,46 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     injectBaseStyles(false);
     hideOpenAppButtonsByText();
 
-    var skipSelectors = [
-      '.ytp-skip-ad-button',
-      '.ytp-ad-skip-button',
-      '.ytp-ad-skip-button-modern',
-      '.ytp-ad-overlay-close-button'
-    ];
-    for (var i = 0; i < skipSelectors.length; i++) {
-      var btn = document.querySelector(skipSelectors[i]);
-      if (btn && btn.offsetParent !== null) {
-        try { btn.click(); } catch (e) {}
-      }
-    }
-
-    var player = document.querySelector('#movie_player, .html5-video-player');
+    var isAd = document.querySelector('.ad-showing, .ad-interrupting') !== null;
     var video = document.querySelector('video');
-    var isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
-    if (video && isAd) {
-      if (!speedingAd) {
-        prevMuted = video.muted;
-        speedingAd = true;
+    if (isAd) {
+      var skipSelectors = [
+        '.ytp-skip-ad-button',
+        '.ytp-ad-skip-button',
+        '.ytp-ad-skip-button-modern',
+        '.ytp-ad-overlay-close-button'
+      ];
+      for (var i = 0; i < skipSelectors.length; i++) {
+        var btn = document.querySelector(skipSelectors[i]);
+        if (btn && btn.offsetParent !== null) {
+          try { btn.click(); } catch (e) {}
+        }
       }
-      video.muted = true;
-      if (isFinite(video.duration) && video.duration > 0) {
-        try {
-          if (video.currentTime < video.duration - 0.05) {
-            video.currentTime = video.duration;
-          }
-        } catch (e) {}
-      } else {
-        video.playbackRate = 16;
+      if (video) {
+        if (!speedingAd) {
+          prevMuted = video.muted;
+          speedingAd = true;
+        }
+        video.muted = true;
+        if (isFinite(video.duration) && video.duration > 0) {
+          try {
+            if (video.currentTime < video.duration - 0.05) {
+              video.currentTime = video.duration;
+            }
+          } catch (e) {}
+        } else {
+          video.playbackRate = 16;
+        }
       }
-    } else if (video && speedingAd) {
-      video.playbackRate = 1;
-      if (prevMuted !== null) video.muted = prevMuted;
-      prevMuted = null;
-      speedingAd = false;
+    } else if (video) {
+      if (speedingAd) {
+        video.playbackRate = 1;
+        if (prevMuted !== null) video.muted = prevMuted;
+        prevMuted = null;
+        speedingAd = false;
+      }
+      if (video.style.visibility === 'hidden') video.style.removeProperty('visibility');
+      if (video.style.opacity === '0') video.style.removeProperty('opacity');
     }
   }
 
@@ -395,7 +408,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
       var now = Date.now();
       if (!force && now - lastTimeUpdatePush < 1000) return;
       lastTimeUpdatePush = now;
-      var playing = !!(video && !video.paused && !video.ended);
+      var playing = !!(video && !video.paused && !video.ended && video.readyState >= 2);
       var dur = (video && isFinite(video.duration) && video.duration > 0) ? Math.round(video.duration * 1000) : 0;
       var pos = (video && isFinite(video.currentTime) && video.currentTime >= 0) ? Math.round(video.currentTime * 1000) : 0;
       var title = readTitle();
@@ -463,13 +476,17 @@ private const val SCROLL_WATCHER_JS = """
 })();
 """
 
-internal fun isYouTubeUrl(url: String?): Boolean {
-    if (url.isNullOrBlank()) return false
-    val host = runCatching { Uri.parse(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-    return host == "youtube.com" ||
-        host.endsWith(".youtube.com") ||
-        host == "youtu.be"
+private fun extractHost(url: String?): String {
+    if (url.isNullOrBlank()) return ""
+    return runCatching { Uri.parse(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
 }
+
+internal fun isYouTubeHost(host: String): Boolean {
+    val h = host.lowercase(Locale.US)
+    return h == "youtube.com" || h.endsWith(".youtube.com") || h == "youtu.be"
+}
+
+internal fun isYouTubeUrl(url: String?): Boolean = isYouTubeHost(extractHost(url))
 
 private fun isSocialHost(host: String): Boolean {
     return host == "facebook.com" || host.endsWith(".facebook.com") ||
@@ -485,11 +502,11 @@ private fun isBlockedYouTubeAdUrl(url: String): Boolean {
     val host = parsed.host.orEmpty()
     if (host.isEmpty()) return false
 
-    // Never block video/audio segments, core player API, or Facebook/Instagram resources
+    // Never block video/audio segments, thumbnails, core player API/JS, or Facebook/Instagram resources
     if (NEVER_BLOCK_HOSTS.any { domain -> host == domain || host.endsWith(".$domain") }) {
         return false
     }
-    if (lower.contains("youtubei/v1/player")) {
+    if (NEVER_BLOCK_URL_SUBSTRINGS.any { lower.contains(it) }) {
         return false
     }
     if (AD_BLOCK_URL_SUBSTRINGS.any { lower.contains(it) }) {
@@ -553,13 +570,26 @@ private fun isHttpsUrl(url: String): Boolean {
  */
 private class BackgroundAudioWebView(context: Context) : WebView(context) {
     @Volatile
+    var currentMainHost: String = ""
+
+    @Volatile
     var keepPlayingInBackground: Boolean = false
 
     @Volatile
     var onScrollDirectionChanged: ((isScrollingDown: Boolean) -> Unit)? = null
 
+    override fun loadUrl(url: String) {
+        currentMainHost = extractHost(url)
+        super.loadUrl(url)
+    }
+
+    override fun loadUrl(url: String, additionalHttpHeaders: MutableMap<String, String>) {
+        currentMainHost = extractHost(url)
+        super.loadUrl(url, additionalHttpHeaders)
+    }
+
     override fun onWindowVisibilityChanged(visibility: Int) {
-        if (keepPlayingInBackground && visibility != View.VISIBLE) {
+        if ((keepPlayingInBackground || WebMediaBridge.isInPipMode) && visibility != View.VISIBLE) {
             super.onWindowVisibilityChanged(View.VISIBLE)
         } else {
             super.onWindowVisibilityChanged(visibility)
@@ -636,9 +666,9 @@ internal fun InAppBrowserOverlay(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var isScrollingDown by remember { mutableStateOf(false) }
     var scrollSettleJob by remember { mutableStateOf<Job?>(null) }
+    var customVideoView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    // Keep thread-safe copy of active page URL for shouldInterceptRequest (background thread)
-    val pageUrlHolder = remember { arrayOf(initialUrl) }
     val isCurrentYouTube = remember(currentUrl) { isYouTubeUrl(currentUrl) }
     val isDownloadable = remember(currentUrl) { isDownloadableMediaUrl(currentUrl) }
     val isLoading = loadProgress in 1..99
@@ -662,7 +692,7 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    val showDownloadPill = !isInPipMode && isDownloadable && !isScrollingDown
+    val showDownloadPill = !isInPipMode && customVideoView == null && isDownloadable && !isScrollingDown
     val downloadPillAlpha by animateFloatAsState(
         targetValue = if (showDownloadPill) 1f else 0f,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
@@ -701,6 +731,13 @@ internal fun InAppBrowserOverlay(
     }
 
     fun handleBackOrClose() {
+        val cb = customViewCallback
+        if (customVideoView != null && cb != null) {
+            runCatching { cb.onCustomViewHidden() }
+            customVideoView = null
+            customViewCallback = null
+            return
+        }
         val wv = webViewRef
         if (wv != null && wv.canGoBack()) {
             wv.goBack()
@@ -711,13 +748,19 @@ internal fun InAppBrowserOverlay(
 
     BackHandler(onBack = { handleBackOrClose() })
 
-    // Manage WebView lifecycle without pausing YouTube media when minimized / screen off
+    // Manage WebView lifecycle without pausing YouTube media or PiP video
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             val wv = webViewRef ?: return@LifecycleEventObserver
+            val onYouTube = isYouTubeHost(wv.currentMainHost)
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
-                    if (isYouTubeUrl(pageUrlHolder[0])) {
+                    if (WebMediaBridge.isInPipMode) {
+                        // NEVER call webView.onPause() or pauseTimers() while in PiP
+                        if (onYouTube) {
+                            WebMediaPlaybackService.onHostPaused(appContext)
+                        }
+                    } else if (onYouTube) {
                         WebMediaPlaybackService.onHostPaused(appContext)
                     } else {
                         wv.onPause()
@@ -726,7 +769,7 @@ internal fun InAppBrowserOverlay(
                 Lifecycle.Event.ON_RESUME -> {
                     WebMediaPlaybackService.onHostResumed()
                     wv.onResume()
-                    if (isYouTubeUrl(pageUrlHolder[0])) {
+                    if (onYouTube) {
                         wv.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
                         wv.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
                         wv.evaluateJavascript(SCROLL_WATCHER_JS, null)
@@ -745,6 +788,9 @@ internal fun InAppBrowserOverlay(
     DisposableEffect(Unit) {
         onDispose {
             scrollSettleJob?.cancel()
+            customViewCallback?.let { cb -> runCatching { cb.onCustomViewHidden() } }
+            customVideoView = null
+            customViewCallback = null
             WebMediaPlaybackService.stop(appContext)
             webViewRef?.let { wv ->
                 WebMediaBridge.detach(wv)
@@ -778,7 +824,7 @@ internal fun InAppBrowserOverlay(
             ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!isInPipMode) {
+            if (!isInPipMode && customVideoView == null) {
                 // Modern Single-Row Material 3 Dark Pill Toolbar (#0F0F0F)
                 Box(
                     modifier = Modifier
@@ -982,7 +1028,8 @@ internal fun InAppBrowserOverlay(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         BackgroundAudioWebView(ctx).apply {
-                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                            // Keep default LAYER_TYPE_NONE so HTML5 <video> overlays render reliably on Vivo/iQOO/Android
+                            setLayerType(View.LAYER_TYPE_NONE, null)
                             isVerticalScrollBarEnabled = true
                             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
                             isNestedScrollingEnabled = true
@@ -997,149 +1044,215 @@ internal fun InAppBrowserOverlay(
                                 }
                                 false
                             }
-                            keepPlayingInBackground = isYouTubeUrl(initialUrl)
+                            currentMainHost = extractHost(initialUrl)
+                            keepPlayingInBackground = isYouTubeHost(currentMainHost)
                             onScrollDirectionChanged = { scrollingDown ->
                                 onScrollDirectionEvent(scrollingDown)
                             }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
                             settings.loadsImagesAutomatically = true
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
                             settings.textZoom = 100
                             settings.setSupportMultipleWindows(false)
-                            settings.javaScriptCanOpenWindowsAutomatically = false
-                            // Clean Android Mobile Chrome User-Agent (strip "; wv") for YouTube, Facebook & Instagram
-                            val defaultUa = settings.userAgentString.orEmpty()
-                            settings.userAgentString = if (defaultUa.contains("Mobile", ignoreCase = true)) {
-                                defaultUa.replace("; wv", "")
-                            } else {
-                                "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                            }
+                            // Use device WebView's real UA (matching Chromium version & Client Hints) with "; wv" stripped
+                            settings.userAgentString = WebSettings.getDefaultUserAgent(ctx).replace("; wv", "")
                             setInitialScale(0)
 
-                        val cookieManager = CookieManager.getInstance()
-                        cookieManager.setAcceptCookie(true)
-                        cookieManager.setAcceptThirdPartyCookies(this, true)
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                        addJavascriptInterface(
-                            XPlayWebJsBridge(
-                                appContext = appContext,
-                                scrollDirectionListener = { scrollingDown ->
-                                    post { onScrollDirectionEvent(scrollingDown) }
-                                },
-                            ),
-                            "XPlayBridge",
-                        )
+                            addJavascriptInterface(
+                                XPlayWebJsBridge(
+                                    appContext = appContext,
+                                    scrollDirectionListener = { scrollingDown ->
+                                        post { onScrollDirectionEvent(scrollingDown) }
+                                    },
+                                ),
+                                "XPlayBridge",
+                            )
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
-
-                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                val cleaned = title?.trim()
-                                if (!cleaned.isNullOrEmpty() && isYouTubeUrl(pageUrlHolder[0])) {
-                                    val ytTitle = cleaned.replace(
-                                        Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
-                                        "",
-                                    ).trim()
-                                    WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
+                            val webViewInstance = this
+                            webChromeClient = object : WebChromeClient() {
+                                override fun getDefaultVideoPoster(): Bitmap {
+                                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
                                 }
-                            }
-                        }
 
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): Boolean {
-                                val target = request?.url ?: return false
-                                val scheme = target.scheme?.lowercase(Locale.US)
-                                if (scheme == "http" || scheme == "https") {
-                                    return false
+                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                    if (view == null) {
+                                        callback?.onCustomViewHidden()
+                                        return
+                                    }
+                                    if (customVideoView != null) {
+                                        callback?.onCustomViewHidden()
+                                        return
+                                    }
+                                    customVideoView = view
+                                    customViewCallback = callback
                                 }
-                                if (scheme == "intent") {
-                                    val fallback = runCatching {
-                                        Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
-                                            .getStringExtra("browser_fallback_url")
-                                    }.getOrNull()
-                                    if (!fallback.isNullOrBlank()) {
-                                        view?.loadUrl(fallback)
+
+                                override fun onHideCustomView() {
+                                    customVideoView = null
+                                    customViewCallback = null
+                                    webViewInstance.post {
+                                        if (isYouTubeHost(webViewInstance.currentMainHost)) {
+                                            webViewInstance.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip(false);}", null)
+                                        }
                                     }
                                 }
-                                return true
-                            }
 
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString() ?: return null
-                                val activePageUrl = pageUrlHolder[0]
-                                // Scope ad blocking STRICTLY to YouTube pages; never touch FB/IG or video streams
-                                if (isYouTubeUrl(activePageUrl) && isBlockedYouTubeAdUrl(reqUrl)) {
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "utf-8",
-                                        204,
-                                        "No Content",
-                                        emptyMap(),
-                                        ByteArrayInputStream(ByteArray(0)),
-                                    )
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
                                 }
-                                return super.shouldInterceptRequest(view, request)
-                            }
 
-                            private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
-                                if (url.isNullOrBlank()) return
-                                pageUrlHolder[0] = url
-                                currentUrl = url
-                                if (resetScroll) {
-                                    scrollSettleJob?.cancel()
-                                    isScrollingDown = false
-                                }
-                                val host = runCatching { Uri.parse(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-                                val yt = isYouTubeUrl(url)
-                                (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
-                                WebMediaBridge.updateYouTubeFlag(yt)
-                                // Strictly scope YouTube scripts/CSS to YouTube; never inject on Facebook/Instagram
-                                if (yt && view != null && !isSocialHost(host)) {
-                                    view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                    view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
-                                    view.evaluateJavascript(SCROLL_WATCHER_JS, null)
+                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                    val cleaned = title?.trim()
+                                    if (!cleaned.isNullOrEmpty() && isYouTubeHost(webViewInstance.currentMainHost)) {
+                                        val ytTitle = cleaned.replace(
+                                            Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
+                                            "",
+                                        ).trim()
+                                        WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
+                                    }
                                 }
                             }
 
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                syncPageStateAndInject(view, url, resetScroll = true)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    // Never block sub-frames/iframes used by Meta login/hydration
+                                    if (request != null && !request.isForMainFrame) {
+                                        return false
+                                    }
+                                    val target = request?.url ?: return false
+                                    val scheme = target.scheme?.lowercase(Locale.US)
+                                    if (scheme == "http" || scheme == "https") {
+                                        return false
+                                    }
+                                    if (scheme == "intent") {
+                                        val fallback = runCatching {
+                                            Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
+                                                .getStringExtra("browser_fallback_url")
+                                        }.getOrNull()
+                                        if (!fallback.isNullOrBlank() &&
+                                            (fallback.startsWith("http://", true) || fallback.startsWith("https://", true))
+                                        ) {
+                                            view?.loadUrl(fallback)
+                                        }
+                                    }
+                                    return true
+                                }
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    // Zero interference on non-YouTube sites; read thread-safe host only (never webView.url)
+                                    val host = (view as? BackgroundAudioWebView)?.currentMainHost
+                                        ?: webViewInstance.currentMainHost
+                                    if (!isYouTubeHost(host)) {
+                                        return null
+                                    }
+                                    val reqUrl = request?.url?.toString() ?: return null
+                                    if (isBlockedYouTubeAdUrl(reqUrl)) {
+                                        return WebResourceResponse(
+                                            "text/plain",
+                                            "utf-8",
+                                            204,
+                                            "No Content",
+                                            emptyMap(),
+                                            ByteArrayInputStream(ByteArray(0)),
+                                        )
+                                    }
+                                    return null
+                                }
+
+                                private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
+                                    if (url.isNullOrBlank()) return
+                                    val host = extractHost(url)
+                                    (view as? BackgroundAudioWebView)?.currentMainHost = host
+                                    currentUrl = url
+                                    if (resetScroll) {
+                                        scrollSettleJob?.cancel()
+                                        isScrollingDown = false
+                                    }
+                                    val yt = isYouTubeHost(host)
+                                    (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
+                                    WebMediaBridge.updateYouTubeFlag(yt)
+                                    // ZERO scripts/CSS/hooks on non-YouTube sites
+                                    if (yt && view != null && !isSocialHost(host)) {
+                                        view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
+                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
+                                        view.evaluateJavascript(SCROLL_WATCHER_JS, null)
+                                    }
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    syncPageStateAndInject(view, url, resetScroll = true)
+                                }
+
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    syncPageStateAndInject(view, url, resetScroll = true)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    syncPageStateAndInject(view, url, resetScroll = false)
+                                }
                             }
 
-                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                super.doUpdateVisitedHistory(view, url, isReload)
-                                syncPageStateAndInject(view, url, resetScroll = true)
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                syncPageStateAndInject(view, url, resetScroll = false)
-                            }
+                            WebMediaBridge.attach(
+                                webView = this,
+                                isYouTube = isYouTubeHost(currentMainHost),
+                                onClose = onDismiss,
+                            )
+                            webViewRef = this
+                            loadUrl(initialUrl)
                         }
-
-                        WebMediaBridge.attach(
-                            webView = this,
-                            isYouTube = isYouTubeUrl(initialUrl),
-                            onClose = onDismiss,
-                        )
-                        webViewRef = this
-                        loadUrl(initialUrl)
-                    }
-                },
+                    },
                 )
+
+                val fullscreenView = customVideoView
+                if (fullscreenView != null) {
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                            }
+                        },
+                        update = { container ->
+                            if (fullscreenView.parent !== container) {
+                                (fullscreenView.parent as? ViewGroup)?.removeView(fullscreenView)
+                                container.removeAllViews()
+                                container.addView(
+                                    fullscreenView,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
 

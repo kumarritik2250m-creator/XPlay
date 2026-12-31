@@ -1923,7 +1923,7 @@ fun FileTransferSubScreen(
                 isVideo = false,
                 formattedSize = it.formattedSize,
                 dateModifiedSec = it.dateModifiedSec,
-                albumArtUri = if (it.albumId > 0L) "content://media/external/audio/albumart/${it.albumId}" else null,
+                albumArtUri = it.contentUri,
             )
         }
     }
@@ -1966,9 +1966,14 @@ fun FileTransferSubScreen(
                             contentType = { if (it.isVideo) "transfer_video" else "transfer_audio" },
                         ) { item ->
                             val checked = item.key in selectedKeys
-                            val thumbModel = remember(item.isVideo, item.uri, item.albumArtUri) {
-                                val raw = if (item.isVideo) item.uri else item.albumArtUri
-                                raw?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                            val thumbModel: Any? = remember(item.isVideo, item.uri, item.albumArtUri) {
+                                if (item.isVideo) {
+                                    item.uri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                                } else {
+                                    item.albumArtUri?.takeIf { it.isNotBlank() }?.let {
+                                        com.xplay.media.ui.components.EmbeddedAudioArtRequest(it)
+                                    }
+                                }
                             }
                             Row(
                                 modifier = Modifier

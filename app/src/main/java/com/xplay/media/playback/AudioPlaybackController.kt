@@ -14,6 +14,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.xplay.media.XPlayApp
 import com.xplay.media.data.model.AudioItem
 import com.xplay.media.data.model.VideoItem
+import com.xplay.media.ui.components.isGenericAlbumName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +33,7 @@ data class QueueEntry(
     val title: String,
     val artist: String,
     val artworkUri: String?,
+    val mediaUri: String? = null,
 )
 
 data class AudioPlaybackUiState(
@@ -40,6 +42,7 @@ data class AudioPlaybackUiState(
     val title: String = "",
     val artist: String = "",
     val artworkUri: String? = null,
+    val mediaUri: String? = null,
     val isVideoAsAudio: Boolean = false,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
@@ -172,7 +175,7 @@ class AudioPlaybackController(private val appContext: Context) {
     }
 
     private fun AudioItem.toMediaItem(): MediaItem {
-        val artworkUri = if (albumId > 0L) {
+        val artworkUri = if (albumId > 0L && !isGenericAlbumName(album)) {
             Uri.parse("content://media/external/audio/albumart/$albumId")
         } else {
             null
@@ -375,6 +378,7 @@ class AudioPlaybackController(private val appContext: Context) {
                             title = md.title?.toString().orEmpty().ifBlank { "Track ${i + 1}" },
                             artist = md.artist?.toString().orEmpty(),
                             artworkUri = md.artworkUri?.toString(),
+                            mediaUri = mi.localConfiguration?.uri?.toString(),
                         ),
                     )
                 }
@@ -387,6 +391,7 @@ class AudioPlaybackController(private val appContext: Context) {
             title = meta.title?.toString().orEmpty().ifBlank { "Playing" },
             artist = meta.artist?.toString().orEmpty(),
             artworkUri = meta.artworkUri?.toString(),
+            mediaUri = item.localConfiguration?.uri?.toString(),
             isVideoAsAudio = item.mediaId.startsWith("BG_VIDEO:"),
             isPlaying = ctrl.isPlaying,
             positionMs = ctrl.currentPosition.coerceAtLeast(0L),
