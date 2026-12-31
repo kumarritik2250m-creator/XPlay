@@ -65,3 +65,8 @@
 -dontwarn androidx.biometric.**
 -dontwarn com.google.zxing.**
 -dontwarn javax.el.**
+
+# WebView JavaScript bridge (XPlayWebJsBridge)
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
