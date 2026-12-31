@@ -407,8 +407,14 @@ class MainActivity : FragmentActivity() {
         return trimmed.takeIf { it.length > 10 && it.contains('.') }
     }
 
+    override fun onPause() {
+        super.onPause()
+        com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+    }
+
     override fun onResume() {
         super.onResume()
+        com.xplay.media.browser.WebMediaPlaybackService.onHostResumed()
         repository.refreshPermissionStatus(triggerScanIfGranted = true)
         audioController.ensureConnected()
     }

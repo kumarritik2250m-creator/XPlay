@@ -120,6 +120,13 @@ import com.xplay.media.data.model.MediaScanState
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.model.VideoSortOrder
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.xplay.media.browser.InAppBrowserOverlay
 import com.xplay.media.network.RemoteStreamRegistry
 import com.xplay.media.network.YtDlpManager
 import com.xplay.media.network.YtDlpMediaInfo
@@ -1662,6 +1669,21 @@ internal fun HomeSearchOverlay(
     }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var activeBrowserUrl by remember { mutableStateOf<String?>(null) }
+
+    val openBrowserUrl = activeBrowserUrl
+    if (openBrowserUrl != null) {
+        InAppBrowserOverlay(
+            initialUrl = openBrowserUrl,
+            onDismiss = { activeBrowserUrl = null },
+            onDownloadUrl = { grabbedUrl ->
+                activeBrowserUrl = null
+                state.query = grabbedUrl
+                state.pendingAutoFetchUrl = grabbedUrl
+            },
+        )
+        return
+    }
 
     fun triggerFetchUrl(rawInput: String) {
         val extracted = YtDlpManager.extractSupportedUrl(rawInput)
@@ -1920,58 +1942,91 @@ internal fun HomeSearchOverlay(
             if (!showUrlPreviewSection) {
                 // Two borderless Material 3 tonal action chips directly below search bar
                 item(key = "search_action_chips") {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .clip(CircleShape)
-                                .background(accentContainer)
-                                .clickable { pasteFromClipboard() }
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Link,
-                                contentDescription = null,
-                                tint = accentText,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Paste URL",
-                                color = accentText,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = appFont,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(accentContainer)
+                                    .clickable { pasteFromClipboard() }
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Link,
+                                    contentDescription = null,
+                                    tint = accentText,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Paste URL",
+                                    color = accentText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = appFont,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(M3SurfaceHigh)
+                                    .clickable { onOpenDownloads() }
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = PrimaryWhite,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Downloads",
+                                    color = PrimaryWhite,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = appFont,
+                                )
+                            }
                         }
+
+                        // Compact Quick-Browse pills: YouTube, Facebook, Instagram
                         Row(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .clip(CircleShape)
-                                .background(M3SurfaceHigh)
-                                .clickable { onOpenDownloads() }
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = null,
-                                tint = PrimaryWhite,
-                                modifier = Modifier.size(18.dp),
+                            QuickBrowsePill(
+                                label = "YouTube",
+                                appFont = appFont,
+                                onClick = { activeBrowserUrl = "https://m.youtube.com" },
+                                modifier = Modifier.weight(1f),
+                                icon = { YouTubeBrandIcon(modifier = Modifier.size(17.dp)) },
                             )
-                            Text(
-                                text = "Downloads",
-                                color = PrimaryWhite,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = appFont,
+                            QuickBrowsePill(
+                                label = "Facebook",
+                                appFont = appFont,
+                                onClick = { activeBrowserUrl = "https://m.facebook.com" },
+                                modifier = Modifier.weight(1f),
+                                icon = { FacebookBrandIcon(modifier = Modifier.size(16.dp)) },
+                            )
+                            QuickBrowsePill(
+                                label = "Instagram",
+                                appFont = appFont,
+                                onClick = { activeBrowserUrl = "https://www.instagram.com" },
+                                modifier = Modifier.weight(1f),
+                                icon = { InstagramBrandIcon(modifier = Modifier.size(16.dp)) },
                             )
                         }
                     }
@@ -2412,6 +2467,119 @@ internal fun HomeSearchOverlay(
             }
         }
         }
+    }
+}
+
+@Composable
+private fun QuickBrowsePill(
+    label: String,
+    appFont: androidx.compose.ui.text.font.FontFamily,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: @Composable () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .height(38.dp)
+            .clip(CircleShape)
+            .background(M3SurfaceHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        icon()
+        Text(
+            text = label,
+            color = PrimaryWhite,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontFamily = appFont,
+        )
+    }
+}
+
+@Composable
+private fun YouTubeBrandIcon(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val rectTop = h * 0.14f
+        val rectHeight = h * 0.72f
+        drawRoundRect(
+            color = Color(0xFFFF0000),
+            topLeft = Offset(0f, rectTop),
+            size = Size(w, rectHeight),
+            cornerRadius = CornerRadius(h * 0.22f, h * 0.22f),
+        )
+        val tri = Path().apply {
+            moveTo(w * 0.40f, h * 0.34f)
+            lineTo(w * 0.68f, h * 0.50f)
+            lineTo(w * 0.40f, h * 0.66f)
+            close()
+        }
+        drawPath(path = tri, color = Color.White)
+    }
+}
+
+@Composable
+private fun FacebookBrandIcon(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0xFF1877F2)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "f",
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.ExtraBold,
+            lineHeight = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun InstagramBrandIcon(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val gradient = Brush.linearGradient(
+            colors = listOf(
+                Color(0xFFF58529),
+                Color(0xFFDD2A7B),
+                Color(0xFF8134AF),
+            ),
+            start = Offset(0f, h),
+            end = Offset(w, 0f),
+        )
+        drawRoundRect(
+            brush = gradient,
+            size = Size(w, h),
+            cornerRadius = CornerRadius(w * 0.28f, h * 0.28f),
+        )
+        val inset = w * 0.20f
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(inset, inset),
+            size = Size(w - inset * 2f, h - inset * 2f),
+            cornerRadius = CornerRadius(w * 0.16f, h * 0.16f),
+            style = Stroke(width = w * 0.09f),
+        )
+        drawCircle(
+            color = Color.White,
+            radius = w * 0.14f,
+            center = Offset(w * 0.50f, h * 0.50f),
+            style = Stroke(width = w * 0.09f),
+        )
+        drawCircle(
+            color = Color.White,
+            radius = w * 0.055f,
+            center = Offset(w * 0.68f, h * 0.32f),
+        )
     }
 }
 
