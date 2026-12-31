@@ -232,7 +232,16 @@ class MainActivity : FragmentActivity() {
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val command = when (intent?.action) {
+            val action = intent?.action ?: return
+            if (!hasActiveVideoPlayer && com.xplay.media.browser.WebMediaBridge.isBrowserActive) {
+                when (action) {
+                    ACTION_PIP_REWIND -> com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, -10_000L)
+                    ACTION_PIP_PLAY_PAUSE -> com.xplay.media.browser.WebMediaBridge.togglePlayPause(this@MainActivity)
+                    ACTION_PIP_FORWARD -> com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, 10_000L)
+                }
+                return
+            }
+            val command = when (action) {
                 ACTION_PIP_REWIND -> PipCommand.REWIND_10
                 ACTION_PIP_PLAY_PAUSE -> PipCommand.PLAY_PAUSE
                 ACTION_PIP_FORWARD -> PipCommand.FORWARD_10
@@ -407,8 +416,14 @@ class MainActivity : FragmentActivity() {
         return trimmed.takeIf { it.length > 10 && it.contains('.') }
     }
 
+    override fun onPause() {
+        super.onPause()
+        com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+    }
+
     override fun onResume() {
         super.onResume()
+        com.xplay.media.browser.WebMediaPlaybackService.onHostResumed()
         repository.refreshPermissionStatus(triggerScanIfGranted = true)
         audioController.ensureConnected()
     }
@@ -425,6 +440,13 @@ class MainActivity : FragmentActivity() {
         super.onUserLeaveHint()
         if (hasActiveVideoPlayer && autoEnterPipEnabled && currentVideoPlaying && !isInPictureInPictureMode) {
             enterXPlayPipMode()
+        } else if (
+            !hasActiveVideoPlayer &&
+            com.xplay.media.browser.WebMediaBridge.isBrowserActive &&
+            com.xplay.media.browser.WebMediaBridge.isPlaying.value &&
+            !isInPictureInPictureMode
+        ) {
+            enterBrowserPipMode()
         }
     }
 
@@ -440,6 +462,18 @@ class MainActivity : FragmentActivity() {
         vaultManager.clearTempDecryptedFiles()
         runCatching { unregisterReceiver(pipReceiver) }
         super.onDestroy()
+    }
+
+    private fun enterBrowserPipMode() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching {
+            val params = buildPipParams(
+                width = 16,
+                height = 9,
+                isPlaying = com.xplay.media.browser.WebMediaBridge.isPlaying.value,
+            )
+            enterPictureInPictureMode(params)
+        }
     }
 
     private fun enterXPlayPipMode() {
@@ -1846,6 +1880,7 @@ private fun XPlayRootShell(
                     activeDownloadSheetInfo = info
                 },
                 onShowMessage = { msg -> showInfo(msg) },
+                isInPipMode = isInPipMode,
             )
         }
 

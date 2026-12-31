@@ -87,6 +87,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Background YouTube WebView Audio Playback Service -->
+        <service
+            android:name=".browser.WebMediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- Media button receiver for Bluetooth/headset/notification playback resumption -->
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"

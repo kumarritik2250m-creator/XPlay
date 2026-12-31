@@ -1,0 +1,578 @@
+package com.xplay.media.browser
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
+import android.webkit.WebView
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.media.app.NotificationCompat.MediaStyle
+import com.xplay.media.MainActivity
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.lang.ref.WeakReference
+
+/**
+ * Coordinates the active in-app WebView with [WebMediaPlaybackService]
+ * so MediaSessionCompat / Notification / PiP controls drive the live YouTube <video>.
+ */
+object WebMediaBridge {
+    @Volatile
+    private var webViewRef: WeakReference<WebView>? = null
+
+    @Volatile
+    private var onCloseCallback: (() -> Unit)? = null
+
+    @Volatile
+    var isBrowserActive: Boolean = false
+        private set
+
+    @Volatile
+    var isYouTubeActive: Boolean = false
+        private set
+
+    @Volatile
+    var isAppInBackground: Boolean = false
+
+    val isPlaying = MutableStateFlow(false)
+    val currentTitle = MutableStateFlow("YouTube")
+    val currentChannel = MutableStateFlow("YouTube")
+    val durationMs = MutableStateFlow(0L)
+    val positionMs = MutableStateFlow(0L)
+
+    fun attach(webView: WebView, isYouTube: Boolean, onClose: () -> Unit) {
+        webViewRef = WeakReference(webView)
+        onCloseCallback = onClose
+        isBrowserActive = true
+        isYouTubeActive = isYouTube
+    }
+
+    fun updateYouTubeFlag(isYouTube: Boolean) {
+        isYouTubeActive = isYouTube
+    }
+
+    fun detach(webView: WebView) {
+        if (webViewRef?.get() === webView) {
+            webViewRef = null
+            onCloseCallback = null
+            isBrowserActive = false
+            isYouTubeActive = false
+            isPlaying.value = false
+            currentTitle.value = "YouTube"
+            currentChannel.value = "YouTube"
+            durationMs.value = 0L
+            positionMs.value = 0L
+        }
+    }
+
+    fun onMetadataEvent(
+        context: Context,
+        playing: Boolean,
+        title: String?,
+        channel: String?,
+        durationMsValue: Long,
+        positionMsValue: Long,
+    ) {
+        isPlaying.value = playing
+        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanTitle != null) {
+            currentTitle.value = cleanTitle
+        }
+        val cleanChannel = channel?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanChannel != null) {
+            currentChannel.value = cleanChannel
+        }
+        if (durationMsValue >= 0L) {
+            durationMs.value = durationMsValue
+        }
+        if (positionMsValue >= 0L) {
+            positionMs.value = positionMsValue
+        }
+
+        if (!isBrowserActive || !isYouTubeActive) return
+        if (playing) {
+            WebMediaPlaybackService.startOrUpdate(
+                context = context,
+                title = currentTitle.value,
+                channel = currentChannel.value,
+                durationMs = durationMs.value,
+                positionMs = positionMs.value,
+                isPlaying = true,
+            )
+        } else if (isAppInBackground) {
+            WebMediaPlaybackService.startOrUpdate(
+                context = context,
+                title = currentTitle.value,
+                channel = currentChannel.value,
+                durationMs = durationMs.value,
+                positionMs = positionMs.value,
+                isPlaying = false,
+            )
+        } else {
+            WebMediaPlaybackService.stop(context)
+        }
+    }
+
+    fun onPlaybackEvent(context: Context, playing: Boolean, title: String?) {
+        onMetadataEvent(
+            context = context,
+            playing = playing,
+            title = title,
+            channel = currentChannel.value,
+            durationMsValue = durationMs.value,
+            positionMsValue = positionMs.value,
+        )
+    }
+
+    fun play(context: Context) {
+        evalVideoJs("(function(){var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();")
+        isPlaying.value = true
+        pushUpdate(context, playing = true)
+    }
+
+    fun pause(context: Context) {
+        evalVideoJs("(function(){var v=document.querySelector('video');if(v){v.pause();}})();")
+        isPlaying.value = false
+        pushUpdate(context, playing = false)
+    }
+
+    fun togglePlayPause(context: Context) {
+        if (isPlaying.value) pause(context) else play(context)
+    }
+
+    fun skipPrevious(context: Context) {
+        evalVideoJs(
+            """
+            (function(){
+              var prev=document.querySelector('.ytp-prev-button, button[aria-label*="Previous" i], a[aria-label*="Previous" i]');
+              if(prev && !prev.disabled && prev.offsetParent!==null){prev.click();return;}
+              var v=document.querySelector('video');
+              if(v){v.currentTime=Math.max(0,(v.currentTime||0)-10);}
+            })();
+            """.trimIndent(),
+        )
+        positionMs.value = (positionMs.value - 10_000L).coerceAtLeast(0L)
+        pushUpdate(context, playing = isPlaying.value)
+    }
+
+    fun skipNext(context: Context) {
+        evalVideoJs(
+            """
+            (function(){
+              var next=document.querySelector('.ytp-next-button, button[aria-label*="Next" i], a[aria-label*="Next" i]');
+              if(next && !next.disabled && next.offsetParent!==null){next.click();return;}
+              var v=document.querySelector('video');
+              if(v){
+                var maxD=isFinite(v.duration)&&v.duration>0?v.duration:(v.currentTime+10);
+                v.currentTime=Math.min(maxD,(v.currentTime||0)+10);
+              }
+            })();
+            """.trimIndent(),
+        )
+        val dur = durationMs.value
+        positionMs.value = if (dur > 0L) (positionMs.value + 10_000L).coerceAtMost(dur) else positionMs.value + 10_000L
+        pushUpdate(context, playing = isPlaying.value)
+    }
+
+    fun seekTo(context: Context, targetMs: Long) {
+        val clampedMs = targetMs.coerceAtLeast(0L)
+        val sec = clampedMs / 1000.0
+        evalVideoJs("(function(){var v=document.querySelector('video');if(v&&isFinite($sec)){v.currentTime=$sec;}})();")
+        positionMs.value = clampedMs
+        pushUpdate(context, playing = isPlaying.value)
+    }
+
+    fun seekRelative(context: Context, deltaMs: Long) {
+        seekTo(context, positionMs.value + deltaMs)
+    }
+
+    fun requestClose(context: Context) {
+        evalVideoJs("(function(){var v=document.querySelector('video');if(v){v.pause();}})();")
+        isPlaying.value = false
+        WebMediaPlaybackService.stop(context)
+        onCloseCallback?.invoke()
+    }
+
+    private fun pushUpdate(context: Context, playing: Boolean) {
+        WebMediaPlaybackService.startOrUpdate(
+            context = context,
+            title = currentTitle.value,
+            channel = currentChannel.value,
+            durationMs = durationMs.value,
+            positionMs = positionMs.value,
+            isPlaying = playing,
+        )
+    }
+
+    private fun evalVideoJs(js: String) {
+        val wv = webViewRef?.get() ?: return
+        wv.post {
+            runCatching { wv.evaluateJavascript(js, null) }
+        }
+    }
+}
+
+/**
+ * Foreground mediaPlayback service backed by [MediaSessionCompat] and [MediaStyle]
+ * showing live YouTube video title, channel name, seekbar, and Previous / Play-Pause / Next controls.
+ */
+class WebMediaPlaybackService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var mediaSession: MediaSessionCompat? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+        mediaSession = MediaSessionCompat(this, "XPlayWebMedia").apply {
+            setCallback(
+                object : MediaSessionCompat.Callback() {
+                    override fun onPlay() {
+                        WebMediaBridge.play(this@WebMediaPlaybackService)
+                    }
+
+                    override fun onPause() {
+                        WebMediaBridge.pause(this@WebMediaPlaybackService)
+                    }
+
+                    override fun onSkipToPrevious() {
+                        WebMediaBridge.skipPrevious(this@WebMediaPlaybackService)
+                    }
+
+                    override fun onSkipToNext() {
+                        WebMediaBridge.skipNext(this@WebMediaPlaybackService)
+                    }
+
+                    override fun onSeekTo(pos: Long) {
+                        WebMediaBridge.seekTo(this@WebMediaPlaybackService, pos)
+                    }
+
+                    override fun onStop() {
+                        releaseWakeLock()
+                        WebMediaBridge.requestClose(this@WebMediaPlaybackService)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                },
+            )
+            isActive = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_TOGGLE_PLAY_PAUSE -> {
+                WebMediaBridge.togglePlayPause(this)
+                return START_NOT_STICKY
+            }
+            ACTION_PREV -> {
+                WebMediaBridge.skipPrevious(this)
+                return START_NOT_STICKY
+            }
+            ACTION_NEXT -> {
+                WebMediaBridge.skipNext(this)
+                return START_NOT_STICKY
+            }
+            ACTION_CLOSE -> {
+                releaseWakeLock()
+                WebMediaBridge.requestClose(this)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP -> {
+                releaseWakeLock()
+                mediaSession?.isActive = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+
+        val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+            ?: WebMediaBridge.currentTitle.value
+        val channel = intent?.getStringExtra(EXTRA_CHANNEL)?.takeIf { it.isNotBlank() }
+            ?: WebMediaBridge.currentChannel.value
+        val durationMs = intent?.getLongExtra(EXTRA_DURATION_MS, WebMediaBridge.durationMs.value)
+            ?: WebMediaBridge.durationMs.value
+        val positionMs = intent?.getLongExtra(EXTRA_POSITION_MS, WebMediaBridge.positionMs.value)
+            ?: WebMediaBridge.positionMs.value
+        val playing = intent?.getBooleanExtra(EXTRA_IS_PLAYING, WebMediaBridge.isPlaying.value)
+            ?: WebMediaBridge.isPlaying.value
+
+        if (playing) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock()
+        }
+
+        updateMediaSession(
+            title = title,
+            channel = channel,
+            durationMs = durationMs,
+            positionMs = positionMs,
+            isPlaying = playing,
+        )
+
+        val notification = buildNotification(title, channel, playing)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Throwable) {
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, notification)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        releaseWakeLock()
+        mediaSession?.isActive = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        runCatching {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        }
+        mediaSession = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun updateMediaSession(
+        title: String,
+        channel: String,
+        durationMs: Long,
+        positionMs: Long,
+        isPlaying: Boolean,
+    ) {
+        val session = mediaSession ?: return
+        session.isActive = true
+
+        val metaBuilder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, channel)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, channel)
+        if (durationMs > 0L) {
+            metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+        }
+        session.setMetadata(metaBuilder.build())
+
+        val stateCode = if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+        val speed = if (isPlaying) 1f else 0f
+        val actions = PlaybackStateCompat.ACTION_PLAY or
+            PlaybackStateCompat.ACTION_PAUSE or
+            PlaybackStateCompat.ACTION_PLAY_PAUSE or
+            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+            PlaybackStateCompat.ACTION_SEEK_TO or
+            PlaybackStateCompat.ACTION_STOP
+
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(actions)
+                .setState(stateCode, positionMs.coerceAtLeast(0L), speed)
+                .build(),
+        )
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XPlay:WebMediaPlayback").apply {
+                setReferenceCounted(false)
+                // Safety cap: 2 hours
+                acquire(2 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+        wakeLock = null
+    }
+
+    private fun buildNotification(
+        title: String,
+        channel: String,
+        isPlaying: Boolean,
+    ): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val prevIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, WebMediaPlaybackService::class.java).apply { action = ACTION_PREV },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val toggleIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, WebMediaPlaybackService::class.java).apply { action = ACTION_TOGGLE_PLAY_PAUSE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val nextIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, WebMediaPlaybackService::class.java).apply { action = ACTION_NEXT },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val closeIntent = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, WebMediaPlaybackService::class.java).apply { action = ACTION_CLOSE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val toggleLabel = if (isPlaying) "Pause" else "Play"
+
+        val mediaStyle = MediaStyle()
+            .setShowActionsInCompactView(0, 1, 2)
+        mediaSession?.sessionToken?.let { token ->
+            mediaStyle.setMediaSession(token)
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(channel)
+            .setContentIntent(openIntent)
+            .setDeleteIntent(closeIntent)
+            .setOngoing(isPlaying)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setStyle(mediaStyle)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", prevIntent)
+            .addAction(toggleIcon, toggleLabel, toggleIntent)
+            .addAction(android.R.drawable.ic_media_next, "Next", nextIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Close", closeIntent)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Background Web Playback",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Controls for background YouTube audio playback in XPlay's browser."
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "xplay_web_playback"
+        private const val NOTIFICATION_ID = 4501
+
+        const val ACTION_START_UPDATE = "com.xplay.media.WEB_MEDIA_START_UPDATE"
+        const val ACTION_PREV = "com.xplay.media.WEB_MEDIA_PREV"
+        const val ACTION_TOGGLE_PLAY_PAUSE = "com.xplay.media.WEB_MEDIA_TOGGLE"
+        const val ACTION_NEXT = "com.xplay.media.WEB_MEDIA_NEXT"
+        const val ACTION_CLOSE = "com.xplay.media.WEB_MEDIA_CLOSE"
+        const val ACTION_STOP = "com.xplay.media.WEB_MEDIA_STOP"
+
+        const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_CHANNEL = "extra_channel"
+        const val EXTRA_DURATION_MS = "extra_duration_ms"
+        const val EXTRA_POSITION_MS = "extra_position_ms"
+        const val EXTRA_IS_PLAYING = "extra_is_playing"
+
+        fun startOrUpdate(
+            context: Context,
+            title: String,
+            channel: String = WebMediaBridge.currentChannel.value,
+            durationMs: Long = WebMediaBridge.durationMs.value,
+            positionMs: Long = WebMediaBridge.positionMs.value,
+            isPlaying: Boolean,
+        ) {
+            val intent = Intent(context, WebMediaPlaybackService::class.java).apply {
+                action = ACTION_START_UPDATE
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_CHANNEL, channel)
+                putExtra(EXTRA_DURATION_MS, durationMs)
+                putExtra(EXTRA_POSITION_MS, positionMs)
+                putExtra(EXTRA_IS_PLAYING, isPlaying)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, WebMediaPlaybackService::class.java).apply {
+                action = ACTION_STOP
+            }
+            runCatching {
+                context.startService(intent)
+            }
+        }
+
+        fun onHostPaused(context: Context) {
+            WebMediaBridge.isAppInBackground = true
+            if (WebMediaBridge.isBrowserActive && WebMediaBridge.isYouTubeActive && WebMediaBridge.isPlaying.value) {
+                startOrUpdate(
+                    context = context,
+                    title = WebMediaBridge.currentTitle.value,
+                    channel = WebMediaBridge.currentChannel.value,
+                    durationMs = WebMediaBridge.durationMs.value,
+                    positionMs = WebMediaBridge.positionMs.value,
+                    isPlaying = true,
+                )
+            }
+        }
+
+        fun onHostResumed() {
+            WebMediaBridge.isAppInBackground = false
+        }
+    }
+}
