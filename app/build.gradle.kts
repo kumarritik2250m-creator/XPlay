@@ -102,6 +102,7 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
     implementation(libs.jellyfin.media3.ffmpeg.decoder)
+    implementation("androidx.media:media:1.7.0")
 
     // Room DB + KSP
     implementation(libs.androidx.room.runtime)
