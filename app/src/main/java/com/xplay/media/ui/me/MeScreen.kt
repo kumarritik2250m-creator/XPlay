@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
@@ -52,16 +53,21 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -476,6 +482,24 @@ internal class AppUpdateUiState(
     var showInstallPermissionDialog by mutableStateOf(false)
     private var downloadJob: Job? = null
 
+    fun checkSilentlyOnStartup() {
+        if (hasAutoCheckedThisSession || isCheckingUpdate) return
+        hasAutoCheckedThisSession = true
+        isCheckingUpdate = true
+        scope.launch {
+            val result = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)
+            isCheckingUpdate = false
+            if (result is AppUpdateCheckResult.UpdateAvailable) {
+                if (dismissedTagThisSession != result.info.versionTag) {
+                    updateError = null
+                    downloadProgress = 0
+                    downloadedApkFile = null
+                    availableUpdate = result.info
+                }
+            }
+        }
+    }
+
     fun triggerCheck() {
         if (isCheckingUpdate) return
         isCheckingUpdate = true
@@ -484,6 +508,7 @@ internal class AppUpdateUiState(
             isCheckingUpdate = false
             when (result) {
                 is AppUpdateCheckResult.UpdateAvailable -> {
+                    dismissedTagThisSession = null
                     updateError = null
                     downloadProgress = 0
                     downloadedApkFile = null
@@ -537,12 +562,14 @@ internal class AppUpdateUiState(
 
     fun dismissIfIdle() {
         if (!isDownloadingUpdate) {
+            dismissedTagThisSession = availableUpdate?.versionTag
             availableUpdate = null
             updateError = null
         }
     }
 
     fun cancelDownloadAndDismiss() {
+        dismissedTagThisSession = availableUpdate?.versionTag
         downloadJob?.cancel()
         downloadJob = null
         isDownloadingUpdate = false
@@ -560,6 +587,11 @@ internal class AppUpdateUiState(
                 updateError = err.localizedMessage ?: "Could not open installer."
             }
     }
+
+    companion object {
+        private var hasAutoCheckedThisSession = false
+        private var dismissedTagThisSession: String? = null
+    }
 }
 
 @Composable
@@ -569,130 +601,249 @@ internal fun rememberAppUpdateUiState(): AppUpdateUiState {
     return remember(context, scope) { AppUpdateUiState(context, scope) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AppUpdateDialogs(state: AppUpdateUiState) {
     val context = LocalContext.current
-    val accent = XPlayThemeValues.tokens.accent
+    val updateRed = Color(0xFFE50914)
+    val sheetBg = Color(0xFF18191E)
+    val cardBg = Color(0xFF121316)
+    val pillBg = Color(0xFF23252E)
+    val badgeBg = Color(0xFF3A1519)
+    val secondaryText = Color(0xFFB0B3BE)
 
     state.availableUpdate?.let { info ->
         val sizeText = remember(info.apkSizeBytes) { AppUpdateManager.formatSizeMb(info.apkSizeBytes) }
-        val notesText = info.releaseNotes.ifBlank { "A new version of XPlay is ready to install." }
+        val cleanedNotes = remember(info.releaseNotes) { AppUpdateManager.cleanReleaseNotes(info.releaseNotes) }
         val hasApk = !info.apkUrl.isNullOrBlank()
         val isReadyToInstall = state.downloadedApkFile != null && !state.isDownloadingUpdate
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { state.dismissIfIdle() },
-            containerColor = Color(0xFF1C1D23),
-            titleContentColor = PrimaryWhite,
-            textContentColor = TextSecondary,
-            shape = RoundedCornerShape(24.dp),
-            title = {
+            sheetState = sheetState,
+            containerColor = sheetBg,
+            contentColor = PrimaryWhite,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.24f))
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Update available",
+                        tint = updateRed,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 Text(
-                    text = "Update available (${info.versionTag})",
+                    text = if (isReadyToInstall) "Update ready to install" else "Update available",
                     color = PrimaryWhite,
-                    fontSize = 18.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                 )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (sizeText.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        append(if (isReadyToInstall) "Tap below to install XPlay" else "A new version of XPlay is ready")
+                        if (sizeText.isNotEmpty()) append(" · $sizeText")
+                    },
+                    color = secondaryText,
+                    fontSize = 13.sp,
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Version pills: vCurrent -> vLatest
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
                         Text(
-                            text = "Size: $sizeText",
-                            color = TextMuted,
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            color = secondaryText,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(updateRed)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = info.versionTag,
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // RELEASE NOTES dark card with vertical scroll and generous internal padding
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .padding(top = 12.dp, start = 14.dp, end = 14.dp, bottom = 14.dp),
+                ) {
+                    Text(
+                        text = "RELEASE NOTES",
+                        color = Color(0xFF94949E),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 220.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF121316))
                             .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
+                            .padding(bottom = 4.dp),
                     ) {
                         Text(
-                            text = notesText,
-                            color = TextSecondary,
+                            text = cleanedNotes,
+                            color = secondaryText,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                         )
                     }
-                    if (state.isDownloadingUpdate) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LinearProgressIndicator(
-                                progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
-                                color = accent,
-                                trackColor = Color(0xFF23252E),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(CircleShape),
-                            )
-                            Text(
-                                text = "Downloading… ${state.downloadProgress}%",
-                                color = PrimaryWhite,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                    state.updateError?.let { err ->
+                }
+
+                if (state.isDownloadingUpdate) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
+                            color = updateRed,
+                            trackColor = pillBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape),
+                        )
                         Text(
-                            text = err,
-                            color = Color(0xFFF28B82),
+                            text = "Downloading… ${state.downloadProgress}%",
+                            color = PrimaryWhite,
                             fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
+                }
+
+                state.updateError?.let { err ->
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Download in browser",
-                        color = accent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                AppUpdateManager.openInBrowser(context, info.apkUrl ?: info.htmlUrl)
-                            }
-                            .padding(vertical = 4.dp),
+                        text = err,
+                        color = Color(0xFFF28B82),
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { state.cancelDownloadAndDismiss() }) {
-                    Text(
-                        text = "Later",
-                        color = TextSecondary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            confirmButton = {
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // Primary CTA — explicit XPlay red container + crisp white text
                 Button(
                     enabled = !state.isDownloadingUpdate,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryWhite,
-                        contentColor = OnPrimaryBlack,
-                        disabledContainerColor = Color(0xFF23252E),
-                        disabledContentColor = TextMuted,
+                        containerColor = updateRed,
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFF2A2B33),
+                        disabledContentColor = Color(0xFF94949E),
                     ),
                     onClick = { state.startOrInstall(info) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
                 ) {
                     Text(
                         text = when {
-                            state.isDownloadingUpdate -> "${state.downloadProgress}%"
-                            isReadyToInstall -> "Install Now"
+                            state.isDownloadingUpdate -> "Downloading… ${state.downloadProgress}%"
+                            isReadyToInstall -> "Install Update"
                             hasApk -> "Update Now"
                             else -> "Open Release"
                         },
+                        color = if (state.isDownloadingUpdate) Color(0xFF94949E) else Color.White,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
-            },
-        )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Secondary dark "Later" button
+                Button(
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = pillBg,
+                        contentColor = Color.White,
+                    ),
+                    onClick = { state.cancelDownloadAndDismiss() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) {
+                    Text(
+                        text = "Later",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                TextButton(
+                    onClick = { AppUpdateManager.openInBrowser(context, info.apkUrl ?: info.htmlUrl) },
+                ) {
+                    Text(
+                        text = "Download in browser",
+                        color = secondaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
     }
 
     if (state.showInstallPermissionDialog) {
@@ -712,7 +863,7 @@ internal fun AppUpdateDialogs(state: AppUpdateUiState) {
             },
             text = {
                 Text(
-                    text = "Allow XPlay to install unknown apps in Settings, then return and tap Install Now to finish updating.",
+                    text = "Allow XPlay to install unknown apps in Settings, then return and tap Install Update to finish updating.",
                     color = TextSecondary,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
@@ -720,22 +871,30 @@ internal fun AppUpdateDialogs(state: AppUpdateUiState) {
             },
             dismissButton = {
                 TextButton(onClick = { state.showInstallPermissionDialog = false }) {
-                    Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Cancel",
+                        color = Color(0xFFB0B3BE),
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             },
             confirmButton = {
                 Button(
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryWhite,
-                        contentColor = OnPrimaryBlack,
+                        containerColor = updateRed,
+                        contentColor = Color.White,
                     ),
                     onClick = {
                         state.showInstallPermissionDialog = false
                         AppUpdateManager.openInstallPermissionSettings(context)
                     },
                 ) {
-                    Text("Allow", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Open Settings",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             },
         )

@@ -17,6 +17,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,14 +37,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,13 +63,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,28 +82,41 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.xplay.media.ui.theme.MatteHairline
 import com.xplay.media.ui.theme.PrimaryWhite
-import com.xplay.media.ui.theme.TextMuted
+import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.util.Locale
 
-private val BrowserBaseColor = Color(0xFF121316)
-private val BrowserBarColor = Color(0xFF1C1D23)
-private val BrowserShieldGreen = Color(0xFF22C55E)
-private val BrowserDownloadMaroon = Color(0xFF7F1D1D)
+private val BrowserBaseColor = Color(0xFF0F0F0F)
+private val BrowserBarColor = Color(0xFF0F0F0F)
+private val BrowserPillColor = Color(0xFF1F2024)
+private val BrowserMenuColor = Color(0xFF1C1D23)
+private val BrowserAccentRed = Color(0xFFE50914)
+private val BrowserMutedIcon = Color(0xFFB0B3BE)
 
 private val AD_BLOCK_HOSTS = listOf(
     "doubleclick.net",
     "googlesyndication.com",
     "googleadservices.com",
-    "adservice.google.com",
 )
 
 private val AD_BLOCK_URL_SUBSTRINGS = listOf(
-    "youtube.com/pagead/",
-    "youtube.com/api/stats/ads",
+    "/pagead/",
+    "/api/stats/ads",
+    "/ptracking",
+)
+
+private val NEVER_BLOCK_HOSTS = listOf(
+    "googlevideo.com",
+    "facebook.com",
+    "fbcdn.net",
+    "instagram.com",
+    "cdninstagram.com",
+    "fbsbx.com",
 )
 
 private const val YOUTUBE_AD_AND_UI_FIX_JS = """
@@ -201,9 +225,9 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     hideOpenAppButtonsByText();
 
     var skipSelectors = [
+      '.ytp-skip-ad-button',
       '.ytp-ad-skip-button',
       '.ytp-ad-skip-button-modern',
-      '.ytp-skip-ad-button',
       '.ytp-ad-overlay-close-button'
     ];
     for (var i = 0; i < skipSelectors.length; i++) {
@@ -212,6 +236,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
         try { btn.click(); } catch (e) {}
       }
     }
+
     var player = document.querySelector('#movie_player, .html5-video-player');
     var video = document.querySelector('video');
     var isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
@@ -221,9 +246,14 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
         speedingAd = true;
       }
       video.muted = true;
-      video.playbackRate = 16;
-      if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
-        video.currentTime = video.duration;
+      if (isFinite(video.duration) && video.duration > 0) {
+        try {
+          if (video.currentTime < video.duration - 0.05) {
+            video.currentTime = video.duration;
+          }
+        } catch (e) {}
+      } else {
+        video.playbackRate = 16;
       }
     } else if (video && speedingAd) {
       video.playbackRate = 1;
@@ -234,7 +264,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   }
 
   sweepAdsAndUi();
-  setInterval(sweepAdsAndUi, 500);
+  setInterval(sweepAdsAndUi, 250);
   if (document.documentElement) {
     new MutationObserver(sweepAdsAndUi).observe(document.documentElement, { childList: true, subtree: true });
   }
@@ -341,26 +371,26 @@ private const val SCROLL_WATCHER_JS = """
   if (window.__xplayScrollWatcherInstalled) return;
   window.__xplayScrollWatcherInstalled = true;
   var lastY = window.scrollY || 0;
-  var lastReportedDown = false;
+  var settleTimer = null;
+  function emitScroll(isDown) {
+    if (window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
+      window.XPlayBridge.onScrollDirection(isDown);
+    }
+  }
   function handleScroll(y) {
     var dy = y - lastY;
-    if (y < 40) {
-      if (lastReportedDown && window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
-        lastReportedDown = false;
-        window.XPlayBridge.onScrollDirection(false);
-      }
-    } else if (dy > 14 && !lastReportedDown) {
-      lastReportedDown = true;
-      if (window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
-        window.XPlayBridge.onScrollDirection(true);
-      }
-    } else if (dy < -10 && lastReportedDown) {
-      lastReportedDown = false;
-      if (window.XPlayBridge && window.XPlayBridge.onScrollDirection) {
-        window.XPlayBridge.onScrollDirection(false);
-      }
-    }
     lastY = y;
+    if (settleTimer) clearTimeout(settleTimer);
+    if (y < 40 || dy < -8) {
+      emitScroll(false);
+      return;
+    }
+    if (dy > 10) {
+      emitScroll(true);
+    }
+    settleTimer = setTimeout(function() {
+      emitScroll(false);
+    }, 420);
   }
   window.addEventListener('scroll', function() {
     handleScroll(window.scrollY || document.documentElement.scrollTop || 0);
@@ -376,16 +406,79 @@ internal fun isYouTubeUrl(url: String?): Boolean {
         host == "youtu.be"
 }
 
+private fun isSocialHost(host: String): Boolean {
+    return host == "facebook.com" || host.endsWith(".facebook.com") ||
+        host == "fbcdn.net" || host.endsWith(".fbcdn.net") ||
+        host == "instagram.com" || host.endsWith(".instagram.com") ||
+        host == "cdninstagram.com" || host.endsWith(".cdninstagram.com") ||
+        host == "fbsbx.com" || host.endsWith(".fbsbx.com")
+}
+
 private fun isBlockedYouTubeAdUrl(url: String): Boolean {
     val lower = url.lowercase(Locale.US)
-    if (AD_BLOCK_URL_SUBSTRINGS.any { lower.contains(it) }) return true
-    val host = runCatching { Uri.parse(lower).host }.getOrNull().orEmpty()
+    val parsed = runCatching { Uri.parse(lower) }.getOrNull() ?: return false
+    val host = parsed.host.orEmpty()
     if (host.isEmpty()) return false
+
+    // Never block video/audio segments, core player API, or Facebook/Instagram resources
+    if (NEVER_BLOCK_HOSTS.any { domain -> host == domain || host.endsWith(".$domain") }) {
+        return false
+    }
+    if (lower.contains("youtubei/v1/player")) {
+        return false
+    }
+    if (AD_BLOCK_URL_SUBSTRINGS.any { lower.contains(it) }) {
+        return true
+    }
     return AD_BLOCK_HOSTS.any { domain -> host == domain || host.endsWith(".$domain") }
 }
 
+private fun isDownloadableMediaUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    val host = parsed.host?.lowercase(Locale.US).orEmpty()
+    val path = parsed.path?.lowercase(Locale.US).orEmpty()
+
+    if (host == "youtu.be") {
+        return path.trim('/').isNotEmpty()
+    }
+    if (host == "youtube.com" || host.endsWith(".youtube.com")) {
+        return path.startsWith("/watch") ||
+            path.startsWith("/shorts/") ||
+            path.startsWith("/live/")
+    }
+    if (host == "fb.watch") {
+        return path.trim('/').isNotEmpty()
+    }
+    if (host == "facebook.com" || host.endsWith(".facebook.com")) {
+        return path.startsWith("/reel/") ||
+            path.startsWith("/reels/") ||
+            path.startsWith("/watch") ||
+            path.startsWith("/videos/") ||
+            path.contains("/videos/") ||
+            path.startsWith("/share/r/") ||
+            path.startsWith("/share/v/")
+    }
+    if (host == "instagram.com" || host.endsWith(".instagram.com")) {
+        return path.startsWith("/reel/") ||
+            path.startsWith("/reels/") ||
+            path.startsWith("/p/") ||
+            path.startsWith("/tv/")
+    }
+    return false
+}
+
 private fun displayHost(url: String): String {
-    return runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
+    val host = runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return url
+    return if (host.equals("www.instagram.com", ignoreCase = true)) {
+        "instagram.com"
+    } else {
+        host
+    }
+}
+
+private fun isHttpsUrl(url: String): Boolean {
+    return url.trim().startsWith("https://", ignoreCase = true)
 }
 
 /**
@@ -413,8 +506,8 @@ private class BackgroundAudioWebView(context: Context) : WebView(context) {
         val dy = t - oldt
         when {
             t < 40 -> onScrollDirectionChanged?.invoke(false)
-            dy > 14 -> onScrollDirectionChanged?.invoke(true)
-            dy < -10 -> onScrollDirectionChanged?.invoke(false)
+            dy > 10 -> onScrollDirectionChanged?.invoke(true)
+            dy < -8 -> onScrollDirectionChanged?.invoke(false)
         }
     }
 }
@@ -454,7 +547,8 @@ private class XPlayWebJsBridge(
 
 /**
  * Full-screen in-app dark WebView overlay for Quick-Browse sites (YouTube, Facebook, Instagram)
- * with YouTube ad filtering, UI fixes, background audio playback, PiP mini-player, and auto-hiding Download pill.
+ * with Material 3 pill toolbar, YouTube-scoped ad filtering, background audio playback,
+ * PiP mini-player, and a debounced auto-hiding Download pill on playable video/post URLs.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -466,31 +560,49 @@ internal fun InAppBrowserOverlay(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
+    val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val appFont = XPlayThemeValues.tokens.appFontFamily
-    val accent = XPlayThemeValues.tokens.accent
 
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var pageTitle by remember(initialUrl) { mutableStateOf(displayHost(initialUrl)) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<BackgroundAudioWebView?>(null) }
-    var showDownloadPill by remember { mutableStateOf(true) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var isScrollingDown by remember { mutableStateOf(false) }
+    var scrollSettleJob by remember { mutableStateOf<Job?>(null) }
 
     // Keep thread-safe copy of active page URL for shouldInterceptRequest (background thread)
     val pageUrlHolder = remember { arrayOf(initialUrl) }
     val isCurrentYouTube = remember(currentUrl) { isYouTubeUrl(currentUrl) }
+    val isDownloadable = remember(currentUrl) { isDownloadableMediaUrl(currentUrl) }
+    val isLoading = loadProgress in 1..99
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
 
+    fun onScrollDirectionEvent(scrollingDown: Boolean) {
+        scrollSettleJob?.cancel()
+        if (!scrollingDown) {
+            isScrollingDown = false
+        } else {
+            isScrollingDown = true
+            scrollSettleJob = scope.launch {
+                delay(420L)
+                isScrollingDown = false
+            }
+        }
+    }
+
+    val showDownloadPill = !isInPipMode && isDownloadable && !isScrollingDown
     val downloadPillAlpha by animateFloatAsState(
-        targetValue = if (!isInPipMode && showDownloadPill) 1f else 0f,
+        targetValue = if (showDownloadPill) 1f else 0f,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "browserDownloadPillAlpha",
     )
     val downloadPillOffsetY by animateFloatAsState(
-        targetValue = if (!isInPipMode && showDownloadPill) 0f else 28f,
+        targetValue = if (showDownloadPill) 0f else 28f,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "browserDownloadPillOffset",
     )
@@ -550,8 +662,8 @@ internal fun InAppBrowserOverlay(
                     if (isYouTubeUrl(pageUrlHolder[0])) {
                         wv.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
                         wv.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
+                        wv.evaluateJavascript(SCROLL_WATCHER_JS, null)
                     }
-                    wv.evaluateJavascript(SCROLL_WATCHER_JS, null)
                 }
                 else -> Unit
             }
@@ -565,6 +677,7 @@ internal fun InAppBrowserOverlay(
     // Properly clean up WebView and background service when browser overlay closes
     DisposableEffect(Unit) {
         onDispose {
+            scrollSettleJob?.cancel()
             WebMediaPlaybackService.stop(appContext)
             webViewRef?.let { wv ->
                 WebMediaBridge.detach(wv)
@@ -598,88 +711,197 @@ internal fun InAppBrowserOverlay(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isInPipMode) {
-                // Compact Dark Matte Top Bar
-                Row(
+                // Modern Single-Row Material 3 Dark Pill Toolbar (#0F0F0F)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .background(BrowserBarColor)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .height(54.dp)
+                        .background(BrowserBarColor),
                 ) {
-                    IconButton(onClick = { handleBackOrClose() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = PrimaryWhite,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Column(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxSize()
                             .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = pageTitle.ifBlank { displayHost(currentUrl) },
-                            color = PrimaryWhite,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontFamily = appFont,
-                        )
+                        IconButton(onClick = { handleBackOrClose() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = PrimaryWhite,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+
+                        // Center URL Pill Capsule (#1F2024, CircleShape, 38.dp height)
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(BrowserPillColor)
+                                .padding(start = 12.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            if (isCurrentYouTube) {
+                            if (isHttpsUrl(currentUrl)) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Shield,
-                                    contentDescription = "Ad blocking active",
-                                    tint = BrowserShieldGreen,
-                                    modifier = Modifier.size(13.dp),
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Secure HTTPS",
+                                    tint = BrowserMutedIcon,
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                             Text(
                                 text = displayHost(currentUrl),
-                                color = TextMuted,
-                                fontSize = 11.5.sp,
+                                color = PrimaryWhite,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontFamily = appFont,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (isLoading) webViewRef?.stopLoading() else webViewRef?.reload()
+                                },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                    contentDescription = if (isLoading) "Stop loading" else "Reload page",
+                                    tint = BrowserMutedIcon,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.width(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Browser options",
+                                    tint = PrimaryWhite,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                                modifier = Modifier.background(BrowserMenuColor),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Open in Browser",
+                                            color = PrimaryWhite,
+                                            fontFamily = appFont,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = "Open in Browser",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Copy Link",
+                                            color = PrimaryWhite,
+                                            fontFamily = appFont,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy Link",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                        clipboard.setText(AnnotatedString(target))
+                                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Share",
+                                            color = PrimaryWhite,
+                                            fontFamily = appFont,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = "Share link",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                        runCatching {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, target)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.width(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close browser",
+                                tint = PrimaryWhite,
+                                modifier = Modifier.size(21.dp),
                             )
                         }
                     }
-                    IconButton(onClick = { webViewRef?.reload() }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Reload page",
-                            tint = PrimaryWhite,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close browser",
-                            tint = PrimaryWhite,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
 
-                if (loadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
-                        color = accent,
-                        trackColor = BrowserBarColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                    )
-                } else {
-                    HorizontalDivider(thickness = 1.dp, color = MatteHairline)
+                    // Razor-thin 2.dp XPlay red loading bar flush along bottom edge of toolbar
+                    if (isLoading) {
+                        LinearProgressIndicator(
+                            progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
+                            color = BrowserAccentRed,
+                            trackColor = Color.Transparent,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(2.dp),
+                        )
+                    }
                 }
             }
 
@@ -691,18 +913,19 @@ internal fun InAppBrowserOverlay(
                     BackgroundAudioWebView(ctx).apply {
                         keepPlayingInBackground = isYouTubeUrl(initialUrl)
                         onScrollDirectionChanged = { scrollingDown ->
-                            showDownloadPill = !scrollingDown
+                            onScrollDirectionEvent(scrollingDown)
                         }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
+                        settings.loadsImagesAutomatically = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
                         settings.setSupportMultipleWindows(false)
                         settings.javaScriptCanOpenWindowsAutomatically = false
-                        // Force clean mobile Chrome User-Agent so m.youtube.com serves full-width mobile player
+                        // Clean Android Mobile Chrome User-Agent (strip "; wv") for YouTube, Facebook & Instagram
                         val defaultUa = settings.userAgentString.orEmpty()
                         settings.userAgentString = if (defaultUa.contains("Mobile", ignoreCase = true)) {
                             defaultUa.replace("; wv", "")
@@ -719,7 +942,7 @@ internal fun InAppBrowserOverlay(
                             XPlayWebJsBridge(
                                 appContext = appContext,
                                 scrollDirectionListener = { scrollingDown ->
-                                    post { showDownloadPill = !scrollingDown }
+                                    post { onScrollDirectionEvent(scrollingDown) }
                                 },
                             ),
                             "XPlayBridge",
@@ -732,15 +955,12 @@ internal fun InAppBrowserOverlay(
 
                             override fun onReceivedTitle(view: WebView?, title: String?) {
                                 val cleaned = title?.trim()
-                                if (!cleaned.isNullOrEmpty()) {
-                                    pageTitle = cleaned
-                                    if (isYouTubeUrl(pageUrlHolder[0])) {
-                                        val ytTitle = cleaned.replace(
-                                            Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
-                                            "",
-                                        ).trim()
-                                        WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
-                                    }
+                                if (!cleaned.isNullOrEmpty() && isYouTubeUrl(pageUrlHolder[0])) {
+                                    val ytTitle = cleaned.replace(
+                                        Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
+                                        "",
+                                    ).trim()
+                                    WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
                                 }
                             }
                         }
@@ -755,7 +975,6 @@ internal fun InAppBrowserOverlay(
                                 if (scheme == "http" || scheme == "https") {
                                     return false
                                 }
-                                // Keep intent:// redirects inside the WebView via fallback URL when present
                                 if (scheme == "intent") {
                                     val fallback = runCatching {
                                         Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
@@ -773,61 +992,54 @@ internal fun InAppBrowserOverlay(
                                 request: WebResourceRequest?,
                             ): WebResourceResponse? {
                                 val reqUrl = request?.url?.toString() ?: return null
-                                if (isYouTubeUrl(pageUrlHolder[0]) && isBlockedYouTubeAdUrl(reqUrl)) {
+                                val activePageUrl = pageUrlHolder[0]
+                                // Scope ad blocking STRICTLY to YouTube pages; never touch FB/IG or video streams
+                                if (isYouTubeUrl(activePageUrl) && isBlockedYouTubeAdUrl(reqUrl)) {
                                     return WebResourceResponse(
                                         "text/plain",
                                         "utf-8",
+                                        204,
+                                        "No Content",
+                                        emptyMap(),
                                         ByteArrayInputStream(ByteArray(0)),
                                     )
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
 
+                            private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
+                                if (url.isNullOrBlank()) return
+                                pageUrlHolder[0] = url
+                                currentUrl = url
+                                if (resetScroll) {
+                                    scrollSettleJob?.cancel()
+                                    isScrollingDown = false
+                                }
+                                val host = runCatching { Uri.parse(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                                val yt = isYouTubeUrl(url)
+                                (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
+                                WebMediaBridge.updateYouTubeFlag(yt)
+                                // Strictly scope YouTube scripts/CSS to YouTube; never inject on Facebook/Instagram
+                                if (yt && view != null && !isSocialHost(host)) {
+                                    view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
+                                    view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
+                                    view.evaluateJavascript(SCROLL_WATCHER_JS, null)
+                                }
+                            }
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
-                                if (!url.isNullOrBlank()) {
-                                    pageUrlHolder[0] = url
-                                    currentUrl = url
-                                    showDownloadPill = true
-                                    val yt = isYouTubeUrl(url)
-                                    (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
-                                    WebMediaBridge.updateYouTubeFlag(yt)
-                                    if (yt && view != null) {
-                                        view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
-                                    }
-                                    view?.evaluateJavascript(SCROLL_WATCHER_JS, null)
-                                }
+                                syncPageStateAndInject(view, url, resetScroll = true)
                             }
 
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 super.doUpdateVisitedHistory(view, url, isReload)
-                                if (!url.isNullOrBlank()) {
-                                    pageUrlHolder[0] = url
-                                    currentUrl = url
-                                    showDownloadPill = true
-                                    val yt = isYouTubeUrl(url)
-                                    (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
-                                    WebMediaBridge.updateYouTubeFlag(yt)
-                                    if (yt && view != null) {
-                                        view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
-                                    }
-                                    view?.evaluateJavascript(SCROLL_WATCHER_JS, null)
-                                }
+                                syncPageStateAndInject(view, url, resetScroll = true)
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                if (!url.isNullOrBlank()) {
-                                    pageUrlHolder[0] = url
-                                    currentUrl = url
-                                    if (isYouTubeUrl(url) && view != null) {
-                                        view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
-                                    }
-                                    view?.evaluateJavascript(SCROLL_WATCHER_JS, null)
-                                }
+                                syncPageStateAndInject(view, url, resetScroll = false)
                             }
                         }
 
@@ -843,37 +1055,37 @@ internal fun InAppBrowserOverlay(
             )
         }
 
-        // Compact floating bottom-right dark maroon/red Download pill (hidden in PiP & auto-hides on scroll down)
-        if (!isInPipMode && downloadPillAlpha > 0.01f) {
+        // Compact floating red Download pill (ONLY on playable video/post pages, sits above YT bottom bar & Next bar)
+        if (!isInPipMode && isDownloadable && downloadPillAlpha > 0.01f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 14.dp)
+                    .padding(end = 14.dp, bottom = 76.dp)
                     .graphicsLayer {
                         alpha = downloadPillAlpha
                         translationY = downloadPillOffsetY
                     }
-                    .height(38.dp)
+                    .height(40.dp)
                     .clip(CircleShape)
-                    .background(BrowserDownloadMaroon)
+                    .background(BrowserAccentRed)
                     .clickable(enabled = showDownloadPill) {
                         val urlToDownload = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
                         onDownloadUrl(urlToDownload)
                     }
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
                     contentDescription = "Download current video",
-                    tint = PrimaryWhite,
-                    modifier = Modifier.size(16.dp),
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp),
                 )
                 Text(
                     text = "Download",
-                    color = PrimaryWhite,
-                    fontSize = 12.5.sp,
+                    color = Color.White,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = appFont,
                 )

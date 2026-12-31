@@ -1546,8 +1546,9 @@ private fun ActiveDownloadCard(
             Text(
                 text = statusText,
                 color = TextSecondary,
-                fontSize = 12.5.sp,
-                maxLines = 1,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFont,
             )

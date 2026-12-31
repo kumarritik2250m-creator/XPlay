@@ -255,6 +255,37 @@ object AppUpdateManager {
         return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     }
 
+    fun cleanReleaseNotes(raw: String): String {
+        if (raw.isBlank()) return "A new version of XPlay is ready to install."
+        val cleanedLines = raw.lineSequence()
+            .map { line ->
+                line.trim()
+                    .replace(Regex("^#{1,6}\\s+"), "")
+                    .replace("`", "")
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace(Regex("^[-*]\\s+"), "• ")
+                    .trimEnd()
+            }
+            .toList()
+        val collapsed = buildString {
+            var lastWasBlank = true
+            for (line in cleanedLines) {
+                if (line.isBlank()) {
+                    if (!lastWasBlank) {
+                        append('\n')
+                        lastWasBlank = true
+                    }
+                } else {
+                    if (isNotEmpty()) append('\n')
+                    append(line)
+                    lastWasBlank = false
+                }
+            }
+        }.trim()
+        return collapsed.ifBlank { "A new version of XPlay is ready to install." }
+    }
+
     fun compareVersions(latest: String, current: String): Int {
         val latestParts = parseNumericParts(latest)
         val currentParts = parseNumericParts(current)

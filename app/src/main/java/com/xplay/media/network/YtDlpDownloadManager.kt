@@ -240,7 +240,7 @@ class YtDlpDownloadManager(
         val entity = YtDlpDownloadEntity(
             id = id,
             url = config.url.trim(),
-            title = config.title.trim().ifBlank { "Untitled download" },
+            title = YtDlpManager.sanitizeMediaTitle(config.title, config.url),
             author = config.author.trim(),
             mediaType = mediaType,
             thumbnailUrl = config.thumbnailUrl,
@@ -606,7 +606,12 @@ class YtDlpDownloadManager(
                         progress >= 0f && progress <= 100f -> progress
                         else -> REGEX_PERCENT.find(cleanLine)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: -1f
                     }
-                    val speedText = REGEX_SPEED.find(cleanLine)?.groupValues?.getOrNull(1).orEmpty()
+                    val rawSpeedText = REGEX_SPEED.find(cleanLine)?.groupValues?.getOrNull(1).orEmpty()
+                    val speedText = rawSpeedText
+                        .replace("KiB/s", "KB/s", ignoreCase = true)
+                        .replace("MiB/s", "MB/s", ignoreCase = true)
+                        .replace("GiB/s", "GB/s", ignoreCase = true)
+                        .replace(" ", "")
                     val bytesText = REGEX_BYTES.find(cleanLine)?.groupValues?.getOrNull(1).orEmpty()
                     val currentStatus = if (isMerging) STATUS_MERGING else STATUS_DOWNLOADING
 
@@ -628,7 +633,7 @@ class YtDlpDownloadManager(
                                 val parts = mutableListOf<String>()
                                 parts.add("Downloading · ${parsedPct.toInt()}%")
                                 if (speedText.isNotBlank()) parts.add(speedText)
-                                if (etaInSeconds > 0L) parts.add("${etaInSeconds}s left")
+                                if (etaInSeconds > 0L && speedText.isBlank()) parts.add("${etaInSeconds}s left")
                                 parts.joinToString(" · ")
                             }
                             speedText.isNotBlank() || bytesText.isNotBlank() -> {

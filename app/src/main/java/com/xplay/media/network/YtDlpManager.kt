@@ -497,10 +497,12 @@ class YtDlpManager(
 
         val chaptersCount = root.optJSONArray("chapters")?.length() ?: 0
 
+        val resolvedSourceUrl = root.optString("webpage_url").trim().ifBlank { sourceUrl }
+        val rawTitle = root.optString("title").trim()
         return YtDlpMediaInfo(
-            sourceUrl = root.optString("webpage_url").trim().ifBlank { sourceUrl },
+            sourceUrl = resolvedSourceUrl,
             id = root.optString("id").trim().ifBlank { sourceUrl.hashCode().toString() },
-            title = root.optString("title").trim().ifBlank { "Untitled media" },
+            title = sanitizeMediaTitle(rawTitle, resolvedSourceUrl),
             author = author.ifBlank { "Unknown creator" },
             durationSec = root.optLong("duration", 0L).coerceAtLeast(0L),
             thumbnailUrl = root.optString("thumbnail").trim(),
@@ -703,6 +705,76 @@ class YtDlpManager(
                 }
             }
             return null
+        }
+
+        private val SOCIAL_NOISE_SEGMENT_REGEX = Regex(
+            """(?i)^\s*[\d.,]+\s*[KMB]?\s*(views?|reactions?|likes?|shares?|comments?|plays?|replies|reposts?|retweets?|saves?|bookmarks?|followers?|watchers?)\s*$""",
+        )
+        private val SOCIAL_INLINE_STATS_REGEX = Regex(
+            """(?i)\b[\d.,]+\s*[KMB]?\s*(views?|reactions?|likes?|shares?|comments?|plays?|replies|reposts?|retweets?)\b(\s*[·•,|–—-]\s*)?""",
+        )
+        private val SOCIAL_LEADING_NOISE_REGEX = Regex("""^[\s·•,|–—\-:]+""")
+        private val SOCIAL_TRAILING_NOISE_REGEX = Regex("""[\s·•,|–—\-:]+$""")
+
+        fun sanitizeMediaTitle(rawTitle: String, sourceUrl: String): String {
+            val lowerUrl = sourceUrl.lowercase(Locale.US)
+            val fallback = when {
+                lowerUrl.contains("instagram.com") -> when {
+                    lowerUrl.contains("/reel") -> "Instagram Reel"
+                    else -> "Instagram Video"
+                }
+                lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch") -> when {
+                    lowerUrl.contains("/reel") -> "Facebook Reel"
+                    else -> "Facebook Video"
+                }
+                else -> "Untitled media"
+            }
+
+            val trimmed = rawTitle.trim()
+            if (trimmed.isEmpty()) return fallback
+
+            val isSocialSource = lowerUrl.contains("facebook.com") ||
+                lowerUrl.contains("fb.watch") ||
+                lowerUrl.contains("instagram.com")
+            if (!isSocialSource && !SOCIAL_INLINE_STATS_REGEX.containsMatchIn(trimmed)) {
+                return trimmed
+            }
+
+            // Split on common social separator pipes / bullets and drop pure stats chunks
+            val segments = trimmed.split(Regex("""\s*[|·•]\s*"""))
+                .map { it.trim() }
+                .filter { segment ->
+                    segment.isNotEmpty() && !SOCIAL_NOISE_SEGMENT_REGEX.matches(segment)
+                }
+
+            val joined = segments.joinToString(" · ")
+                .replace(SOCIAL_INLINE_STATS_REGEX, " ")
+                .replace(Regex("""\s{2,}"""), " ")
+                .replace(SOCIAL_LEADING_NOISE_REGEX, "")
+                .replace(SOCIAL_TRAILING_NOISE_REGEX, "")
+                .trim()
+
+            // Remove bare site suffix left behind by extractors
+            val withoutSiteSuffix = joined
+                .replace(Regex("""(?i)\s*[|·•–—-]\s*(facebook|instagram)\s*$"""), "")
+                .trim()
+                .replace(SOCIAL_TRAILING_NOISE_REGEX, "")
+                .trim()
+
+            val looksMeaningful = withoutSiteSuffix.any { it.isLetter() } &&
+                withoutSiteSuffix.length >= 2 &&
+                !withoutSiteSuffix.equals("facebook", ignoreCase = true) &&
+                !withoutSiteSuffix.equals("instagram", ignoreCase = true)
+
+            return if (looksMeaningful) {
+                if (withoutSiteSuffix.length > 100) {
+                    withoutSiteSuffix.take(100).trimEnd() + "…"
+                } else {
+                    withoutSiteSuffix
+                }
+            } else {
+                fallback
+            }
         }
 
         fun formatApproxSize(bytes: Long): String {

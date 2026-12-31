@@ -101,6 +101,7 @@ import com.xplay.media.ui.home.HomeScreen
 import com.xplay.media.ui.home.HomeSearchOverlay
 import com.xplay.media.ui.home.YtDlpSearchState
 import com.xplay.media.ui.me.AboutSubScreen
+import com.xplay.media.ui.me.AppUpdateDialogs
 import com.xplay.media.ui.me.CleanSubScreen
 import com.xplay.media.ui.me.DownloadsSubScreen
 import com.xplay.media.ui.me.FileTransferSubScreen
@@ -110,6 +111,7 @@ import com.xplay.media.ui.me.MeAction
 import com.xplay.media.ui.me.MeScreen
 import com.xplay.media.ui.me.MediaManageSubScreen
 import com.xplay.media.ui.me.Mp3ConverterSubScreen
+import com.xplay.media.ui.me.rememberAppUpdateUiState
 import com.xplay.media.network.DownloadDeleteOutcome
 import com.xplay.media.network.SmbServersCodec
 import com.xplay.media.network.SmbSessionRegistry
@@ -610,6 +612,7 @@ private fun XPlayRootShell(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val searchState = remember { YtDlpSearchState() }
+    val appUpdateState = rememberAppUpdateUiState()
 
     var selectedDestination by remember { mutableStateOf(XPlayDestination.VIDEOS) }
     var visitedTabs by remember { mutableStateOf(setOf(XPlayDestination.VIDEOS)) }
@@ -623,6 +626,12 @@ private fun XPlayRootShell(
     var overlayRoute by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     var activeDetailVideo by remember { mutableStateOf<VideoItem?>(null) }
     var activePlayerVideo by remember { mutableStateOf<VideoItem?>(null) }
+
+    LaunchedEffect(showSplash, isInPipMode, activePlayerVideo) {
+        if (!showSplash && !isInPipMode && activePlayerVideo == null) {
+            appUpdateState.checkSilentlyOnStartup()
+        }
+    }
     var activeDownloadSheetInfo by remember { mutableStateOf<YtDlpMediaInfo?>(null) }
     var enterPipOnLaunch by remember { mutableStateOf(false) }
 
@@ -2066,6 +2075,9 @@ private fun XPlayRootShell(
                 onDismiss = { showThemeSheet = false },
             )
         }
+
+        // Auto-update ModalBottomSheet & unknown-sources install permission dialog
+        AppUpdateDialogs(state = appUpdateState)
 
         // Seamless pure-black opening splash overlay (plays once per cold start; removed on finish)
         if (showSplash) {
