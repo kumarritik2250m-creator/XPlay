@@ -30,7 +30,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -1420,7 +1419,7 @@ internal fun InAppBrowserOverlay(
                 }
 
                 // Matte dark launch overlay preventing black flash until page commits or reaches 25%
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showLaunchOverlay,
                     enter = fadeIn(tween(120)),
                     exit = fadeOut(tween(180)),
