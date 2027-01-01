@@ -2,6 +2,12 @@ name: Release Signed APK
 
 on:
   push:
+    branches:
+      - main
+    paths-ignore:
+      - 'remote/**'
+      - '**/*.md'
+      - '.github/workflows/build-debug-apk.yml'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -15,6 +21,10 @@ on:
         required: false
         type: string
         default: ''
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -64,16 +74,35 @@ jobs:
             exit 1
           fi
 
-      - name: Determine release tag
+      - name: Resolve version and release mode
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG_NAME="$INPUT_TAG"
-          else
+            PUBLISH_RELEASE="true"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             TAG_NAME="$GITHUB_REF_NAME"
+            PUBLISH_RELEASE="true"
+          else
+            VERSION_NAME=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
+            if [ -z "$VERSION_NAME" ]; then
+              echo "::error::Could not extract versionName from app/build.gradle.kts."
+              exit 1
+            fi
+            TAG_NAME="v${VERSION_NAME}"
+            TAG_EXISTS=$(git ls-remote --tags origin "refs/tags/${TAG_NAME}")
+            if [ -n "$TAG_EXISTS" ] || gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              PUBLISH_RELEASE="false"
+              echo "Tag/release ${TAG_NAME} already exists; building signed APK artifact only."
+            else
+              PUBLISH_RELEASE="true"
+              echo "Tag/release ${TAG_NAME} does not exist yet; will publish GitHub Release."
+            fi
           fi
           if [ -z "$TAG_NAME" ]; then
             echo "::error::Could not determine release tag name."
@@ -86,6 +115,7 @@ jobs:
               ;;
           esac
           echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "PUBLISH_RELEASE=$PUBLISH_RELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Build signed release APK
         env:
@@ -111,8 +141,16 @@ jobs:
           cp "$APK_PATH" "$TARGET_APK"
           ls -lh "$TARGET_APK"
 
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XPlay-${{ steps.meta.outputs.TAG_NAME }}-release-apk
+          path: XPlay-${{ steps.meta.outputs.TAG_NAME }}-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish GitHub Release (custom notes)
-        if: inputs.release_notes != ''
+        if: steps.meta.outputs.PUBLISH_RELEASE == 'true' && github.event_name == 'workflow_dispatch' && inputs.release_notes != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.TAG_NAME }}
@@ -120,7 +158,7 @@ jobs:
           body: ${{ inputs.release_notes }}
 
       - name: Publish GitHub Release (auto-generated notes)
-        if: inputs.release_notes == ''
+        if: steps.meta.outputs.PUBLISH_RELEASE == 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_notes == '')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.TAG_NAME }}
