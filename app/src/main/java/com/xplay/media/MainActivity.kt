@@ -243,8 +243,12 @@ class MainActivity : FragmentActivity() {
             if (!hasActiveVideoPlayer && com.xplay.media.browser.WebMediaBridge.isBrowserActive) {
                 when (action) {
                     ACTION_PIP_REWIND -> com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, -10_000L)
-                    ACTION_PIP_PLAY_PAUSE -> com.xplay.media.browser.WebMediaBridge.togglePlayPause(this@MainActivity)
+                    ACTION_PIP_PLAY_PAUSE -> {
+                        com.xplay.media.browser.WebMediaBridge.togglePlayPause(this@MainActivity)
+                        updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value)
+                    }
                     ACTION_PIP_FORWARD -> com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, 10_000L)
+                    ACTION_PIP_AUDIO_ONLY -> enterAudioOnlyFromPip()
                 }
                 return
             }
@@ -276,6 +280,7 @@ class MainActivity : FragmentActivity() {
             addAction(ACTION_PIP_REWIND)
             addAction(ACTION_PIP_PLAY_PAUSE)
             addAction(ACTION_PIP_FORWARD)
+            addAction(ACTION_PIP_AUDIO_ONLY)
         }
         ContextCompat.registerReceiver(
             this,
@@ -290,14 +295,19 @@ class MainActivity : FragmentActivity() {
                 com.xplay.media.browser.WebMediaBridge.isBrowserActiveFlow,
                 com.xplay.media.browser.WebMediaBridge.isYouTubeActiveFlow,
                 com.xplay.media.browser.WebMediaBridge.isPlaying,
-            ) { browserActive, ytActive, webPlaying ->
-                browserActive && ytActive && webPlaying
+                com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackgroundFlow,
+            ) { browserActive, ytActive, webPlaying, audioOnly ->
+                browserActive && ytActive && webPlaying && !audioOnly
             }.collect { webCanPip ->
                 if (!hasActiveVideoPlayer) {
-                    if (!isInPictureInPictureMode) {
+                    if (!isInPictureInPictureMode && !com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) {
                         com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = webCanPip
                     }
-                    updateActivityPipParams(16, 9, webCanPip)
+                    updateActivityPipParams(
+                        16,
+                        9,
+                        com.xplay.media.browser.WebMediaBridge.isPlaying.value,
+                    )
                 }
             }
         }
@@ -393,6 +403,10 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(com.xplay.media.browser.WebMediaPlaybackService.EXTRA_RESUME_FROM_AUDIO_ONLY, false)) {
+            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground()
+            intent.removeExtra(com.xplay.media.browser.WebMediaPlaybackService.EXTRA_RESUME_FROM_AUDIO_ONLY)
+        }
         handleIncomingViewIntent(intent)
         handleIncomingShareIntent(intent)
         if (externalMediaEventState.value != null || sharedUrlEventState.value != null) {
@@ -445,13 +459,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (!isInPictureInPictureMode) {
-            com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
-        }
+        com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
     }
 
     override fun onResume() {
         super.onResume()
+        if (!isInPictureInPictureMode) {
+            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground()
+        }
         com.xplay.media.browser.WebMediaPlaybackService.onHostResumed()
         repository.refreshPermissionStatus(triggerScanIfGranted = true)
         audioController.ensureConnected()
@@ -459,7 +474,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer && !isInPictureInPictureMode) {
+        val keepWebAlive = com.xplay.media.browser.WebMediaBridge.shouldKeepWebAlive()
+        if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer && !isInPictureInPictureMode && !keepWebAlive) {
             vaultUnlockModeState.value = VaultUnlockMode.LOCKED
             vaultManager.clearTempDecryptedFiles()
         }
@@ -467,6 +483,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) return
         if (hasActiveVideoPlayer && autoEnterPipEnabled && currentVideoPlaying && !isInPictureInPictureMode) {
             enterXPlayPipMode()
         } else if (
@@ -490,15 +507,36 @@ class MainActivity : FragmentActivity() {
                 com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip =
                     com.xplay.media.browser.WebMediaBridge.isPlaying.value
             }
+            com.xplay.media.browser.WebMediaBridge.isInPipMode = true
+            isInPipModeState.value = true
+            if (!hasActiveVideoPlayer) {
+                updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value)
+            }
+        } else {
+            com.xplay.media.browser.WebMediaBridge.isInPipMode = false
+            isInPipModeState.value = false
+            if (com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) {
+                // Keep foreground notification & WebView playback alive during PiP -> Audio-Only transition
+                com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+            }
         }
-        com.xplay.media.browser.WebMediaBridge.isInPipMode = isInPictureInPictureMode
-        isInPipModeState.value = isInPictureInPictureMode
     }
 
     override fun onDestroy() {
         vaultManager.clearTempDecryptedFiles()
         runCatching { unregisterReceiver(pipReceiver) }
         super.onDestroy()
+    }
+
+    private fun enterAudioOnlyFromPip() {
+        if (!com.xplay.media.browser.WebMediaBridge.isBrowserActive ||
+            !com.xplay.media.browser.WebMediaBridge.isYouTubeActive
+        ) {
+            return
+        }
+        com.xplay.media.browser.WebMediaBridge.enterAudioOnlyBackground(this)
+        updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value)
+        runCatching { moveTaskToBack(true) }
     }
 
     private fun enterBrowserPipMode() {
@@ -536,7 +574,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun buildPipParams(width: Int, height: Int, isPlaying: Boolean): PictureInPictureParams {
-        val browserCanPip = !hasActiveVideoPlayer && com.xplay.media.browser.WebMediaBridge.canEnterPip()
+        val audioOnly = com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground
+        val browserCanPip = !hasActiveVideoPlayer && !audioOnly && com.xplay.media.browser.WebMediaBridge.canEnterPip()
         val nativeCanPip = hasActiveVideoPlayer && autoEnterPipEnabled && isPlaying
         val rational = if (!hasActiveVideoPlayer) {
             Rational(16, 9)
@@ -547,48 +586,69 @@ class MainActivity : FragmentActivity() {
         }
 
         val immutableFlag = PendingIntent.FLAG_IMMUTABLE
-        val rewIntent = PendingIntent.getBroadcast(
-            this,
-            101,
-            Intent(ACTION_PIP_REWIND).setPackage(packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag,
-        )
         val playPauseIntent = PendingIntent.getBroadcast(
             this,
             102,
             Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag,
         )
-        val ffIntent = PendingIntent.getBroadcast(
-            this,
-            103,
-            Intent(ACTION_PIP_FORWARD).setPackage(packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag,
+        val playPauseAction = RemoteAction(
+            Icon.createWithResource(
+                this,
+                if (isPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play,
+            ),
+            if (isPlaying) "Pause" else "Play",
+            if (isPlaying) "Pause playback" else "Resume playback",
+            playPauseIntent,
         )
 
-        val actions = listOf(
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_rew),
-                "Back 10s",
-                "Rewind 10 seconds",
-                rewIntent,
-            ),
-            RemoteAction(
-                Icon.createWithResource(
-                    this,
-                    if (isPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play,
+        val maxActions = runCatching { maxNumPictureInPictureActions }.getOrDefault(3).coerceAtLeast(1)
+        val rawActions = if (!hasActiveVideoPlayer) {
+            val audioIntent = PendingIntent.getBroadcast(
+                this,
+                104,
+                Intent(ACTION_PIP_AUDIO_ONLY).setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag,
+            )
+            listOf(
+                playPauseAction,
+                RemoteAction(
+                    Icon.createWithResource(this, R.drawable.ic_pip_audio),
+                    "Audio",
+                    "Switch to background audio",
+                    audioIntent,
                 ),
-                if (isPlaying) "Pause" else "Play",
-                if (isPlaying) "Pause playback" else "Resume playback",
-                playPauseIntent,
-            ),
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_ff),
-                "Forward 10s",
-                "Forward 10 seconds",
-                ffIntent,
-            ),
-        )
+            )
+        } else {
+            val rewIntent = PendingIntent.getBroadcast(
+                this,
+                101,
+                Intent(ACTION_PIP_REWIND).setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag,
+            )
+            val ffIntent = PendingIntent.getBroadcast(
+                this,
+                103,
+                Intent(ACTION_PIP_FORWARD).setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag,
+            )
+            listOf(
+                RemoteAction(
+                    Icon.createWithResource(this, R.drawable.ic_pip_rew),
+                    "Back 10s",
+                    "Rewind 10 seconds",
+                    rewIntent,
+                ),
+                playPauseAction,
+                RemoteAction(
+                    Icon.createWithResource(this, R.drawable.ic_pip_ff),
+                    "Forward 10s",
+                    "Forward 10 seconds",
+                    ffIntent,
+                ),
+            )
+        }
+        val actions = rawActions.take(maxActions)
 
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(rational)
@@ -601,7 +661,7 @@ class MainActivity : FragmentActivity() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(nativeCanPip || browserCanPip)
+            builder.setAutoEnterEnabled(!audioOnly && (nativeCanPip || browserCanPip))
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
@@ -611,6 +671,7 @@ class MainActivity : FragmentActivity() {
         private const val ACTION_PIP_REWIND = "com.xplay.media.PIP_REWIND"
         private const val ACTION_PIP_PLAY_PAUSE = "com.xplay.media.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_FORWARD = "com.xplay.media.PIP_FORWARD"
+        private const val ACTION_PIP_AUDIO_ONLY = "com.xplay.media.PIP_AUDIO_ONLY"
         private val HTTP_URL_REGEX = Regex("""https?://[^\s<>"{}|\\^`]+""", RegexOption.IGNORE_CASE)
         private var hasShownColdStartSplash = false
     }

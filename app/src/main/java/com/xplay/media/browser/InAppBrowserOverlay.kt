@@ -2,6 +2,7 @@ package com.xplay.media.browser
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -55,10 +56,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
@@ -110,6 +113,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
 import java.util.Locale
 
 private val BrowserBaseColor = Color(0xFF0F0F0F)
@@ -120,6 +126,30 @@ private val BrowserAccentRed = Color(0xFFE50914)
 private val BrowserMutedIcon = Color(0xFFB0B3BE)
 
 private const val WEB_LOG_TAG = "XPlayWeb"
+
+/**
+ * Thread-safe in-memory ring buffer (max 60 lines) capturing WebView lifecycle,
+ * UA/engine info, adblock state, redirects, HTTP/SSL errors, and console messages
+ * so users can copy diagnostics directly from the browser overflow menu.
+ */
+private object XPlayWebDebugLog {
+    private const val MAX_LINES = 60
+    private val lines = ArrayDeque<String>(MAX_LINES)
+    private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    @Synchronized
+    fun log(msg: String) {
+        val ts = timeFmt.format(Date())
+        val entry = "$ts $msg"
+        if (lines.size >= MAX_LINES) {
+            lines.removeFirst()
+        }
+        lines.addLast(entry)
+    }
+
+    @Synchronized
+    fun dump(): String = if (lines.isEmpty()) "(no XPlayWeb logs recorded)" else lines.joinToString("\n")
+}
 
 private val EMPTY_AD_CORS_HEADERS = mapOf(
     "Access-Control-Allow-Origin" to "*",
@@ -164,6 +194,9 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   window.__xplayCleanup = function() {
     window.__xplayInPip = false;
     window.__xplayPipActive = false;
+    window.__xplayAudioOnly = false;
+    window.__xplayKeepAlive = false;
+    window.__xplayUserPaused = false;
     var fns = window.__xplayCleanupFns || [];
     for (var i = 0; i < fns.length; i++) {
       try { fns[i](); } catch (e) {}
@@ -286,6 +319,11 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     var enter = !!enabled;
     window.__xplayInPip = enter;
     window.__xplayPipActive = enter;
+    if (window.__xplaySyncKeepAlive) {
+      window.__xplaySyncKeepAlive(!!shouldResume);
+    } else {
+      window.__xplayKeepAlive = !!(enter || window.__xplayAudioOnly);
+    }
 
     var existing = document.getElementById(pipStyleId);
     if (!enter) {
@@ -308,6 +346,10 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
     if (!isWatchPage()) {
       return;
+    }
+
+    if (shouldResume) {
+      window.__xplayUserPaused = false;
     }
 
     // Preferred: enter HTML5 fullscreen so WebChromeClient.onShowCustomView owns the native surface
@@ -346,11 +388,11 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     injectBaseStyles(true);
 
     // Resume playback if Activity transition momentarily paused the video
-    if (shouldResume) {
+    if (shouldResume && !window.__xplayUserPaused) {
       setTimeout(function() {
         try {
           var v2 = document.querySelector('video');
-          if (window.__xplayInPip && v2 && v2.paused && !v2.ended) {
+          if (window.__xplayKeepAlive && !window.__xplayUserPaused && v2 && v2.paused && !v2.ended) {
             v2.play().catch(function() {});
           }
         } catch (e) {}
@@ -507,16 +549,68 @@ private const val YOUTUBE_BG_PLAY_JS = """
   if (window.__xplayBgPlayInstalled) return;
   window.__xplayBgPlayInstalled = true;
   window.__xplayCleanupFns = window.__xplayCleanupFns || [];
+  window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly);
+  window.__xplayAudioOnly = !!window.__xplayAudioOnly;
+  window.__xplayUserPaused = !!window.__xplayUserPaused;
 
-  // Override visibility ONLY while window.__xplayInPip === true on YouTube /watch
+  // Override visibility & lifecycle events ONLY while window.__xplayKeepAlive === true on YouTube /watch
   var origHiddenDesc = null;
   var origVisDesc = null;
   var origWkHiddenDesc = null;
   var origWkVisDesc = null;
-  function isPipWatch() {
+  var keepAliveInterval = null;
+
+  function isWatchPath() {
     var p = (location.pathname || '').toLowerCase();
-    return !!window.__xplayInPip && (p === '/watch' || p.indexOf('/watch/') === 0);
+    return p === '/watch' || p.indexOf('/watch/') === 0;
   }
+  function isKeepAliveWatch() {
+    return !!window.__xplayKeepAlive && isWatchPath();
+  }
+
+  function ensureKeepAliveLoop() {
+    if (window.__xplayKeepAlive) {
+      if (!keepAliveInterval) {
+        keepAliveInterval = setInterval(function() {
+          if (!window.__xplayKeepAlive) {
+            clearInterval(keepAliveInterval);
+            keepAliveInterval = null;
+            return;
+          }
+          if (window.__xplayUserPaused || !isWatchPath()) return;
+          try {
+            var v = document.querySelector('video');
+            if (v && v.paused && !v.ended && v.readyState >= 2) {
+              v.play().catch(function() {});
+            }
+          } catch (e) {}
+        }, 600);
+      }
+    } else if (keepAliveInterval) {
+      clearInterval(keepAliveInterval);
+      keepAliveInterval = null;
+    }
+  }
+
+  window.__xplaySyncKeepAlive = function(shouldResume) {
+    window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly);
+    if (window.__xplayKeepAlive && shouldResume) {
+      window.__xplayUserPaused = false;
+      try {
+        var v = document.querySelector('video');
+        if (v && v.paused && !v.ended) {
+          v.play().catch(function() {});
+        }
+      } catch (e) {}
+    }
+    ensureKeepAliveLoop();
+  };
+
+  window.__xplaySetAudioOnly = function(enabled, shouldResume) {
+    window.__xplayAudioOnly = !!enabled;
+    window.__xplaySyncKeepAlive(!!shouldResume);
+  };
+
   try {
     origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden') || Object.getOwnPropertyDescriptor(document, 'hidden');
     origVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState') || Object.getOwnPropertyDescriptor(document, 'visibilityState');
@@ -525,41 +619,44 @@ private const val YOUTUBE_BG_PLAY_JS = """
 
     Object.defineProperty(document, 'hidden', {
       get: function() {
-        if (isPipWatch()) return false;
+        if (isKeepAliveWatch()) return false;
         return origHiddenDesc && origHiddenDesc.get ? origHiddenDesc.get.call(document) : false;
       },
       configurable: true
     });
     Object.defineProperty(document, 'visibilityState', {
       get: function() {
-        if (isPipWatch()) return 'visible';
+        if (isKeepAliveWatch()) return 'visible';
         return origVisDesc && origVisDesc.get ? origVisDesc.get.call(document) : 'visible';
       },
       configurable: true
     });
     Object.defineProperty(document, 'webkitHidden', {
       get: function() {
-        if (isPipWatch()) return false;
+        if (isKeepAliveWatch()) return false;
         return origWkHiddenDesc && origWkHiddenDesc.get ? origWkHiddenDesc.get.call(document) : false;
       },
       configurable: true
     });
     Object.defineProperty(document, 'webkitVisibilityState', {
       get: function() {
-        if (isPipWatch()) return 'visible';
+        if (isKeepAliveWatch()) return 'visible';
         return origWkVisDesc && origWkVisDesc.get ? origWkVisDesc.get.call(document) : 'visible';
       },
       configurable: true
     });
   } catch (e) {}
 
-  var blockVisibilityInPip = function(e) {
-    if (isPipWatch()) {
+  var blockInKeepAlive = function(e) {
+    if (isKeepAliveWatch()) {
       e.stopImmediatePropagation();
     }
   };
-  document.addEventListener('visibilitychange', blockVisibilityInPip, true);
-  document.addEventListener('webkitvisibilitychange', blockVisibilityInPip, true);
+  document.addEventListener('visibilitychange', blockInKeepAlive, true);
+  document.addEventListener('webkitvisibilitychange', blockInKeepAlive, true);
+  document.addEventListener('pagehide', blockInKeepAlive, true);
+  window.addEventListener('pagehide', blockInKeepAlive, true);
+  window.addEventListener('blur', blockInKeepAlive, true);
 
   function readTitle() {
     var selectors = [
@@ -619,7 +716,16 @@ private const val YOUTUBE_BG_PLAY_JS = """
     v.__xplayHooked = true;
     v.addEventListener('play', function() { pushMeta(v, true); });
     v.addEventListener('playing', function() { pushMeta(v, true); });
-    v.addEventListener('pause', function() { pushMeta(v, true); });
+    v.addEventListener('pause', function() {
+      if (isKeepAliveWatch() && !window.__xplayUserPaused && !v.ended) {
+        setTimeout(function() {
+          if (isKeepAliveWatch() && !window.__xplayUserPaused && v.paused && !v.ended) {
+            v.play().catch(function() {});
+          }
+        }, 80);
+      }
+      pushMeta(v, true);
+    });
     v.addEventListener('ended', function() { pushMeta(v, true); });
     v.addEventListener('seeked', function() { pushMeta(v, true); });
     v.addEventListener('loadedmetadata', function() { pushMeta(v, true); });
@@ -634,12 +740,17 @@ private const val YOUTUBE_BG_PLAY_JS = """
   }
 
   scanVideos();
+  ensureKeepAliveLoop();
   var scanInterval = setInterval(scanVideos, 1200);
 
   window.__xplayCleanupFns.push(function() {
     clearInterval(scanInterval);
-    document.removeEventListener('visibilitychange', blockVisibilityInPip, true);
-    document.removeEventListener('webkitvisibilitychange', blockVisibilityInPip, true);
+    if (keepAliveInterval) { clearInterval(keepAliveInterval); keepAliveInterval = null; }
+    document.removeEventListener('visibilitychange', blockInKeepAlive, true);
+    document.removeEventListener('webkitvisibilitychange', blockInKeepAlive, true);
+    document.removeEventListener('pagehide', blockInKeepAlive, true);
+    window.removeEventListener('pagehide', blockInKeepAlive, true);
+    window.removeEventListener('blur', blockInKeepAlive, true);
     try { delete document.hidden; } catch (e) {}
     try { delete document.visibilityState; } catch (e) {}
     try { delete document.webkitHidden; } catch (e) {}
@@ -792,7 +903,7 @@ private fun isHttpsUrl(url: String): Boolean {
 }
 
 private fun injectYouTubeScripts(view: WebView, config: RemoteBrowserConfig) {
-    val host = (view as? BackgroundAudioWebView)?.currentMainHost.orEmpty()
+    val host = (view as? XPlayWebView)?.currentMainHost.orEmpty()
     if (!isYouTubeHost(host) || isMetaHost(host)) return
     view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
     if (config.enableYoutubeAdSkip) {
@@ -812,10 +923,10 @@ private fun injectYouTubeScripts(view: WebView, config: RemoteBrowserConfig) {
 
 /**
  * Custom WebView subclass that keeps Chromium media decoders alive when the
- * window becomes hidden (screen off / app minimized) while on YouTube, tracks
- * strict YouTube-only ad-block isolation, and notifies scroll direction for the Download pill.
+ * window becomes hidden (PiP / Audio-Only background / screen off) while on YouTube,
+ * tracks strict YouTube-only ad-block isolation, and notifies scroll direction.
  */
-private class BackgroundAudioWebView(context: Context) : WebView(context) {
+private class XPlayWebView(context: Context) : WebView(context) {
     @Volatile
     var currentMainHost: String = ""
 
@@ -835,11 +946,15 @@ private class BackgroundAudioWebView(context: Context) : WebView(context) {
      */
     fun updateNavigationHost(url: String?, stopWhenLeavingYouTube: Boolean) {
         val nextHost = extractHost(url)
-        val wasYouTube = isYouTubeHost(currentMainHost)
+        val prevHost = currentMainHost
+        val wasYouTube = isYouTubeHost(prevHost)
         val nextIsYouTube = isYouTubeHost(nextHost)
         currentMainHost = nextHost
         isAdBlockActive = nextIsYouTube
         keepPlayingInBackground = nextIsYouTube
+        if (prevHost != nextHost) {
+            XPlayWebDebugLog.log("host=$nextHost adBlock=$nextIsYouTube (from=$prevHost)")
+        }
         if (wasYouTube && !nextIsYouTube) {
             if (stopWhenLeavingYouTube) {
                 runCatching { stopLoading() }
@@ -867,7 +982,9 @@ private class BackgroundAudioWebView(context: Context) : WebView(context) {
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
-        if ((keepPlayingInBackground || WebMediaBridge.isInPipMode) && visibility != View.VISIBLE) {
+        if ((keepPlayingInBackground || WebMediaBridge.isInPipMode || WebMediaBridge.isAudioOnlyBackground) &&
+            visibility != View.VISIBLE
+        ) {
             super.onWindowVisibilityChanged(View.VISIBLE)
         } else {
             super.onWindowVisibilityChanged(visibility)
@@ -949,18 +1066,19 @@ internal fun InAppBrowserOverlay(
         }
     }
 
+    var activeInitialUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
     var loadProgress by remember(initialUrl) { mutableIntStateOf(0) }
     var webViewGeneration by remember(initialUrl) { mutableIntStateOf(0) }
-    var isPageCommitted by remember(initialUrl, webViewGeneration) { mutableStateOf(false) }
-    var initialUrlLoadedForGen by remember(initialUrl, webViewGeneration) { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<BackgroundAudioWebView?>(null) }
+    var isPageCommitted by remember(activeInitialUrl, webViewGeneration) { mutableStateOf(false) }
+    var initialUrlLoadedForGen by remember(activeInitialUrl, webViewGeneration) { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<XPlayWebView?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var isScrollingDown by remember { mutableStateOf(false) }
     var scrollSettleJob by remember { mutableStateOf<Job?>(null) }
     var customVideoView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-    val handledIntentFallbacks = remember(initialUrl, webViewGeneration) { mutableSetOf<String>() }
+    val handledIntentFallbacks = remember(activeInitialUrl, webViewGeneration) { mutableSetOf<String>() }
 
     val isCurrentYouTube = remember(currentUrl) { isYouTubeUrl(currentUrl) }
     val isDownloadable = remember(currentUrl, compiledDownloadPatterns) {
@@ -969,12 +1087,34 @@ internal fun InAppBrowserOverlay(
     val isLoading = loadProgress in 1..99
     val showLaunchOverlay = !isInPipMode && customVideoView == null && !isPageCommitted && loadProgress < 25
 
-    // Load initialUrl strictly ONCE per (initialUrl, webViewGeneration) — never inside AndroidView.update
-    LaunchedEffect(webViewRef, initialUrl, webViewGeneration) {
+    fun recreateWebViewForUrl(targetUrl: String) {
+        XPlayWebDebugLog.log("recreateWebView target=$targetUrl")
+        webViewRef?.let { oldWv ->
+            WebMediaBridge.detach(oldWv)
+            runCatching {
+                oldWv.cleanupYouTubeArtifacts()
+                oldWv.stopLoading()
+                oldWv.setOnTouchListener(null)
+                oldWv.onScrollDirectionChanged = null
+                oldWv.removeAllViews()
+                oldWv.destroy()
+            }
+        }
+        webViewRef = null
+        currentUrl = targetUrl
+        activeInitialUrl = targetUrl
+        loadProgress = 0
+        isPageCommitted = false
+        initialUrlLoadedForGen = false
+        webViewGeneration++
+    }
+
+    // Load activeInitialUrl strictly ONCE per (activeInitialUrl, webViewGeneration) — never inside AndroidView.update
+    LaunchedEffect(webViewRef, activeInitialUrl, webViewGeneration) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!initialUrlLoadedForGen) {
             initialUrlLoadedForGen = true
-            wv.loadUrl(initialUrl)
+            wv.loadUrl(activeInitialUrl)
         }
     }
 
@@ -1032,7 +1172,7 @@ internal fun InAppBrowserOverlay(
             wv.setBackgroundColor(android.graphics.Color.BLACK)
         }
         if (isCurrentYouTube) {
-            val shouldResume = isInPipMode && WebMediaBridge.wasPlayingBeforePip
+            val shouldResume = isInPipMode && WebMediaBridge.wasPlayingBeforePip && !WebMediaBridge.userPaused
             wv.post {
                 wv.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip($isInPipMode, $shouldResume);}", null)
             }
@@ -1057,29 +1197,41 @@ internal fun InAppBrowserOverlay(
 
     BackHandler(onBack = { handleBackOrClose() })
 
-    // Manage WebView lifecycle without pausing YouTube media or PiP video
+    // Manage WebView lifecycle without pausing YouTube media, PiP video, or Audio-Only playback
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             val wv = webViewRef ?: return@LifecycleEventObserver
             val onYouTube = isYouTubeHost(wv.currentMainHost)
+            val keepAlive = WebMediaBridge.shouldKeepWebAlive()
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
-                    if (WebMediaBridge.isInPipMode) {
-                        // NEVER call webView.onPause() or pauseTimers() while in PiP
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                -> {
+                    if (keepAlive || onYouTube) {
+                        // NEVER call webView.onPause() or pauseTimers() while in PiP / Audio-Only / YouTube background
                         if (onYouTube) {
                             WebMediaPlaybackService.onHostPaused(appContext)
                         }
-                    } else if (onYouTube) {
-                        WebMediaPlaybackService.onHostPaused(appContext)
                     } else {
                         wv.onPause()
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    if (!WebMediaBridge.isInPipMode) {
+                        WebMediaBridge.exitAudioOnlyBackground()
+                    }
                     WebMediaPlaybackService.onHostResumed()
                     wv.onResume()
                     if (onYouTube) {
                         injectYouTubeScripts(wv, RemoteConfigManager.activeConfig.browser)
+                        if (!WebMediaBridge.isInPipMode && !WebMediaBridge.isAudioOnlyBackground) {
+                            wv.post {
+                                wv.evaluateJavascript(
+                                    "if(window.__xplaySyncKeepAlive){window.__xplaySyncKeepAlive(false);}",
+                                    null,
+                                )
+                            }
+                        }
                     }
                 }
                 else -> Unit
@@ -1337,6 +1489,53 @@ internal fun InAppBrowserOverlay(
                                         ).show()
                                     },
                                 )
+                                if (isCurrentYouTube) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Background Audio",
+                                                color = PrimaryWhite,
+                                                fontFamily = appFont,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Headphones,
+                                                contentDescription = "Play in background audio mode",
+                                                tint = TextSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            XPlayWebDebugLog.log("Background Audio selected from menu")
+                                            WebMediaBridge.enterAudioOnlyBackground(appContext)
+                                            runCatching { (context as? Activity)?.moveTaskToBack(true) }
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Copy Debug Log",
+                                            color = PrimaryWhite,
+                                            fontFamily = appFont,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.BugReport,
+                                            contentDescription = "Copy browser debug log",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        clipboard.setText(AnnotatedString(XPlayWebDebugLog.dump()))
+                                        Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
                             }
                         }
 
@@ -1373,11 +1572,12 @@ internal fun InAppBrowserOverlay(
                     .fillMaxWidth()
                     .weight(1f),
             ) {
-                key(initialUrl, webViewGeneration) {
+                key(activeInitialUrl, webViewGeneration) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
-                            BackgroundAudioWebView(ctx).apply {
+                            val isInitialYouTube = isYouTubeHost(activeInitialUrl)
+                            XPlayWebView(ctx).apply {
                                 // Keep default LAYER_TYPE_NONE so HTML5 <video> overlays render reliably on Vivo/iQOO/Android
                                 setLayerType(View.LAYER_TYPE_NONE, null)
                                 setBackgroundColor(android.graphics.Color.BLACK)
@@ -1395,7 +1595,7 @@ internal fun InAppBrowserOverlay(
                                     }
                                     false
                                 }
-                                updateNavigationHost(initialUrl, stopWhenLeavingYouTube = false)
+                                updateNavigationHost(activeInitialUrl, stopWhenLeavingYouTube = false)
                                 onScrollDirectionChanged = { scrollingDown ->
                                     onScrollDirectionEvent(scrollingDown)
                                 }
@@ -1413,9 +1613,10 @@ internal fun InAppBrowserOverlay(
                                 settings.loadWithOverviewMode = true
                                 settings.textZoom = 100
                                 settings.setSupportMultipleWindows(false)
-                                // Match the device WebView engine version & Client Hints (avoid stale hardcoded Chrome UAs)
+                                // Match the device WebView engine version & Client Hints.
+                                // Keep unmodified stock UA on non-YouTube (Meta) hosts so UA matches Sec-CH-UA headers.
                                 val baseUa = WebSettings.getDefaultUserAgent(ctx)
-                                settings.userAgentString = if (initialBrowserCfg.userAgentStripWv) {
+                                settings.userAgentString = if (isInitialYouTube && initialBrowserCfg.userAgentStripWv) {
                                     baseUa.replace("; wv", "")
                                 } else {
                                     baseUa
@@ -1426,14 +1627,24 @@ internal fun InAppBrowserOverlay(
                                 cookieManager.setAcceptCookie(true)
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                                addJavascriptInterface(
-                                    XPlayWebJsBridge(
-                                        appContext = appContext,
-                                        scrollDirectionListener = { scrollingDown ->
-                                            post { onScrollDirectionEvent(scrollingDown) }
-                                        },
-                                    ),
-                                    "XPlayBridge",
+                                // Expose JS bridge strictly on YouTube WebView instances only
+                                if (isInitialYouTube) {
+                                    addJavascriptInterface(
+                                        XPlayWebJsBridge(
+                                            appContext = appContext,
+                                            scrollDirectionListener = { scrollingDown ->
+                                                post { onScrollDirectionEvent(scrollingDown) }
+                                            },
+                                        ),
+                                        "XPlayBridge",
+                                    )
+                                }
+
+                                val wvPkg = runCatching {
+                                    WebView.getCurrentWebViewPackage()?.let { "${it.packageName}/${it.versionName}" }
+                                }.getOrNull() ?: "unknown"
+                                XPlayWebDebugLog.log(
+                                    "init sdk=${Build.VERSION.SDK_INT} wv=$wvPkg host=$currentMainHost adBlock=$isAdBlockActive yt=$isInitialYouTube ua=${settings.userAgentString}",
                                 )
 
                                 val webViewInstance = this
@@ -1452,11 +1663,17 @@ internal fun InAppBrowserOverlay(
                                     }
 
                                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                        if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                            Log.e(
-                                                WEB_LOG_TAG,
-                                                "JS error [${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}",
-                                            )
+                                        if (consoleMessage != null) {
+                                            val lvl = consoleMessage.messageLevel()
+                                            if (lvl == ConsoleMessage.MessageLevel.ERROR || lvl == ConsoleMessage.MessageLevel.WARNING) {
+                                                val msg = "JS $lvl [${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}"
+                                                XPlayWebDebugLog.log(msg.take(260))
+                                                if (lvl == ConsoleMessage.MessageLevel.ERROR) {
+                                                    Log.e(WEB_LOG_TAG, msg)
+                                                } else {
+                                                    Log.w(WEB_LOG_TAG, msg)
+                                                }
+                                            }
                                         }
                                         return super.onConsoleMessage(consoleMessage)
                                     }
@@ -1478,7 +1695,10 @@ internal fun InAppBrowserOverlay(
                                         customVideoView = null
                                         customViewCallback = null
                                         webViewInstance.post {
-                                            if (isYouTubeHost(webViewInstance.currentMainHost) && !WebMediaBridge.isInPipMode) {
+                                            if (isYouTubeHost(webViewInstance.currentMainHost) &&
+                                                !WebMediaBridge.isInPipMode &&
+                                                !WebMediaBridge.isAudioOnlyBackground
+                                            ) {
                                                 webViewInstance.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip(false, false);}", null)
                                             }
                                         }
@@ -1514,16 +1734,26 @@ internal fun InAppBrowserOverlay(
                                         }
                                         val target = request?.url ?: return false
                                         val scheme = target.scheme?.lowercase(Locale.US)
+                                        val targetStr = target.toString()
+                                        XPlayWebDebugLog.log("shouldOverride main=${request.isForMainFrame} url=$targetStr")
                                         if (scheme == "http" || scheme == "https") {
-                                            (view as? BackgroundAudioWebView)?.updateNavigationHost(
-                                                url = target.toString(),
+                                            val wv = view as? XPlayWebView
+                                            val wasYouTube = isYouTubeHost(wv?.currentMainHost)
+                                            val nextIsYouTube = isYouTubeHost(targetStr)
+                                            if (wv != null && wasYouTube != nextIsYouTube) {
+                                                // Recreate WebView cleanly across YouTube <-> non-YouTube boundary
+                                                wv.post { recreateWebViewForUrl(targetStr) }
+                                                return true
+                                            }
+                                            wv?.updateNavigationHost(
+                                                url = targetStr,
                                                 stopWhenLeavingYouTube = true,
                                             )
                                             return false
                                         }
                                         if (scheme == "intent") {
                                             val fallback = runCatching {
-                                                Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
+                                                Intent.parseUri(targetStr, Intent.URI_INTENT_SCHEME)
                                                     .getStringExtra("browser_fallback_url")
                                             }.getOrNull()
                                             if (!fallback.isNullOrBlank() &&
@@ -1531,7 +1761,13 @@ internal fun InAppBrowserOverlay(
                                                 !fallback.equals("about:blank", ignoreCase = true) &&
                                                 handledIntentFallbacks.add(fallback)
                                             ) {
-                                                view?.loadUrl(fallback)
+                                                XPlayWebDebugLog.log("intent fallback=$fallback")
+                                                val wv = view as? XPlayWebView
+                                                if (wv != null && isYouTubeHost(wv.currentMainHost) != isYouTubeHost(fallback)) {
+                                                    wv.post { recreateWebViewForUrl(fallback) }
+                                                } else {
+                                                    view?.loadUrl(fallback)
+                                                }
                                             }
                                         }
                                         // Safely swallow fb://, instagram://, market://, intent://
@@ -1543,7 +1779,7 @@ internal fun InAppBrowserOverlay(
                                         request: WebResourceRequest?,
                                     ): WebResourceResponse? {
                                         // Zero interference on non-YouTube sites; never call webView.url off main thread
-                                        val wv = (view as? BackgroundAudioWebView) ?: webViewInstance
+                                        val wv = (view as? XPlayWebView) ?: webViewInstance
                                         if (!wv.isAdBlockActive || !isYouTubeHost(wv.currentMainHost)) {
                                             return null
                                         }
@@ -1572,7 +1808,7 @@ internal fun InAppBrowserOverlay(
                                     private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
                                         if (url.isNullOrBlank()) return
                                         val host = extractHost(url)
-                                        (view as? BackgroundAudioWebView)?.updateNavigationHost(
+                                        (view as? XPlayWebView)?.updateNavigationHost(
                                             url = url,
                                             stopWhenLeavingYouTube = false,
                                         )
@@ -1590,15 +1826,17 @@ internal fun InAppBrowserOverlay(
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
+                                        XPlayWebDebugLog.log("onPageStarted $url")
                                         syncPageStateAndInject(view, url, resetScroll = true)
                                     }
 
                                     override fun onPageCommitVisible(view: WebView?, url: String?) {
                                         super.onPageCommitVisible(view, url)
                                         isPageCommitted = true
+                                        XPlayWebDebugLog.log("onPageCommitVisible $url")
                                         if (!url.isNullOrBlank()) {
                                             val host = extractHost(url)
-                                            (view as? BackgroundAudioWebView)?.updateNavigationHost(
+                                            (view as? XPlayWebView)?.updateNavigationHost(
                                                 url = url,
                                                 stopWhenLeavingYouTube = false,
                                             )
@@ -1617,6 +1855,7 @@ internal fun InAppBrowserOverlay(
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         isPageCommitted = true
+                                        XPlayWebDebugLog.log("onPageFinished $url")
                                         runCatching { CookieManager.getInstance().flush() }
                                         syncPageStateAndInject(view, url, resetScroll = false)
                                     }
@@ -1627,11 +1866,10 @@ internal fun InAppBrowserOverlay(
                                         error: WebResourceError?,
                                     ) {
                                         super.onReceivedError(view, request, error)
+                                        val msg = "ERR(${error?.errorCode}) main=${request?.isForMainFrame} ${error?.description} url=${request?.url}"
+                                        XPlayWebDebugLog.log(msg.take(260))
                                         if (request?.isForMainFrame == true) {
-                                            Log.e(
-                                                WEB_LOG_TAG,
-                                                "Main-frame error (${error?.errorCode}): ${error?.description} url=${request.url}",
-                                            )
+                                            Log.e(WEB_LOG_TAG, msg)
                                         }
                                     }
 
@@ -1641,11 +1879,10 @@ internal fun InAppBrowserOverlay(
                                         errorResponse: WebResourceResponse?,
                                     ) {
                                         super.onReceivedHttpError(view, request, errorResponse)
+                                        val msg = "HTTP ${errorResponse?.statusCode} main=${request?.isForMainFrame} ${errorResponse?.reasonPhrase} url=${request?.url}"
+                                        XPlayWebDebugLog.log(msg.take(260))
                                         if (request?.isForMainFrame == true) {
-                                            Log.e(
-                                                WEB_LOG_TAG,
-                                                "HTTP ${errorResponse?.statusCode} ${errorResponse?.reasonPhrase} url=${request.url}",
-                                            )
+                                            Log.e(WEB_LOG_TAG, msg)
                                         }
                                     }
 
@@ -1654,10 +1891,9 @@ internal fun InAppBrowserOverlay(
                                         handler: SslErrorHandler?,
                                         error: SslError?,
                                     ) {
-                                        Log.e(
-                                            WEB_LOG_TAG,
-                                            "SSL error ${error?.primaryError} url=${error?.url}",
-                                        )
+                                        val msg = "SSL err=${error?.primaryError} url=${error?.url}"
+                                        XPlayWebDebugLog.log(msg.take(260))
+                                        Log.e(WEB_LOG_TAG, msg)
                                         // Never call handler.proceed() on SSL errors
                                         handler?.cancel()
                                     }
@@ -1666,10 +1902,9 @@ internal fun InAppBrowserOverlay(
                                         view: WebView?,
                                         detail: RenderProcessGoneDetail?,
                                     ): Boolean {
-                                        Log.e(
-                                            WEB_LOG_TAG,
-                                            "Renderer crashed didCrash=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()} host=${webViewInstance.currentMainHost}",
-                                        )
+                                        val msg = "onRenderProcessGone didCrash=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()} host=${webViewInstance.currentMainHost}"
+                                        XPlayWebDebugLog.log(msg)
+                                        Log.e(WEB_LOG_TAG, msg)
                                         view?.post {
                                             runCatching {
                                                 WebMediaBridge.detach(webViewInstance)

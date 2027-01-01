@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -48,20 +51,34 @@ object WebMediaBridge {
     var isInPipMode: Boolean = false
 
     @Volatile
+    var isAudioOnlyBackground: Boolean = false
+        set(value) {
+            field = value
+            isAudioOnlyBackgroundFlow.value = value
+        }
+
+    @Volatile
     var wasPlayingBeforePip: Boolean = false
+
+    @Volatile
+    var userPaused: Boolean = false
 
     val isBrowserActiveFlow = MutableStateFlow(false)
     val isYouTubeActiveFlow = MutableStateFlow(false)
+    val isAudioOnlyBackgroundFlow = MutableStateFlow(false)
     val isPlaying = MutableStateFlow(false)
     val currentTitle = MutableStateFlow("YouTube")
     val currentChannel = MutableStateFlow("YouTube")
     val durationMs = MutableStateFlow(0L)
     val positionMs = MutableStateFlow(0L)
 
+    fun shouldKeepWebAlive(): Boolean = isInPipMode || isAudioOnlyBackground
+
     fun canEnterPip(): Boolean =
         com.xplay.media.config.RemoteConfigManager.activeConfig.browser.enableWebPip &&
             isBrowserActive &&
             isYouTubeActive &&
+            !isAudioOnlyBackground &&
             isPlaying.value
 
     fun captureSourceRectHint(): android.graphics.Rect? {
@@ -89,6 +106,8 @@ object WebMediaBridge {
         if (!isYouTube) {
             isPlaying.value = false
             wasPlayingBeforePip = false
+            isAudioOnlyBackground = false
+            userPaused = false
         }
     }
 
@@ -98,6 +117,8 @@ object WebMediaBridge {
         if (!isYouTube) {
             isPlaying.value = false
             wasPlayingBeforePip = false
+            isAudioOnlyBackground = false
+            userPaused = false
             durationMs.value = 0L
             positionMs.value = 0L
         }
@@ -110,7 +131,9 @@ object WebMediaBridge {
             isBrowserActive = false
             isYouTubeActive = false
             isInPipMode = false
+            isAudioOnlyBackground = false
             wasPlayingBeforePip = false
+            userPaused = false
             isBrowserActiveFlow.value = false
             isYouTubeActiveFlow.value = false
             isPlaying.value = false
@@ -119,6 +142,37 @@ object WebMediaBridge {
             durationMs.value = 0L
             positionMs.value = 0L
         }
+    }
+
+    fun enterAudioOnlyBackground(context: Context) {
+        if (!isBrowserActive || !isYouTubeActive) return
+        val shouldResume = isPlaying.value || wasPlayingBeforePip || !userPaused
+        isAudioOnlyBackground = true
+        isAppInBackground = true
+        if (shouldResume) {
+            userPaused = false
+            wasPlayingBeforePip = true
+        }
+        evalVideoJs(
+            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true, $shouldResume);}" +
+                "else{window.__xplayKeepAlive=true;window.__xplayUserPaused=${!shouldResume};}",
+        )
+        WebMediaPlaybackService.startOrUpdate(
+            context = context,
+            title = currentTitle.value,
+            channel = currentChannel.value,
+            durationMs = durationMs.value,
+            positionMs = positionMs.value,
+            isPlaying = shouldResume,
+        )
+    }
+
+    fun exitAudioOnlyBackground() {
+        if (!isAudioOnlyBackground) return
+        isAudioOnlyBackground = false
+        evalVideoJs(
+            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false, false);}",
+        )
     }
 
     fun onMetadataEvent(
@@ -155,7 +209,8 @@ object WebMediaBridge {
                 positionMs = positionMs.value,
                 isPlaying = true,
             )
-        } else if (isAppInBackground) {
+        } else if (isAppInBackground || shouldKeepWebAlive()) {
+            // Keep foreground service & notification alive during PiP / Audio-Only background
             WebMediaPlaybackService.startOrUpdate(
                 context = context,
                 title = currentTitle.value,
@@ -180,20 +235,31 @@ object WebMediaBridge {
         )
     }
 
-    fun play(context: Context) {
-        evalVideoJs("(function(){var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();")
+    fun play(context: Context, fromUser: Boolean = true) {
+        if (fromUser) {
+            userPaused = false
+        }
+        evalVideoJs(
+            "(function(){window.__xplayUserPaused=false;var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();",
+        )
         isPlaying.value = true
         pushUpdate(context, playing = true)
     }
 
-    fun pause(context: Context) {
-        evalVideoJs("(function(){var v=document.querySelector('video');if(v){v.pause();}})();")
+    fun pause(context: Context, fromUser: Boolean = true) {
+        if (fromUser) {
+            userPaused = true
+        }
+        val flag = if (fromUser) "true" else "false"
+        evalVideoJs(
+            "(function(){if($flag){window.__xplayUserPaused=true;}var v=document.querySelector('video');if(v){v.pause();}})();",
+        )
         isPlaying.value = false
         pushUpdate(context, playing = false)
     }
 
     fun togglePlayPause(context: Context) {
-        if (isPlaying.value) pause(context) else play(context)
+        if (isPlaying.value) pause(context, fromUser = true) else play(context, fromUser = true)
     }
 
     fun skipPrevious(context: Context) {
@@ -243,7 +309,9 @@ object WebMediaBridge {
     }
 
     fun requestClose(context: Context) {
-        evalVideoJs("(function(){var v=document.querySelector('video');if(v){v.pause();}})();")
+        userPaused = true
+        isAudioOnlyBackground = false
+        evalVideoJs("(function(){window.__xplayUserPaused=true;window.__xplayKeepAlive=false;var v=document.querySelector('video');if(v){v.pause();}})();")
         isPlaying.value = false
         WebMediaPlaybackService.stop(context)
         onCloseCallback?.invoke()
@@ -276,19 +344,53 @@ class WebMediaPlaybackService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSessionCompat? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var resumeOnFocusGain = false
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (resumeOnFocusGain && !WebMediaBridge.userPaused && WebMediaBridge.isYouTubeActive) {
+                    resumeOnFocusGain = false
+                    WebMediaBridge.play(this, fromUser = false)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+            -> {
+                if (WebMediaBridge.isPlaying.value && !WebMediaBridge.userPaused) {
+                    resumeOnFocusGain = true
+                    WebMediaBridge.pause(this, fromUser = false)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = false
+                if (WebMediaBridge.isPlaying.value) {
+                    WebMediaBridge.pause(this, fromUser = true)
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         ensureChannel()
         mediaSession = MediaSessionCompat(this, "XPlayWebMedia").apply {
             setCallback(
                 object : MediaSessionCompat.Callback() {
                     override fun onPlay() {
-                        WebMediaBridge.play(this@WebMediaPlaybackService)
+                        requestAudioFocus()
+                        WebMediaBridge.play(this@WebMediaPlaybackService, fromUser = true)
                     }
 
                     override fun onPause() {
-                        WebMediaBridge.pause(this@WebMediaPlaybackService)
+                        WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true)
+                        abandonAudioFocus()
                     }
 
                     override fun onSkipToPrevious() {
@@ -304,6 +406,7 @@ class WebMediaPlaybackService : Service() {
                     }
 
                     override fun onStop() {
+                        abandonAudioFocus()
                         releaseWakeLock()
                         WebMediaBridge.requestClose(this@WebMediaPlaybackService)
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -330,6 +433,7 @@ class WebMediaPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_CLOSE -> {
+                abandonAudioFocus()
                 releaseWakeLock()
                 WebMediaBridge.requestClose(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -337,7 +441,9 @@ class WebMediaPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
+                abandonAudioFocus()
                 releaseWakeLock()
+                WebMediaBridge.isAudioOnlyBackground = false
                 mediaSession?.isActive = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -357,8 +463,16 @@ class WebMediaPlaybackService : Service() {
             ?: WebMediaBridge.isPlaying.value
 
         if (playing) {
-            acquireWakeLock()
+            requestAudioFocus()
+            if (WebMediaBridge.isAppInBackground || WebMediaBridge.shouldKeepWebAlive()) {
+                acquireWakeLock()
+            } else {
+                releaseWakeLock()
+            }
         } else {
+            if (!resumeOnFocusGain) {
+                abandonAudioFocus()
+            }
             releaseWakeLock()
         }
 
@@ -392,13 +506,16 @@ class WebMediaPlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        abandonAudioFocus()
         releaseWakeLock()
+        WebMediaBridge.isAudioOnlyBackground = false
         mediaSession?.isActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        abandonAudioFocus()
         releaseWakeLock()
         runCatching {
             mediaSession?.isActive = false
@@ -406,6 +523,36 @@ class WebMediaPlaybackService : Service() {
         }
         mediaSession = null
         super.onDestroy()
+    }
+
+    private fun requestAudioFocus() {
+        if (hasAudioFocus) return
+        val am = audioManager ?: return
+        runCatching {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+                .also { audioFocusRequest = it }
+            val result = am.requestAudioFocus(req)
+            hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        if (!hasAudioFocus && audioFocusRequest == null) return
+        val am = audioManager ?: return
+        runCatching {
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        }
+        hasAudioFocus = false
+        resumeOnFocusGain = false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -479,6 +626,7 @@ class WebMediaPlaybackService : Service() {
             0,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_RESUME_FROM_AUDIO_ONLY, true)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -572,6 +720,7 @@ class WebMediaPlaybackService : Service() {
         const val EXTRA_DURATION_MS = "extra_duration_ms"
         const val EXTRA_POSITION_MS = "extra_position_ms"
         const val EXTRA_IS_PLAYING = "extra_is_playing"
+        const val EXTRA_RESUME_FROM_AUDIO_ONLY = "extra_resume_from_audio_only"
 
         fun startOrUpdate(
             context: Context,
@@ -605,14 +754,16 @@ class WebMediaPlaybackService : Service() {
 
         fun onHostPaused(context: Context) {
             WebMediaBridge.isAppInBackground = true
-            if (WebMediaBridge.isBrowserActive && WebMediaBridge.isYouTubeActive && WebMediaBridge.isPlaying.value) {
+            if (WebMediaBridge.isBrowserActive && WebMediaBridge.isYouTubeActive &&
+                (WebMediaBridge.isPlaying.value || WebMediaBridge.shouldKeepWebAlive())
+            ) {
                 startOrUpdate(
                     context = context,
                     title = WebMediaBridge.currentTitle.value,
                     channel = WebMediaBridge.currentChannel.value,
                     durationMs = WebMediaBridge.durationMs.value,
                     positionMs = WebMediaBridge.positionMs.value,
-                    isPlaying = true,
+                    isPlaying = WebMediaBridge.isPlaying.value,
                 )
             }
         }
