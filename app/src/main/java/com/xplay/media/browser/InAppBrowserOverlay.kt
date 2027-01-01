@@ -7,13 +7,19 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -24,9 +30,12 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +62,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -63,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,12 +96,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xplay.media.XPlayApp
+import com.xplay.media.config.RemoteAppConfig
+import com.xplay.media.config.RemoteBrowserConfig
+import com.xplay.media.config.RemoteConfigManager
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.Locale
 
@@ -101,10 +118,13 @@ private val BrowserMenuColor = Color(0xFF1C1D23)
 private val BrowserAccentRed = Color(0xFFE50914)
 private val BrowserMutedIcon = Color(0xFFB0B3BE)
 
-private val AD_BLOCK_HOSTS = listOf(
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
+private const val WEB_LOG_TAG = "XPlayWeb"
+
+private val EMPTY_AD_CORS_HEADERS = mapOf(
+    "Access-Control-Allow-Origin" to "*",
+    "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers" to "*",
+    "Cache-Control" to "no-store",
 )
 
 private val AD_BLOCK_URL_SUBSTRINGS = listOf(
@@ -126,7 +146,7 @@ private val NEVER_BLOCK_HOSTS = listOf(
 private val NEVER_BLOCK_URL_SUBSTRINGS = listOf(
     "youtubei/v1/player",
     "youtubei/v1/next",
-    "s/player/",
+    "/s/player/",
     "base.js",
 )
 
@@ -245,6 +265,22 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     injectBaseStyles(true);
   };
 
+  window.__xplayApplyCustomCss = function(cssText) {
+    if (!document.head) return;
+    var cid = '__xplay_yt_remote_css';
+    var el = document.getElementById(cid);
+    if (!cssText) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('style');
+      el.id = cid;
+      document.head.appendChild(el);
+    }
+    if (el.textContent !== cssText) el.textContent = cssText;
+  };
+
   if (window.__xplayAdCleanerInstalled) {
     injectBaseStyles(true);
     return;
@@ -270,13 +306,18 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     injectBaseStyles(false);
     hideOpenAppButtonsByText();
 
-    var isAd = document.querySelector('.ad-showing, .ad-interrupting') !== null;
+    var player = document.querySelector('#movie_player, .html5-video-player');
+    var isAd = !!(
+      (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) ||
+      document.querySelector('.ad-showing, .ad-interrupting')
+    );
     var video = document.querySelector('video');
     if (isAd) {
       var skipSelectors = [
         '.ytp-skip-ad-button',
         '.ytp-ad-skip-button',
         '.ytp-ad-skip-button-modern',
+        '.ytp-ad-skip-button-slot button',
         '.ytp-ad-overlay-close-button'
       ];
       for (var i = 0; i < skipSelectors.length; i++) {
@@ -291,19 +332,19 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
           speedingAd = true;
         }
         video.muted = true;
-        if (isFinite(video.duration) && video.duration > 0) {
+        try { video.playbackRate = 16; } catch (e) {}
+        if (Number.isFinite(video.duration) && video.duration > 0) {
           try {
-            if (video.currentTime < video.duration - 0.05) {
-              video.currentTime = video.duration;
+            var targetTime = Math.max(0, video.duration - 0.1);
+            if (video.currentTime < targetTime) {
+              video.currentTime = targetTime;
             }
           } catch (e) {}
-        } else {
-          video.playbackRate = 16;
         }
       }
     } else if (video) {
       if (speedingAd) {
-        video.playbackRate = 1;
+        try { video.playbackRate = 1; } catch (e) {}
         if (prevMuted !== null) video.muted = prevMuted;
         prevMuted = null;
         speedingAd = false;
@@ -496,7 +537,10 @@ private fun isSocialHost(host: String): Boolean {
         host == "fbsbx.com" || host.endsWith(".fbsbx.com")
 }
 
-private fun isBlockedYouTubeAdUrl(url: String): Boolean {
+private fun isBlockedYouTubeAdUrl(
+    url: String,
+    adBlockHosts: List<String> = RemoteBrowserConfig.DEFAULT_YOUTUBE_AD_BLOCK_HOSTS,
+): Boolean {
     val lower = url.lowercase(Locale.US)
     val parsed = runCatching { Uri.parse(lower) }.getOrNull() ?: return false
     val host = parsed.host.orEmpty()
@@ -512,11 +556,17 @@ private fun isBlockedYouTubeAdUrl(url: String): Boolean {
     if (AD_BLOCK_URL_SUBSTRINGS.any { lower.contains(it) }) {
         return true
     }
-    return AD_BLOCK_HOSTS.any { domain -> host == domain || host.endsWith(".$domain") }
+    return adBlockHosts.any { domain -> host == domain || host.endsWith(".$domain") }
 }
 
-private fun isDownloadableMediaUrl(url: String?): Boolean {
+private fun isDownloadableMediaUrl(
+    url: String?,
+    compiledPatterns: List<Regex> = emptyList(),
+): Boolean {
     if (url.isNullOrBlank()) return false
+    if (compiledPatterns.isNotEmpty()) {
+        if (compiledPatterns.any { it.containsMatchIn(url) }) return true
+    }
     val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
     val host = parsed.host?.lowercase(Locale.US).orEmpty()
     val path = parsed.path?.lowercase(Locale.US).orEmpty()
@@ -561,6 +611,25 @@ private fun displayHost(url: String): String {
 
 private fun isHttpsUrl(url: String): Boolean {
     return url.trim().startsWith("https://", ignoreCase = true)
+}
+
+private fun injectYouTubeScripts(view: WebView, config: RemoteBrowserConfig) {
+    val host = (view as? BackgroundAudioWebView)?.currentMainHost.orEmpty()
+    if (!isYouTubeHost(host) || isSocialHost(host)) return
+    view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
+    if (config.enableYoutubeAdSkip) {
+        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
+        val customCss = config.youtubeCustomCss.trim()
+        if (customCss.isNotEmpty()) {
+            val quotedCss = JSONObject.quote(customCss)
+            view.evaluateJavascript("if(window.__xplayApplyCustomCss){window.__xplayApplyCustomCss($quotedCss);}", null)
+        }
+        val customJs = config.youtubeAdSkipJs.trim()
+        if (customJs.isNotEmpty()) {
+            view.evaluateJavascript(customJs, null)
+        }
+    }
+    view.evaluateJavascript(SCROLL_WATCHER_JS, null)
 }
 
 /**
@@ -660,18 +729,45 @@ internal fun InAppBrowserOverlay(
     val scope = rememberCoroutineScope()
     val appFont = XPlayThemeValues.tokens.appFontFamily
 
+    val remoteConfig by (appContext as? XPlayApp)
+        ?.remoteConfigManager?.config
+        ?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(RemoteAppConfig()) }
+    val browserConfig = remoteConfig.browser
+    val compiledDownloadPatterns = remember(browserConfig.downloadableUrlPatterns) {
+        browserConfig.downloadableUrlPatterns.mapNotNull { pat ->
+            runCatching { Regex(pat, RegexOption.IGNORE_CASE) }.getOrNull()
+        }
+    }
+
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var loadProgress by remember { mutableIntStateOf(0) }
+    var loadProgress by remember(initialUrl) { mutableIntStateOf(0) }
+    var webViewGeneration by remember(initialUrl) { mutableIntStateOf(0) }
+    var isPageCommitted by remember(initialUrl, webViewGeneration) { mutableStateOf(false) }
+    var initialUrlLoadedForGen by remember(initialUrl, webViewGeneration) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<BackgroundAudioWebView?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var isScrollingDown by remember { mutableStateOf(false) }
     var scrollSettleJob by remember { mutableStateOf<Job?>(null) }
     var customVideoView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    val handledIntentFallbacks = remember(initialUrl, webViewGeneration) { mutableSetOf<String>() }
 
     val isCurrentYouTube = remember(currentUrl) { isYouTubeUrl(currentUrl) }
-    val isDownloadable = remember(currentUrl) { isDownloadableMediaUrl(currentUrl) }
+    val isDownloadable = remember(currentUrl, compiledDownloadPatterns) {
+        isDownloadableMediaUrl(currentUrl, compiledDownloadPatterns)
+    }
     val isLoading = loadProgress in 1..99
+    val showLaunchOverlay = !isInPipMode && customVideoView == null && !isPageCommitted && loadProgress < 25
+
+    // Load initialUrl strictly ONCE per (initialUrl, webViewGeneration) — never inside AndroidView.update
+    LaunchedEffect(webViewRef, initialUrl, webViewGeneration) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!initialUrlLoadedForGen) {
+            initialUrlLoadedForGen = true
+            wv.loadUrl(initialUrl)
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -699,7 +795,7 @@ internal fun InAppBrowserOverlay(
         label = "browserDownloadPillAlpha",
     )
     val downloadPillOffsetY by animateFloatAsState(
-        targetValue = if (showDownloadPill) 0f else 28f,
+        targetValue = if (showDownloadPill) 0f else 24f,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "browserDownloadPillOffset",
     )
@@ -770,9 +866,7 @@ internal fun InAppBrowserOverlay(
                     WebMediaPlaybackService.onHostResumed()
                     wv.onResume()
                     if (onYouTube) {
-                        wv.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                        wv.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
-                        wv.evaluateJavascript(SCROLL_WATCHER_JS, null)
+                        injectYouTubeScripts(wv, RemoteConfigManager.activeConfig.browser)
                     }
                 }
                 else -> Unit
@@ -1024,204 +1118,327 @@ internal fun InAppBrowserOverlay(
                     .fillMaxWidth()
                     .weight(1f),
             ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        BackgroundAudioWebView(ctx).apply {
-                            // Keep default LAYER_TYPE_NONE so HTML5 <video> overlays render reliably on Vivo/iQOO/Android
-                            setLayerType(View.LAYER_TYPE_NONE, null)
-                            isVerticalScrollBarEnabled = true
-                            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-                            isNestedScrollingEnabled = true
-                            setOnTouchListener { v, event ->
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_DOWN,
-                                    MotionEvent.ACTION_MOVE,
-                                    -> v.parent?.requestDisallowInterceptTouchEvent(true)
-                                    MotionEvent.ACTION_UP,
-                                    MotionEvent.ACTION_CANCEL,
-                                    -> v.parent?.requestDisallowInterceptTouchEvent(false)
-                                }
-                                false
-                            }
-                            currentMainHost = extractHost(initialUrl)
-                            keepPlayingInBackground = isYouTubeHost(currentMainHost)
-                            onScrollDirectionChanged = { scrollingDown ->
-                                onScrollDirectionEvent(scrollingDown)
-                            }
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
-                            settings.javaScriptCanOpenWindowsAutomatically = true
-                            settings.loadsImagesAutomatically = true
-                            settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.textZoom = 100
-                            settings.setSupportMultipleWindows(false)
-                            // Use device WebView's real UA (matching Chromium version & Client Hints) with "; wv" stripped
-                            settings.userAgentString = WebSettings.getDefaultUserAgent(ctx).replace("; wv", "")
-                            setInitialScale(0)
-
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
-                            cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                            addJavascriptInterface(
-                                XPlayWebJsBridge(
-                                    appContext = appContext,
-                                    scrollDirectionListener = { scrollingDown ->
-                                        post { onScrollDirectionEvent(scrollingDown) }
-                                    },
-                                ),
-                                "XPlayBridge",
-                            )
-
-                            val webViewInstance = this
-                            webChromeClient = object : WebChromeClient() {
-                                override fun getDefaultVideoPoster(): Bitmap {
-                                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-                                }
-
-                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                    if (view == null) {
-                                        callback?.onCustomViewHidden()
-                                        return
+                key(initialUrl, webViewGeneration) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            BackgroundAudioWebView(ctx).apply {
+                                // Keep default LAYER_TYPE_NONE so HTML5 <video> overlays render reliably on Vivo/iQOO/Android
+                                setLayerType(View.LAYER_TYPE_NONE, null)
+                                isVerticalScrollBarEnabled = true
+                                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                                isNestedScrollingEnabled = true
+                                setOnTouchListener { v, event ->
+                                    when (event.actionMasked) {
+                                        MotionEvent.ACTION_DOWN,
+                                        MotionEvent.ACTION_MOVE,
+                                        -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        MotionEvent.ACTION_UP,
+                                        MotionEvent.ACTION_CANCEL,
+                                        -> v.parent?.requestDisallowInterceptTouchEvent(false)
                                     }
-                                    if (customVideoView != null) {
-                                        callback?.onCustomViewHidden()
-                                        return
-                                    }
-                                    customVideoView = view
-                                    customViewCallback = callback
+                                    false
                                 }
+                                currentMainHost = extractHost(initialUrl)
+                                keepPlayingInBackground = isYouTubeHost(currentMainHost)
+                                onScrollDirectionChanged = { scrollingDown ->
+                                    onScrollDirectionEvent(scrollingDown)
+                                }
+                                val initialBrowserCfg = RemoteConfigManager.activeConfig.browser
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                settings.loadsImagesAutomatically = true
+                                settings.allowContentAccess = true
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.textZoom = 100
+                                settings.setSupportMultipleWindows(false)
+                                // Match the device WebView engine version & Client Hints (avoid stale hardcoded Chrome UAs)
+                                val baseUa = WebSettings.getDefaultUserAgent(ctx)
+                                settings.userAgentString = if (initialBrowserCfg.userAgentStripWv) {
+                                    baseUa.replace("; wv", "")
+                                } else {
+                                    baseUa
+                                }
+                                setInitialScale(0)
 
-                                override fun onHideCustomView() {
-                                    customVideoView = null
-                                    customViewCallback = null
-                                    webViewInstance.post {
-                                        if (isYouTubeHost(webViewInstance.currentMainHost)) {
-                                            webViewInstance.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip(false);}", null)
+                                val cookieManager = CookieManager.getInstance()
+                                cookieManager.setAcceptCookie(true)
+                                cookieManager.setAcceptThirdPartyCookies(this, true)
+
+                                addJavascriptInterface(
+                                    XPlayWebJsBridge(
+                                        appContext = appContext,
+                                        scrollDirectionListener = { scrollingDown ->
+                                            post { onScrollDirectionEvent(scrollingDown) }
+                                        },
+                                    ),
+                                    "XPlayBridge",
+                                )
+
+                                val webViewInstance = this
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun getDefaultVideoPoster(): Bitmap {
+                                        return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                                    }
+
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                            Log.e(
+                                                WEB_LOG_TAG,
+                                                "JS error [${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}",
+                                            )
+                                        }
+                                        return super.onConsoleMessage(consoleMessage)
+                                    }
+
+                                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                        if (view == null) {
+                                            callback?.onCustomViewHidden()
+                                            return
+                                        }
+                                        if (customVideoView != null) {
+                                            callback?.onCustomViewHidden()
+                                            return
+                                        }
+                                        customVideoView = view
+                                        customViewCallback = callback
+                                    }
+
+                                    override fun onHideCustomView() {
+                                        customVideoView = null
+                                        customViewCallback = null
+                                        webViewInstance.post {
+                                            if (isYouTubeHost(webViewInstance.currentMainHost)) {
+                                                webViewInstance.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip(false);}", null)
+                                            }
+                                        }
+                                    }
+
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        loadProgress = newProgress
+                                        if (newProgress >= 25 && !isPageCommitted) {
+                                            isPageCommitted = true
+                                        }
+                                    }
+
+                                    override fun onReceivedTitle(view: WebView?, title: String?) {
+                                        val cleaned = title?.trim()
+                                        if (!cleaned.isNullOrEmpty() && isYouTubeHost(webViewInstance.currentMainHost)) {
+                                            val ytTitle = cleaned.replace(
+                                                Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
+                                                "",
+                                            ).trim()
+                                            WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
                                         }
                                     }
                                 }
 
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
-                                }
-
-                                override fun onReceivedTitle(view: WebView?, title: String?) {
-                                    val cleaned = title?.trim()
-                                    if (!cleaned.isNullOrEmpty() && isYouTubeHost(webViewInstance.currentMainHost)) {
-                                        val ytTitle = cleaned.replace(
-                                            Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE),
-                                            "",
-                                        ).trim()
-                                        WebMediaBridge.currentTitle.value = ytTitle.ifEmpty { "YouTube" }
-                                    }
-                                }
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): Boolean {
-                                    // Never block sub-frames/iframes used by Meta login/hydration
-                                    if (request != null && !request.isForMainFrame) {
-                                        return false
-                                    }
-                                    val target = request?.url ?: return false
-                                    val scheme = target.scheme?.lowercase(Locale.US)
-                                    if (scheme == "http" || scheme == "https") {
-                                        return false
-                                    }
-                                    if (scheme == "intent") {
-                                        val fallback = runCatching {
-                                            Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
-                                                .getStringExtra("browser_fallback_url")
-                                        }.getOrNull()
-                                        if (!fallback.isNullOrBlank() &&
-                                            (fallback.startsWith("http://", true) || fallback.startsWith("https://", true))
-                                        ) {
-                                            view?.loadUrl(fallback)
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        // Never block sub-frames/iframes used by Meta login/hydration
+                                        if (request != null && !request.isForMainFrame) {
+                                            return false
                                         }
+                                        val target = request?.url ?: return false
+                                        val scheme = target.scheme?.lowercase(Locale.US)
+                                        if (scheme == "http" || scheme == "https") {
+                                            return false
+                                        }
+                                        if (scheme == "intent") {
+                                            val fallback = runCatching {
+                                                Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
+                                                    .getStringExtra("browser_fallback_url")
+                                            }.getOrNull()
+                                            if (!fallback.isNullOrBlank() &&
+                                                (fallback.startsWith("http://", true) || fallback.startsWith("https://", true)) &&
+                                                !fallback.equals("about:blank", ignoreCase = true) &&
+                                                handledIntentFallbacks.add(fallback)
+                                            ) {
+                                                view?.loadUrl(fallback)
+                                            }
+                                        }
+                                        // Safely swallow fb://, instagram://, market://, intent://
+                                        return true
                                     }
-                                    return true
-                                }
 
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): WebResourceResponse? {
-                                    // Zero interference on non-YouTube sites; read thread-safe host only (never webView.url)
-                                    val host = (view as? BackgroundAudioWebView)?.currentMainHost
-                                        ?: webViewInstance.currentMainHost
-                                    if (!isYouTubeHost(host)) {
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): WebResourceResponse? {
+                                        // Zero interference on non-YouTube sites; never call webView.url off main thread
+                                        val host = (view as? BackgroundAudioWebView)?.currentMainHost
+                                            ?: webViewInstance.currentMainHost
+                                        if (!isYouTubeHost(host)) {
+                                            return null
+                                        }
+                                        val cfg = RemoteConfigManager.activeConfig.browser
+                                        if (!cfg.enableYoutubeAdSkip) {
+                                            return null
+                                        }
+                                        val reqUrl = request?.url?.toString() ?: return null
+                                        if (isBlockedYouTubeAdUrl(reqUrl, cfg.youtubeAdBlockHosts)) {
+                                            return WebResourceResponse(
+                                                "text/plain",
+                                                "utf-8",
+                                                204,
+                                                "No Content",
+                                                EMPTY_AD_CORS_HEADERS,
+                                                ByteArrayInputStream(ByteArray(0)),
+                                            )
+                                        }
                                         return null
                                     }
-                                    val reqUrl = request?.url?.toString() ?: return null
-                                    if (isBlockedYouTubeAdUrl(reqUrl)) {
-                                        return WebResourceResponse(
-                                            "text/plain",
-                                            "utf-8",
-                                            204,
-                                            "No Content",
-                                            emptyMap(),
-                                            ByteArrayInputStream(ByteArray(0)),
+
+                                    private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
+                                        if (url.isNullOrBlank()) return
+                                        val host = extractHost(url)
+                                        (view as? BackgroundAudioWebView)?.currentMainHost = host
+                                        if (currentUrl != url) currentUrl = url
+                                        if (resetScroll) {
+                                            scrollSettleJob?.cancel()
+                                            isScrollingDown = false
+                                        }
+                                        val yt = isYouTubeHost(host)
+                                        (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
+                                        WebMediaBridge.updateYouTubeFlag(yt)
+                                        // ZERO scripts/CSS/observers on non-YouTube hosts
+                                        if (yt && view != null && !isSocialHost(host)) {
+                                            injectYouTubeScripts(view, RemoteConfigManager.activeConfig.browser)
+                                        }
+                                    }
+
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        super.onPageStarted(view, url, favicon)
+                                        syncPageStateAndInject(view, url, resetScroll = true)
+                                    }
+
+                                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                        super.onPageCommitVisible(view, url)
+                                        isPageCommitted = true
+                                        if (!url.isNullOrBlank()) {
+                                            val host = extractHost(url)
+                                            (view as? BackgroundAudioWebView)?.currentMainHost = host
+                                            if (currentUrl != url) currentUrl = url
+                                            if (isYouTubeHost(host) && view != null && !isSocialHost(host)) {
+                                                injectYouTubeScripts(view, RemoteConfigManager.activeConfig.browser)
+                                            }
+                                        }
+                                    }
+
+                                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                        super.doUpdateVisitedHistory(view, url, isReload)
+                                        syncPageStateAndInject(view, url, resetScroll = true)
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        isPageCommitted = true
+                                        runCatching { CookieManager.getInstance().flush() }
+                                        syncPageStateAndInject(view, url, resetScroll = false)
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?,
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        if (request?.isForMainFrame == true) {
+                                            Log.e(
+                                                WEB_LOG_TAG,
+                                                "Main-frame error (${error?.errorCode}): ${error?.description} url=${request.url}",
+                                            )
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?,
+                                    ) {
+                                        super.onReceivedHttpError(view, request, errorResponse)
+                                        if (request?.isForMainFrame == true) {
+                                            Log.e(
+                                                WEB_LOG_TAG,
+                                                "HTTP ${errorResponse?.statusCode} ${errorResponse?.reasonPhrase} url=${request.url}",
+                                            )
+                                        }
+                                    }
+
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: SslErrorHandler?,
+                                        error: SslError?,
+                                    ) {
+                                        Log.e(
+                                            WEB_LOG_TAG,
+                                            "SSL error ${error?.primaryError} url=${error?.url}",
                                         )
+                                        // Never call handler.proceed() on SSL errors
+                                        handler?.cancel()
                                     }
-                                    return null
-                                }
 
-                                private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
-                                    if (url.isNullOrBlank()) return
-                                    val host = extractHost(url)
-                                    (view as? BackgroundAudioWebView)?.currentMainHost = host
-                                    currentUrl = url
-                                    if (resetScroll) {
-                                        scrollSettleJob?.cancel()
-                                        isScrollingDown = false
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        Log.e(
+                                            WEB_LOG_TAG,
+                                            "Renderer crashed didCrash=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()} host=${webViewInstance.currentMainHost}",
+                                        )
+                                        view?.post {
+                                            runCatching {
+                                                WebMediaBridge.detach(webViewInstance)
+                                                (webViewInstance.parent as? ViewGroup)?.removeView(webViewInstance)
+                                                webViewInstance.destroy()
+                                            }
+                                            webViewRef = null
+                                            webViewGeneration++
+                                        }
+                                        return true
                                     }
-                                    val yt = isYouTubeHost(host)
-                                    (view as? BackgroundAudioWebView)?.keepPlayingInBackground = yt
-                                    WebMediaBridge.updateYouTubeFlag(yt)
-                                    // ZERO scripts/CSS/hooks on non-YouTube sites
-                                    if (yt && view != null && !isSocialHost(host)) {
-                                        view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
-                                        view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
-                                        view.evaluateJavascript(SCROLL_WATCHER_JS, null)
-                                    }
                                 }
 
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    super.onPageStarted(view, url, favicon)
-                                    syncPageStateAndInject(view, url, resetScroll = true)
-                                }
-
-                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                    super.doUpdateVisitedHistory(view, url, isReload)
-                                    syncPageStateAndInject(view, url, resetScroll = true)
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    syncPageStateAndInject(view, url, resetScroll = false)
-                                }
+                                WebMediaBridge.attach(
+                                    webView = this,
+                                    isYouTube = isYouTubeHost(currentMainHost),
+                                    onClose = onDismiss,
+                                )
+                                webViewRef = this
                             }
+                        },
+                    )
+                }
 
-                            WebMediaBridge.attach(
-                                webView = this,
-                                isYouTube = isYouTubeHost(currentMainHost),
-                                onClose = onDismiss,
-                            )
-                            webViewRef = this
-                            loadUrl(initialUrl)
-                        }
-                    },
-                )
+                // Matte dark launch overlay preventing black flash until page commits or reaches 25%
+                AnimatedVisibility(
+                    visible = showLaunchOverlay,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(BrowserBaseColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = BrowserAccentRed,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
 
                 val fullscreenView = customVideoView
                 if (fullscreenView != null) {
@@ -1256,37 +1473,37 @@ internal fun InAppBrowserOverlay(
             }
         }
 
-        // Compact floating red Download pill (ONLY on playable video/post pages, sits above YT bottom bar & Next bar)
-        if (!isInPipMode && isDownloadable && downloadPillAlpha > 0.01f) {
+        // Compact floating red Download pill (ONLY on playable video/post pages, tightened to minimize overlap)
+        if (!isInPipMode && customVideoView == null && isDownloadable && downloadPillAlpha > 0.01f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 76.dp)
+                    .padding(end = 12.dp, bottom = 68.dp)
                     .graphicsLayer {
                         alpha = downloadPillAlpha
                         translationY = downloadPillOffsetY
                     }
-                    .height(40.dp)
+                    .height(34.dp)
                     .clip(CircleShape)
                     .background(BrowserAccentRed)
                     .clickable(enabled = showDownloadPill) {
                         val urlToDownload = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
                         onDownloadUrl(urlToDownload)
                     }
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
                     contentDescription = "Download current video",
                     tint = Color.White,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = "Download",
                     color = Color.White,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = appFont,
                 )

@@ -55,7 +55,11 @@ object WebMediaBridge {
     val durationMs = MutableStateFlow(0L)
     val positionMs = MutableStateFlow(0L)
 
-    fun canEnterPip(): Boolean = isBrowserActive && isYouTubeActive && isPlaying.value
+    fun canEnterPip(): Boolean =
+        com.xplay.media.config.RemoteConfigManager.activeConfig.browser.enableWebPip &&
+            isBrowserActive &&
+            isYouTubeActive &&
+            isPlaying.value
 
     fun attach(webView: WebView, isYouTube: Boolean, onClose: () -> Unit) {
         webViewRef = WeakReference(webView)

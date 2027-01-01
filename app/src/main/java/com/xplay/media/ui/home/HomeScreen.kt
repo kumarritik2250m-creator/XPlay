@@ -117,6 +117,7 @@ import coil.request.ImageRequest
 import com.xplay.media.data.db.PlaylistEntity
 import com.xplay.media.data.db.PlaylistWithItems
 import com.xplay.media.data.model.MediaScanState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xplay.media.data.model.VideoFolderSummary
 import com.xplay.media.data.model.VideoItem
 import com.xplay.media.data.model.VideoSortOrder
@@ -2004,32 +2005,74 @@ internal fun HomeSearchOverlay(
                             }
                         }
 
-                        // Compact Quick-Browse pills: YouTube, Facebook, Instagram
+                        // Compact Quick-Browse pills from offline-first Remote Config (fallback: YouTube, Facebook, Instagram)
+                        val remoteConfig by (context.applicationContext as? com.xplay.media.XPlayApp)
+                            ?.remoteConfigManager?.config
+                            ?.collectAsStateWithLifecycle()
+                            ?: remember { mutableStateOf(com.xplay.media.config.RemoteAppConfig()) }
+                        val quickSites = remember(remoteConfig.ui.quickBrowseSites) {
+                            remoteConfig.ui.quickBrowseSites.ifEmpty {
+                                com.xplay.media.config.RemoteUiConfig.DEFAULT_QUICK_BROWSE_SITES
+                            }
+                        }
+                        var dismissedBanner by remember(remoteConfig.ui.announcementBannerText) { mutableStateOf(false) }
+                        if (remoteConfig.ui.announcementBannerText.isNotBlank() && !dismissedBanner) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(M3SurfaceHigh)
+                                    .clickable { dismissedBanner = true }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = remoteConfig.ui.announcementBannerText,
+                                    color = PrimaryWhite,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontFamily = appFont,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss announcement",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            QuickBrowsePill(
-                                label = "YouTube",
-                                appFont = appFont,
-                                onClick = { activeBrowserUrl = "https://m.youtube.com" },
-                                modifier = Modifier.weight(1f),
-                                icon = { YouTubeBrandIcon(modifier = Modifier.size(17.dp)) },
-                            )
-                            QuickBrowsePill(
-                                label = "Facebook",
-                                appFont = appFont,
-                                onClick = { activeBrowserUrl = "https://m.facebook.com" },
-                                modifier = Modifier.weight(1f),
-                                icon = { FacebookBrandIcon(modifier = Modifier.size(16.dp)) },
-                            )
-                            QuickBrowsePill(
-                                label = "Instagram",
-                                appFont = appFont,
-                                onClick = { activeBrowserUrl = "https://www.instagram.com" },
-                                modifier = Modifier.weight(1f),
-                                icon = { InstagramBrandIcon(modifier = Modifier.size(16.dp)) },
-                            )
+                            quickSites.forEach { site ->
+                                val siteKey = "${site.id} ${site.label} ${site.url}".lowercase()
+                                QuickBrowsePill(
+                                    label = site.label,
+                                    appFont = appFont,
+                                    onClick = { activeBrowserUrl = site.url },
+                                    modifier = Modifier.weight(1f),
+                                    icon = {
+                                        when {
+                                            siteKey.contains("youtube") || siteKey.contains("youtu.be") ->
+                                                YouTubeBrandIcon(modifier = Modifier.size(17.dp))
+                                            siteKey.contains("facebook") || siteKey.contains("fb.watch") ->
+                                                FacebookBrandIcon(modifier = Modifier.size(16.dp))
+                                            siteKey.contains("instagram") ->
+                                                InstagramBrandIcon(modifier = Modifier.size(16.dp))
+                                            else ->
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Link,
+                                                    contentDescription = null,
+                                                    tint = PrimaryWhite,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }

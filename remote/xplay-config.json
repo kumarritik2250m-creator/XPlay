@@ -1,0 +1,43 @@
+{
+  "configVersion": 1,
+  "browser": {
+    "enableYoutubeAdSkip": true,
+    "enableWebPip": true,
+    "userAgentStripWv": true,
+    "youtubeAdBlockHosts": [
+      "doubleclick.net",
+      "googlesyndication.com",
+      "googleadservices.com"
+    ],
+    "youtubeCustomCss": "",
+    "youtubeAdSkipJs": "",
+    "downloadableUrlPatterns": [
+      "^https?://youtu\\.be/.+",
+      "^https?://([a-z0-9-]+\\.)?youtube\\.com/(watch|shorts/|live/)",
+      "^https?://fb\\.watch/.+",
+      "^https?://([a-z0-9-]+\\.)?facebook\\.com/(reel/|reels/|watch|videos/|.*/videos/|share/r/|share/v/)",
+      "^https?://([a-z0-9-]+\\.)?instagram\\.com/(reel/|reels/|p/|tv/)"
+    ]
+  },
+  "ui": {
+    "announcementBannerText": "",
+    "accentColorHex": "#E50914",
+    "quickBrowseSites": [
+      {
+        "id": "youtube",
+        "label": "YouTube",
+        "url": "https://m.youtube.com"
+      },
+      {
+        "id": "facebook",
+        "label": "Facebook",
+        "url": "https://m.facebook.com"
+      },
+      {
+        "id": "instagram",
+        "label": "Instagram",
+        "url": "https://www.instagram.com"
+      }
+    ]
+  }
+}

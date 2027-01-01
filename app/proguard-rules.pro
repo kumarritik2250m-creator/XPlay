@@ -70,3 +70,6 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Offline-first Remote Config models
+-keep class com.xplay.media.config.** { *; }
