@@ -47,6 +47,9 @@ object WebMediaBridge {
     @Volatile
     var isInPipMode: Boolean = false
 
+    @Volatile
+    var wasPlayingBeforePip: Boolean = false
+
     val isBrowserActiveFlow = MutableStateFlow(false)
     val isYouTubeActiveFlow = MutableStateFlow(false)
     val isPlaying = MutableStateFlow(false)
@@ -61,6 +64,21 @@ object WebMediaBridge {
             isYouTubeActive &&
             isPlaying.value
 
+    fun captureSourceRectHint(): android.graphics.Rect? {
+        val wv = webViewRef?.get() ?: return null
+        if (!wv.isAttachedToWindow || wv.width <= 0 || wv.height <= 0) return null
+        return runCatching {
+            val rect = android.graphics.Rect()
+            if (wv.getGlobalVisibleRect(rect) && !rect.isEmpty) {
+                // Estimate top 16:9 video box within WebView for smooth PiP shrink animation
+                val targetHeight = (rect.width() * 9 / 16).coerceAtLeast(1).coerceAtMost(rect.height())
+                android.graphics.Rect(rect.left, rect.top, rect.right, rect.top + targetHeight)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
     fun attach(webView: WebView, isYouTube: Boolean, onClose: () -> Unit) {
         webViewRef = WeakReference(webView)
         onCloseCallback = onClose
@@ -70,6 +88,7 @@ object WebMediaBridge {
         isYouTubeActiveFlow.value = isYouTube
         if (!isYouTube) {
             isPlaying.value = false
+            wasPlayingBeforePip = false
         }
     }
 
@@ -78,6 +97,7 @@ object WebMediaBridge {
         isYouTubeActiveFlow.value = isYouTube
         if (!isYouTube) {
             isPlaying.value = false
+            wasPlayingBeforePip = false
             durationMs.value = 0L
             positionMs.value = 0L
         }
@@ -90,6 +110,7 @@ object WebMediaBridge {
             isBrowserActive = false
             isYouTubeActive = false
             isInPipMode = false
+            wasPlayingBeforePip = false
             isBrowserActiveFlow.value = false
             isYouTubeActiveFlow.value = false
             isPlaying.value = false

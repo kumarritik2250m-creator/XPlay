@@ -236,10 +236,14 @@ class RemoteConfigManager(context: Context) {
             "youtube.com",
             "youtu.be",
             "facebook.com",
+            "m.facebook.com",
+            "web.facebook.com",
             "fbcdn.net",
             "fbsbx.com",
             "instagram.com",
             "cdninstagram.com",
+            "static.cdninstagram.com",
+            "meta.com",
         )
 
         @Volatile

@@ -265,6 +265,8 @@ class MainActivity : FragmentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -292,6 +294,9 @@ class MainActivity : FragmentActivity() {
                 browserActive && ytActive && webPlaying
             }.collect { webCanPip ->
                 if (!hasActiveVideoPlayer) {
+                    if (!isInPictureInPictureMode) {
+                        com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = webCanPip
+                    }
                     updateActivityPipParams(16, 9, webCanPip)
                 }
             }
@@ -454,7 +459,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer) {
+        if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer && !isInPictureInPictureMode) {
             vaultUnlockModeState.value = VaultUnlockMode.LOCKED
             vaultManager.clearTempDecryptedFiles()
         }
@@ -469,6 +474,7 @@ class MainActivity : FragmentActivity() {
             com.xplay.media.browser.WebMediaBridge.canEnterPip() &&
             !isInPictureInPictureMode
         ) {
+            com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
             enterBrowserPipMode()
         }
     }
@@ -478,6 +484,13 @@ class MainActivity : FragmentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
+            if (!com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip) {
+                com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip =
+                    com.xplay.media.browser.WebMediaBridge.isPlaying.value
+            }
+        }
         com.xplay.media.browser.WebMediaBridge.isInPipMode = isInPictureInPictureMode
         isInPipModeState.value = isInPictureInPictureMode
     }
@@ -491,7 +504,9 @@ class MainActivity : FragmentActivity() {
     private fun enterBrowserPipMode() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         if (!com.xplay.media.browser.WebMediaBridge.canEnterPip()) return
+        com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
         runCatching {
+            window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
             val params = buildPipParams(
                 width = 16,
                 height = 9,
@@ -578,6 +593,12 @@ class MainActivity : FragmentActivity() {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(rational)
             .setActions(actions)
+
+        if (!hasActiveVideoPlayer) {
+            com.xplay.media.browser.WebMediaBridge.captureSourceRectHint()?.let { hint ->
+                builder.setSourceRectHint(hint)
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(nativeCanPip || browserCanPip)
@@ -1144,13 +1165,15 @@ private fun XPlayRootShell(
         hasActiveAudio &&
         (selectedDestination == XPlayDestination.VIDEOS || selectedDestination == XPlayDestination.MUSIC)
 
+    val rootSurfaceColor = if (isInPipMode) Color.Black else canvas
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(canvas),
+            .background(rootSurfaceColor),
     ) {
         Scaffold(
-            containerColor = canvas,
+            containerColor = rootSurfaceColor,
             bottomBar = {
                 if (isRootVisible) {
                     XPlayBottomBar(
