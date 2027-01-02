@@ -104,6 +104,15 @@ object NativePlayerBridge {
     private val _isInPipMode = MutableStateFlow(false)
     val isInPipMode: StateFlow<Boolean> = _isInPipMode.asStateFlow()
 
+    private val _isFullscreen = MutableStateFlow(false)
+    val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
+
+    private val _isMinimized = MutableStateFlow(false)
+    val isMinimized: StateFlow<Boolean> = _isMinimized.asStateFlow()
+
+    private val _activeVideoId = MutableStateFlow<String?>(null)
+    val activeVideoId: StateFlow<String?> = _activeVideoId.asStateFlow()
+
     private val _sponsorSegments = MutableStateFlow<List<SponsorSegment>>(emptyList())
     val sponsorSegments: StateFlow<List<SponsorSegment>> = _sponsorSegments.asStateFlow()
 
@@ -129,16 +138,40 @@ object NativePlayerBridge {
 
     fun shouldKeepAlive(): Boolean = _isActive.value && (_isInPipMode.value || _isAudioOnly.value || _isPlaying.value)
 
-    fun canEnterPip(): Boolean = _isActive.value && _isUiVisible.value && !_isAudioOnly.value && _isPlaying.value
+    fun canEnterPip(): Boolean = _isActive.value && _isUiVisible.value && !_isMinimized.value && !_isAudioOnly.value && _isPlaying.value
 
     fun setInPipMode(inPip: Boolean) {
         _isInPipMode.value = inPip
     }
 
-    fun setResolving(url: String?, resolving: Boolean) {
+    fun setFullscreen(fullscreen: Boolean) {
+        _isFullscreen.value = fullscreen
+    }
+
+    fun toggleFullscreen() {
+        _isFullscreen.value = !_isFullscreen.value
+    }
+
+    fun minimizeToMiniplayer() {
+        _isFullscreen.value = false
+        _isMinimized.value = true
+    }
+
+    fun expandFromMiniplayer() {
+        if (_activeStream.value != null || _isResolving.value) {
+            _isMinimized.value = false
+            _isAudioOnly.value = false
+            _isUiVisible.value = true
+        }
+    }
+
+    fun setResolving(url: String?, resolving: Boolean, videoId: String? = null) {
         _resolvingUrl.value = url
         _isResolving.value = resolving
         if (resolving) {
+            _activeVideoId.value = videoId ?: YouTubeStreamResolver.extractYouTubeVideoId(url)
+            _isMinimized.value = false
+            _isAudioOnly.value = false
             _isUiVisible.value = true
         }
     }
@@ -162,9 +195,11 @@ object NativePlayerBridge {
 
         lastSkippedUuids.clear()
         _activeStream.value = stream
+        _activeVideoId.value = stream.videoId
         val chosen = qualityLabel?.let { stream.findOption(it) } ?: stream.pickDefaultOption()
         _selectedQuality.value = chosen?.label ?: "Auto"
         _isAudioOnly.value = chosen?.isAudioOnly == true
+        _isMinimized.value = false
         _durationMs.value = stream.durationMs
         _positionMs.value = startPositionMs.coerceAtLeast(0L)
         _sponsorSegments.value = emptyList()
@@ -247,6 +282,8 @@ object NativePlayerBridge {
         val stream = _activeStream.value ?: return
         val pos = player?.currentPosition ?: _positionMs.value
         val wasPlaying = player?.isPlaying ?: _isPlaying.value
+        _isFullscreen.value = false
+        _isMinimized.value = true
         _isAudioOnly.value = true
         _isUiVisible.value = false
         _isInPipMode.value = false
@@ -262,6 +299,7 @@ object NativePlayerBridge {
 
     fun reopenPlayerUi() {
         if (_activeStream.value != null) {
+            _isMinimized.value = false
             _isUiVisible.value = true
             _isAudioOnly.value = false
         }
@@ -269,6 +307,8 @@ object NativePlayerBridge {
 
     fun dismissUiOnlyOrStop() {
         if (_isAudioOnly.value) {
+            _isFullscreen.value = false
+            _isMinimized.value = true
             _isUiVisible.value = false
         } else {
             stopAndRelease()
@@ -279,7 +319,7 @@ object NativePlayerBridge {
         val stream = _activeStream.value
         val url = stream?.originalUrl ?: _resolvingUrl.value ?: return
         val videoId = stream?.videoId ?: YouTubeStreamResolver.extractYouTubeVideoId(url).orEmpty()
-        XPlayWebDebugLog.log("hybrid: fallback to WebView id=$videoId reason=${reason.take(100)}")
+        XPlayWebDebugLog.log("hybrid: silent fallback to WebView id=$videoId reason=${reason.take(100)}")
         stopAndRelease()
         fallbackCounter++
         _fallbackEvent.value = FallbackRequest(
@@ -294,6 +334,9 @@ object NativePlayerBridge {
         _isResolving.value = false
         _resolvingUrl.value = null
         _isUiVisible.value = false
+        _isFullscreen.value = false
+        _isMinimized.value = false
+        _activeVideoId.value = null
         _isActive.value = false
         _isPlaying.value = false
         _isBuffering.value = false

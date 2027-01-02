@@ -2,10 +2,10 @@ package com.xplay.media.hybrid
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,17 +33,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessMedium
-import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +50,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -72,21 +71,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.xplay.media.browser.XPlayWebDebugLog
+import coil.compose.AsyncImage
 import com.xplay.media.ui.theme.PrimaryWhite
 import com.xplay.media.ui.theme.TextSecondary
 import com.xplay.media.ui.theme.XPlayThemeValues
@@ -95,24 +95,31 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private val PlayerSheetBg = Color(0xFF1C1D23)
-private val PlayerPillBg = Color(0x99141418)
+private val PlayerPillBg = Color(0xA6141418)
+private val MiniPlayerBg = Color(0xFF141416)
 private val SponsorBarColor = Color(0xFF22C55E)
 private val IntroBarColor = Color(0xFF38BDF8)
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
+/**
+ * Native Media3 ExoPlayer surface & controls designed to run seamlessly inside:
+ * - Docked top 16:9 watch slot above the live m.youtube.com/watch WebView
+ * - Landscape fullscreen (brightness, volume, and long-press 2x speed)
+ * - Full-bleed system PiP (zero chrome, zero padding, zero pause-loop)
+ */
 @OptIn(UnstableApi::class)
 @Composable
 internal fun NativeYouTubePlayerScreen(
     isInPipMode: Boolean,
-    onBack: () -> Unit,
-    onEnterPip: () -> Unit,
+    isFullscreen: Boolean,
+    onMinimize: () -> Unit,
+    onToggleFullscreen: () -> Unit,
     onEnterAudioOnly: () -> Unit,
-    onOpenInWebView: (url: String, videoId: String) -> Unit,
     onDownloadUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context as? Activity }
-    val clipboard = LocalClipboardManager.current
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -120,7 +127,6 @@ internal fun NativeYouTubePlayerScreen(
     val accentColor = XPlayThemeValues.tokens.accent
 
     val isResolving by NativePlayerBridge.isResolving.collectAsStateWithLifecycle()
-    val resolvingUrl by NativePlayerBridge.resolvingUrl.collectAsStateWithLifecycle()
     val stream by NativePlayerBridge.activeStream.collectAsStateWithLifecycle()
     val isPlaying by NativePlayerBridge.isPlaying.collectAsStateWithLifecycle()
     val isBuffering by NativePlayerBridge.isBuffering.collectAsStateWithLifecycle()
@@ -135,26 +141,76 @@ internal fun NativeYouTubePlayerScreen(
     var interactionTick by remember { mutableIntStateOf(0) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var seekRippleText by remember { mutableStateOf<String?>(null) }
 
-    // Leaf gesture HUD states
+    // Gesture states (fullscreen: brightness, volume, long-press 2x speed)
     var hudVisible by remember { mutableStateOf(false) }
     var hudIsBrightness by remember { mutableStateOf(false) }
     var hudPercent by remember { mutableIntStateOf(50) }
     var lastVolumeStep by remember { mutableIntStateOf(-1) }
     var brightnessFloat by remember { mutableFloatStateOf(0.5f) }
+    var isSpeedBoostActive by remember { mutableStateOf(false) }
+    var speedBeforeBoost by remember { mutableFloatStateOf(1.0f) }
+    var isVerticalDragging by remember { mutableStateOf(false) }
+    var dockedDragAccumulator by remember { mutableFloatStateOf(0f) }
 
-    BackHandler(enabled = !isInPipMode) {
-        onBack()
+    // Manage landscape orientation & immersive system bars strictly during fullscreen
+    DisposableEffect(isFullscreen, isInPipMode) {
+        if (activity != null && !isInPipMode) {
+            val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            if (isFullscreen) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose { }
+    }
+
+    // Restore orientation, system bars & screen brightness when leaving player completely
+    DisposableEffect(Unit) {
+        val prevBrightness =
+            activity?.window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        onDispose {
+            if (isSpeedBoostActive) {
+                NativePlayerBridge.setSpeed(speedBeforeBoost)
+            }
+            activity?.let { act ->
+                if (!act.isInPictureInPictureMode) {
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    WindowInsetsControllerCompat(act.window, act.window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+                val attrs = act.window.attributes
+                attrs.screenBrightness = prevBrightness
+                act.window.attributes = attrs
+            }
+        }
+    }
+
+    // Back in fullscreen returns to docked watch view; Back in docked minimizes to feed
+    BackHandler(enabled = isFullscreen && !isInPipMode) {
+        onToggleFullscreen()
     }
 
     // Auto-hide controls after 3s of playback with no interaction
-    LaunchedEffect(controlsVisible, isPlaying, interactionTick, showQualityMenu, showSpeedMenu, showOverflowMenu, isScrubbing, isResolving) {
-        if (!controlsVisible || !isPlaying || showQualityMenu || showSpeedMenu || showOverflowMenu || isScrubbing || isResolving) {
+    LaunchedEffect(
+        controlsVisible,
+        isPlaying,
+        interactionTick,
+        showQualityMenu,
+        showSpeedMenu,
+        isScrubbing,
+        isResolving,
+    ) {
+        if (!controlsVisible || !isPlaying || showQualityMenu || showSpeedMenu || isScrubbing || isResolving) {
             return@LaunchedEffect
         }
         delay(3_000L)
@@ -177,18 +233,6 @@ internal fun NativeYouTubePlayerScreen(
         }
     }
 
-    // Restore default screen brightness when leaving player
-    DisposableEffect(Unit) {
-        val prev = activity?.window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        onDispose {
-            activity?.window?.let { win ->
-                val attrs = win.attributes
-                attrs.screenBrightness = prev
-                win.attributes = attrs
-            }
-        }
-    }
-
     val effectiveDuration = durationMs.coerceAtLeast(stream?.durationMs ?: 0L)
     val displayPos = if (isScrubbing) scrubPositionMs else positionMs
     val currentChapter = remember(stream, displayPos) {
@@ -196,8 +240,7 @@ internal fun NativeYouTubePlayerScreen(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
             .background(Color.Black)
             .onSizeChanged { containerSize = it },
     ) {
@@ -228,23 +271,26 @@ internal fun NativeYouTubePlayerScreen(
             )
         }
 
-        // In PiP mode show ONLY the pure full-bleed video surface
+        // Pure full-bleed video surface in system PiP
         if (isInPipMode) {
             return@Box
         }
 
-        // Gesture layer (tap to toggle controls, double-tap ±10s, left brightness, right volume)
+        // Gesture layer (tap, double-tap ±10s, fullscreen long-press 2x, fullscreen brightness/volume, docked swipe-down minimize)
         if (!isResolving && stream != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(containerSize.width) {
+                    .pointerInput(containerSize.width, isFullscreen) {
                         detectTapGestures(
                             onTap = {
-                                controlsVisible = !controlsVisible
-                                interactionTick++
+                                if (!isSpeedBoostActive) {
+                                    controlsVisible = !controlsVisible
+                                    interactionTick++
+                                }
                             },
                             onDoubleTap = { offset ->
+                                if (isSpeedBoostActive) return@detectTapGestures
                                 val w = containerSize.width.coerceAtLeast(1)
                                 if (offset.x < w / 2f) {
                                     NativePlayerBridge.seekRelative(-10_000L)
@@ -255,28 +301,67 @@ internal fun NativeYouTubePlayerScreen(
                                 }
                                 interactionTick++
                             },
+                            onLongPress = {
+                                if (isFullscreen && !isVerticalDragging) {
+                                    speedBeforeBoost = NativePlayerBridge.playbackSpeed.value
+                                    isSpeedBoostActive = true
+                                    NativePlayerBridge.setSpeed(2.0f)
+                                }
+                            },
+                            onPress = {
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    if (isSpeedBoostActive) {
+                                        isSpeedBoostActive = false
+                                        NativePlayerBridge.setSpeed(speedBeforeBoost)
+                                    }
+                                }
+                            },
                         )
                     }
-                    .pointerInput(containerSize.height, containerSize.width) {
+                    .pointerInput(containerSize.height, containerSize.width, isFullscreen) {
                         detectVerticalDragGestures(
                             onDragStart = { startOffset ->
-                                val w = containerSize.width.coerceAtLeast(1)
-                                hudIsBrightness = startOffset.x < w / 2f
-                                if (hudIsBrightness) {
-                                    val currentAttr = activity?.window?.attributes?.screenBrightness ?: -1f
-                                    brightnessFloat = if (currentAttr in 0f..1f) currentAttr else 0.5f
-                                    hudPercent = (brightnessFloat * 100f).roundToInt().coerceIn(0, 100)
+                                if (isSpeedBoostActive) return@detectVerticalDragGestures
+                                isVerticalDragging = true
+                                if (isFullscreen) {
+                                    val w = containerSize.width.coerceAtLeast(1)
+                                    hudIsBrightness = startOffset.x < w / 2f
+                                    if (hudIsBrightness) {
+                                        val currentAttr = activity?.window?.attributes?.screenBrightness ?: -1f
+                                        brightnessFloat = if (currentAttr in 0f..1f) currentAttr else 0.5f
+                                        hudPercent = (brightnessFloat * 100f).roundToInt().coerceIn(0, 100)
+                                    } else {
+                                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        lastVolumeStep = curVol
+                                        hudPercent = ((curVol.toFloat() / maxVol) * 100f).roundToInt().coerceIn(0, 100)
+                                    }
+                                    hudVisible = true
                                 } else {
-                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                    lastVolumeStep = curVol
-                                    hudPercent = ((curVol.toFloat() / maxVol) * 100f).roundToInt().coerceIn(0, 100)
+                                    dockedDragAccumulator = 0f
                                 }
-                                hudVisible = true
                             },
-                            onDragEnd = { hudVisible = false },
-                            onDragCancel = { hudVisible = false },
+                            onDragEnd = {
+                                if (!isFullscreen && dockedDragAccumulator > 140f) {
+                                    onMinimize()
+                                }
+                                dockedDragAccumulator = 0f
+                                isVerticalDragging = false
+                                hudVisible = false
+                            },
+                            onDragCancel = {
+                                dockedDragAccumulator = 0f
+                                isVerticalDragging = false
+                                hudVisible = false
+                            },
                             onVerticalDrag = { _, dragAmount ->
+                                if (isSpeedBoostActive) return@detectVerticalDragGestures
+                                if (!isFullscreen) {
+                                    dockedDragAccumulator += dragAmount
+                                    return@detectVerticalDragGestures
+                                }
                                 val h = containerSize.height.coerceAtLeast(1).toFloat()
                                 val delta = -dragAmount / (h * 0.7f)
                                 if (hudIsBrightness) {
@@ -306,81 +391,70 @@ internal fun NativeYouTubePlayerScreen(
             )
         }
 
-        // Resolving stream state overlay
+        // Sleek silent resolving placeholder (zero error banner, zero mode toggle)
         if (isResolving) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF0A0A0D))
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .background(Color.Black),
             ) {
                 IconButton(
-                    onClick = onBack,
+                    onClick = onMinimize,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp),
+                        .padding(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Minimize player",
                         tint = Color.White,
                     )
                 }
-                Column(
+                CircularProgressIndicator(
+                    color = accentColor,
+                    strokeWidth = 2.5.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    CircularProgressIndicator(
-                        color = accentColor,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Text(
-                        text = "Loading native player...",
-                        color = PrimaryWhite,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = appFont,
-                    )
-                    val target = resolvingUrl
-                    if (!target.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFF23252E))
-                                .clickable {
-                                    val id = YouTubeStreamResolver.extractYouTubeVideoId(target).orEmpty()
-                                    onOpenInWebView(target, id)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
-                        ) {
-                            Text(
-                                text = "Open in WebView",
-                                color = PrimaryWhite,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = appFont,
-                            )
-                        }
-                    }
-                }
+                        .size(30.dp),
+                )
             }
             return@Box
         }
 
-        // Buffering spinner centered over video
+        // Buffering spinner centered over video when controls are hidden
         if (isBuffering && !controlsVisible) {
             CircularProgressIndicator(
                 color = Color.White,
-                strokeWidth = 3.dp,
+                strokeWidth = 2.5.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(40.dp),
+                    .size(32.dp),
             )
+        }
+
+        // 2x Speed boost indicator (fullscreen long-press)
+        AnimatedVisibility(
+            visible = isSpeedBoostActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (isFullscreen) 24.dp else 10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xD9141418))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = "2×",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = appFont,
+                )
+            }
         }
 
         // Double-tap seek feedback badge
@@ -394,27 +468,26 @@ internal fun NativeYouTubePlayerScreen(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Color(0xCC141418))
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Text(
                     text = seekRippleText.orEmpty(),
                     color = Color.White,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = appFont,
                 )
             }
         }
 
-        // Minimal vertical-drag HUD (Brightness / Volume)
+        // Fullscreen vertical-drag HUD (Brightness / Volume)
         AnimatedVisibility(
-            visible = hudVisible,
+            visible = hudVisible && isFullscreen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 64.dp),
+                .padding(top = 56.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -447,26 +520,25 @@ internal fun NativeYouTubePlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = if (controlsVisible) 108.dp else 28.dp),
+                .padding(bottom = if (controlsVisible) 48.dp else 12.dp),
         ) {
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Color(0xE0141418))
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = skippedToast.orEmpty(),
                     color = SponsorBarColor,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = appFont,
                 )
             }
         }
 
-        // Auto-hiding Material 3 dark controls overlay
+        // Auto-hiding Material 3 dark controls overlay (no mode toggle)
         AnimatedVisibility(
             visible = controlsVisible && stream != null,
             enter = fadeIn(),
@@ -479,10 +551,10 @@ internal fun NativeYouTubePlayerScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to Color(0xC8000000),
-                            0.24f to Color.Transparent,
-                            0.72f to Color.Transparent,
-                            1f to Color(0xD8000000),
+                            0f to Color(0xBD000000),
+                            0.28f to Color.Transparent,
+                            0.68f to Color.Transparent,
+                            1f to Color(0xCF000000),
                         ),
                     ),
             ) {
@@ -491,39 +563,50 @@ internal fun NativeYouTubePlayerScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .then(if (isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            if (isFullscreen) onToggleFullscreen() else onMinimize()
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to feed",
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (isFullscreen) "Exit fullscreen" else "Minimize player",
                             tint = Color.White,
+                            modifier = Modifier.size(24.dp),
                         )
                     }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 6.dp),
-                    ) {
-                        Text(
-                            text = active.title,
-                            color = PrimaryWhite,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontFamily = appFont,
-                        )
-                        Text(
-                            text = active.channel,
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontFamily = appFont,
-                        )
+
+                    if (isFullscreen) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 6.dp),
+                        ) {
+                            Text(
+                                text = active.title,
+                                color = PrimaryWhite,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontFamily = appFont,
+                            )
+                            Text(
+                                text = active.channel,
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontFamily = appFont,
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
 
                     // Quality selector pill
@@ -531,18 +614,18 @@ internal fun NativeYouTubePlayerScreen(
                         val shortLabel = if (selectedQuality == "Audio-Only") "Audio" else selectedQuality
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(PlayerPillBg)
                                 .clickable {
                                     showQualityMenu = true
                                     interactionTick++
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = shortLabel,
                                 color = Color.White,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = appFont,
                             )
@@ -574,24 +657,24 @@ internal fun NativeYouTubePlayerScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
 
-                    // Speed selector pill
+                    // Playback speed pill
                     Box {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(PlayerPillBg)
                                 .clickable {
                                     showSpeedMenu = true
                                     interactionTick++
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = formatSpeed(playbackSpeed),
                                 color = Color.White,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = appFont,
                             )
@@ -623,35 +706,19 @@ internal fun NativeYouTubePlayerScreen(
                         }
                     }
 
-                    // Audio-Only button
+                    // Audio-Only button (keeps background notification playing)
                     IconButton(
                         onClick = {
                             interactionTick++
                             onEnterAudioOnly()
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Headphones,
-                            contentDescription = "Background Audio-Only",
+                            contentDescription = "Audio-Only background mode",
                             tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    // PiP button
-                    IconButton(
-                        onClick = {
-                            interactionTick++
-                            onEnterPip()
-                        },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PictureInPictureAlt,
-                            contentDescription = "Picture-in-Picture",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
 
@@ -661,82 +728,14 @@ internal fun NativeYouTubePlayerScreen(
                             interactionTick++
                             onDownloadUrl(active.originalUrl)
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = "Download video",
                             tint = Color.White,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
-                    }
-
-                    // Overflow menu ("Open in WebView" + "Copy Debug Log")
-                    Box {
-                        IconButton(
-                            onClick = {
-                                showOverflowMenu = true
-                                interactionTick++
-                            },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More options",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false },
-                            modifier = Modifier.background(PlayerSheetBg),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Open in WebView",
-                                        color = PrimaryWhite,
-                                        fontFamily = appFont,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = "Open in WebView",
-                                        tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenInWebView(active.originalUrl, active.videoId)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Copy Debug Log",
-                                        color = PrimaryWhite,
-                                        fontFamily = appFont,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.BugReport,
-                                        contentDescription = "Copy debug log",
-                                        tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    clipboard.setText(AnnotatedString(XPlayWebDebugLog.dump()))
-                                    Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
-                                },
-                            )
-                        }
                     }
                 }
 
@@ -744,7 +743,7 @@ internal fun NativeYouTubePlayerScreen(
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isFullscreen) 32.dp else 22.dp),
                 ) {
                     IconButton(
                         onClick = {
@@ -752,7 +751,7 @@ internal fun NativeYouTubePlayerScreen(
                             interactionTick++
                         },
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(if (isFullscreen) 48.dp else 40.dp)
                             .clip(CircleShape)
                             .background(Color(0x66141418)),
                     ) {
@@ -760,13 +759,13 @@ internal fun NativeYouTubePlayerScreen(
                             imageVector = Icons.Rounded.Replay10,
                             contentDescription = "Rewind 10 seconds",
                             tint = Color.White,
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(if (isFullscreen) 28.dp else 24.dp),
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(if (isFullscreen) 64.dp else 52.dp)
                             .clip(CircleShape)
                             .background(Color(0x99141418))
                             .clickable(
@@ -781,15 +780,15 @@ internal fun NativeYouTubePlayerScreen(
                         if (isBuffering) {
                             CircularProgressIndicator(
                                 color = Color.White,
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(30.dp),
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(if (isFullscreen) 30.dp else 24.dp),
                             )
                         } else {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = Color.White,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(if (isFullscreen) 38.dp else 32.dp),
                             )
                         }
                     }
@@ -800,7 +799,7 @@ internal fun NativeYouTubePlayerScreen(
                             interactionTick++
                         },
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(if (isFullscreen) 48.dp else 40.dp)
                             .clip(CircleShape)
                             .background(Color(0x66141418)),
                     ) {
@@ -808,40 +807,57 @@ internal fun NativeYouTubePlayerScreen(
                             imageVector = Icons.Rounded.Forward10,
                             contentDescription = "Forward 10 seconds",
                             tint = Color.White,
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(if (isFullscreen) 28.dp else 24.dp),
                         )
                     }
                 }
 
-                // Bottom Bar: Timestamps + Active Chapter + Timeline Scrubber with Chapter & SponsorBlock ticks
+                // Bottom Bar: Timestamps + Scrubber + Chapter & SponsorBlock ticks + Fullscreen rotate button
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
                             text = if (active.isLive) "LIVE" else "${formatTimeMs(displayPos)} / ${formatTimeMs(effectiveDuration)}",
                             color = if (active.isLive) accentColor else Color.White,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             fontFamily = appFont,
                         )
-                        if (currentChapter != null) {
+                        if (currentChapter != null && isFullscreen) {
                             Text(
-                                text = currentChapter.title,
+                                text = "· ${currentChapter.title}",
                                 color = TextSecondary,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontFamily = appFont,
-                                modifier = Modifier.padding(start = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp),
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                        IconButton(
+                            onClick = {
+                                interactionTick++
+                                onToggleFullscreen()
+                            },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp),
                             )
                         }
                     }
@@ -850,15 +866,14 @@ internal fun NativeYouTubePlayerScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(34.dp),
+                                .height(26.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            // Chapter markers & SponsorBlock segments drawn behind Slider thumb
                             Canvas(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp)
-                                    .height(4.dp),
+                                    .padding(horizontal = 8.dp)
+                                    .height(3.dp),
                             ) {
                                 val w = size.width
                                 val cy = size.height / 2f
@@ -866,7 +881,8 @@ internal fun NativeYouTubePlayerScreen(
                                 sponsorSegments.forEach { seg ->
                                     val sx = (seg.startMs / dur).coerceIn(0f, 1f) * w
                                     val ex = (seg.endMs / dur).coerceIn(0f, 1f) * w
-                                    val segColor = if (seg.category.equals("sponsor", true)) SponsorBarColor else IntroBarColor
+                                    val segColor =
+                                        if (seg.category.equals("sponsor", true)) SponsorBarColor else IntroBarColor
                                     drawLine(
                                         color = segColor.copy(alpha = 0.85f),
                                         start = Offset(sx, cy),
@@ -879,8 +895,8 @@ internal fun NativeYouTubePlayerScreen(
                                         val x = (ch.startTimeMs / dur).coerceIn(0f, 1f) * w
                                         drawLine(
                                             color = Color.White.copy(alpha = 0.85f),
-                                            start = Offset(x, -4f),
-                                            end = Offset(x, size.height + 4f),
+                                            start = Offset(x, -3f),
+                                            end = Offset(x, size.height + 3f),
                                             strokeWidth = 2f,
                                         )
                                     }
@@ -909,6 +925,109 @@ internal fun NativeYouTubePlayerScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact YouTube-style bottom Miniplayer Bar displayed over the WebView feed
+ * when the docked watch player is minimized or switched to Audio-Only mode.
+ */
+@Composable
+internal fun NativeMiniPlayerBar(
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val stream by NativePlayerBridge.activeStream.collectAsStateWithLifecycle()
+    val isPlaying by NativePlayerBridge.isPlaying.collectAsStateWithLifecycle()
+    val positionMs by NativePlayerBridge.positionMs.collectAsStateWithLifecycle()
+    val durationMs by NativePlayerBridge.durationMs.collectAsStateWithLifecycle()
+    val appFont = XPlayThemeValues.tokens.appFontFamily
+    val accentColor = XPlayThemeValues.tokens.accent
+    val active = stream ?: return
+
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MiniPlayerBg)
+            .clickable { onExpand() },
+    ) {
+        LinearProgressIndicator(
+            progress = { progress },
+            color = accentColor,
+            trackColor = Color.White.copy(alpha = 0.14f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!active.thumbnailUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = active.thumbnailUrl,
+                    contentDescription = active.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 64.dp, height = 38.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(width = 64.dp, height = 38.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF242428)),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = active.title,
+                    color = PrimaryWhite,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontFamily = appFont,
+                )
+                Text(
+                    text = active.channel,
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontFamily = appFont,
+                )
+            }
+            IconButton(
+                onClick = { NativePlayerBridge.togglePlayPause() },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = Color.White,
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close player",
+                    tint = TextSecondary,
+                )
             }
         }
     }

@@ -1678,106 +1678,154 @@ internal fun HomeSearchOverlay(
     var fallbackSeq by remember { mutableStateOf(0L) }
     var hybridResolveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    val nativeUiVisible by com.xplay.media.hybrid.NativePlayerBridge.isUiVisible.collectAsStateWithLifecycle()
+    val nativeIsActive by com.xplay.media.hybrid.NativePlayerBridge.isActive.collectAsStateWithLifecycle()
+    val nativeIsResolving by com.xplay.media.hybrid.NativePlayerBridge.isResolving.collectAsStateWithLifecycle()
+    val nativeIsMinimized by com.xplay.media.hybrid.NativePlayerBridge.isMinimized.collectAsStateWithLifecycle()
+    val nativeIsAudioOnly by com.xplay.media.hybrid.NativePlayerBridge.isAudioOnly.collectAsStateWithLifecycle()
+    val nativeIsFullscreen by com.xplay.media.hybrid.NativePlayerBridge.isFullscreen.collectAsStateWithLifecycle()
+    val nativeActiveStream by com.xplay.media.hybrid.NativePlayerBridge.activeStream.collectAsStateWithLifecycle()
     val nativeFallbackEvent by com.xplay.media.hybrid.NativePlayerBridge.fallbackEvent.collectAsStateWithLifecycle()
 
+    // Silent automatic fallback: quietly unhide WebView's own <video> player with zero popup or interruption
     LaunchedEffect(nativeFallbackEvent?.id) {
         val evt = nativeFallbackEvent ?: return@LaunchedEffect
         com.xplay.media.hybrid.NativePlayerBridge.consumeFallbackEvent()
         if (evt.videoId.isNotBlank()) {
             bypassHybridVideoIds = bypassHybridVideoIds + evt.videoId
         }
-        fallbackSeq++
-        if (activeBrowserUrl == null) {
-            activeBrowserUrl = evt.url
-        } else {
-            pendingFallbackLoad = evt.url to fallbackSeq
-        }
-        if (evt.reason != "manual") {
-            Toast.makeText(context, "Playing in WebView", Toast.LENGTH_SHORT).show()
-        }
+        // No Toast, no dialog — docked CSS turns off automatically and WebView <video> resumes in place
     }
 
     val openBrowserUrl = activeBrowserUrl
-    if (openBrowserUrl != null || nativeUiVisible) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (openBrowserUrl != null) {
-                InAppBrowserOverlay(
-                    initialUrl = openBrowserUrl,
-                    isInPipMode = isInPipMode && !nativeUiVisible,
-                    onDismiss = {
-                        hybridResolveJob?.cancel()
-                        com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
-                        activeBrowserUrl = null
-                    },
-                    onDownloadUrl = { grabbedUrl ->
-                        activeBrowserUrl = null
-                        state.query = grabbedUrl
-                        state.pendingAutoFetchUrl = grabbedUrl
-                    },
-                    onInterceptYouTubeVideo = { interceptedUrl, videoId ->
-                        hybridResolveJob?.cancel()
-                        com.xplay.media.hybrid.NativePlayerBridge.setResolving(interceptedUrl, true)
-                        val hints = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.hybridClientHints
-                        hybridResolveJob = scope.launch {
-                            val result = com.xplay.media.hybrid.YouTubeStreamResolver.resolve(
-                                url = interceptedUrl,
-                                clientHints = hints,
-                            )
-                            result.onSuccess { resolved ->
-                                com.xplay.media.hybrid.NativePlayerBridge.startStream(context, resolved)
-                            }.onFailure { err ->
-                                com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
-                                bypassHybridVideoIds = bypassHybridVideoIds + videoId
-                                fallbackSeq++
-                                pendingFallbackLoad = interceptedUrl to fallbackSeq
-                                Toast.makeText(
-                                    context,
-                                    "Playing in WebView",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }
-                    },
-                    bypassHybridVideoIds = bypassHybridVideoIds,
-                    pendingFallbackLoad = pendingFallbackLoad,
-                )
-            }
+    if (openBrowserUrl != null || nativeIsActive) {
+        val screenConfig = androidx.compose.ui.platform.LocalConfiguration.current
+        val dockedTopHeightDp = (screenConfig.screenWidthDp * 9f / 16f)
+            .coerceAtMost(screenConfig.screenHeightDp * 0.56f)
+            .dp
 
-            if (nativeUiVisible) {
-                com.xplay.media.hybrid.NativeYouTubePlayerScreen(
-                    isInPipMode = isInPipMode,
-                    onBack = {
-                        hybridResolveJob?.cancel()
-                        com.xplay.media.hybrid.NativePlayerBridge.dismissUiOnlyOrStop()
-                    },
-                    onEnterPip = {
-                        (context as? com.xplay.media.MainActivity)?.enterNativeHybridPip()
-                    },
-                    onEnterAudioOnly = {
-                        com.xplay.media.hybrid.NativePlayerBridge.enterAudioOnlyMode(context)
-                    },
-                    onOpenInWebView = { url, videoId ->
-                        hybridResolveJob?.cancel()
-                        if (videoId.isNotBlank()) {
+        val showDockedPlayer = !nativeIsMinimized &&
+            !nativeIsAudioOnly &&
+            (nativeIsResolving || nativeIsActive)
+        val showMiniBar = (nativeIsMinimized || nativeIsAudioOnly) &&
+            nativeActiveStream != null &&
+            !nativeIsFullscreen &&
+            !isInPipMode
+
+        if (openBrowserUrl != null) {
+            InAppBrowserOverlay(
+                initialUrl = openBrowserUrl,
+                isInPipMode = isInPipMode && !nativeIsActive,
+                onDismiss = {
+                    hybridResolveJob?.cancel()
+                    com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
+                    activeBrowserUrl = null
+                },
+                onDownloadUrl = { grabbedUrl ->
+                    activeBrowserUrl = null
+                    state.query = grabbedUrl
+                    state.pendingAutoFetchUrl = grabbedUrl
+                },
+                onInterceptYouTubeVideo = { interceptedUrl, videoId ->
+                    if (nativeIsActive && nativeActiveStream?.videoId == videoId) {
+                        com.xplay.media.hybrid.NativePlayerBridge.expandFromMiniplayer()
+                        return@InAppBrowserOverlay
+                    }
+                    hybridResolveJob?.cancel()
+                    com.xplay.media.hybrid.NativePlayerBridge.setResolving(
+                        url = interceptedUrl,
+                        resolving = true,
+                        videoId = videoId,
+                    )
+                    val hints = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.hybridClientHints
+                    hybridResolveJob = scope.launch {
+                        val result = com.xplay.media.hybrid.YouTubeStreamResolver.resolve(
+                            url = interceptedUrl,
+                            clientHints = hints,
+                        )
+                        result.onSuccess { resolved ->
+                            com.xplay.media.hybrid.NativePlayerBridge.startStream(context, resolved)
+                        }.onFailure {
+                            // Silent fallback: mark videoId bypassed so WebView's own <video> plays in place
+                            com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
+                            com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
                             bypassHybridVideoIds = bypassHybridVideoIds + videoId
                         }
-                        com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
-                        fallbackSeq++
-                        if (activeBrowserUrl == null) {
-                            activeBrowserUrl = url
-                        } else {
-                            pendingFallbackLoad = url to fallbackSeq
-                        }
-                    },
-                    onDownloadUrl = { dlUrl ->
-                        com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
-                        activeBrowserUrl = null
-                        state.query = dlUrl
-                        state.pendingAutoFetchUrl = dlUrl
-                    },
-                )
-            }
+                    }
+                },
+                onLeftYouTubeWatch = {
+                    if (nativeIsActive && !nativeIsMinimized && !nativeIsAudioOnly && !nativeIsFullscreen) {
+                        com.xplay.media.hybrid.NativePlayerBridge.minimizeToMiniplayer()
+                    } else if (nativeIsResolving) {
+                        hybridResolveJob?.cancel()
+                        com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
+                    }
+                },
+                bypassHybridVideoIds = bypassHybridVideoIds,
+                pendingFallbackLoad = pendingFallbackLoad,
+                isDockedPlayerVisible = showDockedPlayer || (isInPipMode && nativeIsActive),
+                isNativeFullscreen = nativeIsFullscreen || (isInPipMode && nativeIsActive),
+                isWatchDockedCssActive = showDockedPlayer,
+                dockedTopHeightDp = dockedTopHeightDp,
+                showBottomMiniBar = showMiniBar,
+                dockedTopContent = { slotModifier ->
+                    com.xplay.media.hybrid.NativeYouTubePlayerScreen(
+                        isInPipMode = isInPipMode && nativeIsActive,
+                        isFullscreen = nativeIsFullscreen,
+                        onMinimize = {
+                            if (nativeIsResolving) {
+                                hybridResolveJob?.cancel()
+                                com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
+                            } else {
+                                com.xplay.media.hybrid.NativePlayerBridge.minimizeToMiniplayer()
+                            }
+                        },
+                        onToggleFullscreen = {
+                            com.xplay.media.hybrid.NativePlayerBridge.toggleFullscreen()
+                        },
+                        onEnterAudioOnly = {
+                            com.xplay.media.hybrid.NativePlayerBridge.enterAudioOnlyMode(context)
+                        },
+                        onDownloadUrl = { dlUrl ->
+                            com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
+                            activeBrowserUrl = null
+                            state.query = dlUrl
+                            state.pendingAutoFetchUrl = dlUrl
+                        },
+                        modifier = slotModifier,
+                    )
+                },
+                bottomOverlayContent = {
+                    com.xplay.media.hybrid.NativeMiniPlayerBar(
+                        onExpand = {
+                            val streamUrl = nativeActiveStream?.originalUrl
+                            com.xplay.media.hybrid.NativePlayerBridge.expandFromMiniplayer()
+                            if (!streamUrl.isNullOrBlank()) {
+                                fallbackSeq++
+                                pendingFallbackLoad = streamUrl to fallbackSeq
+                            }
+                        },
+                        onClose = {
+                            hybridResolveJob?.cancel()
+                            com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
+                        },
+                    )
+                },
+            )
+        } else if (nativeIsActive && !nativeIsMinimized && !nativeIsAudioOnly) {
+            // Standalone fallback if browser was dismissed while native player remained active (e.g. from PiP)
+            com.xplay.media.hybrid.NativeYouTubePlayerScreen(
+                isInPipMode = isInPipMode,
+                isFullscreen = nativeIsFullscreen,
+                onMinimize = { com.xplay.media.hybrid.NativePlayerBridge.minimizeToMiniplayer() },
+                onToggleFullscreen = { com.xplay.media.hybrid.NativePlayerBridge.toggleFullscreen() },
+                onEnterAudioOnly = { com.xplay.media.hybrid.NativePlayerBridge.enterAudioOnlyMode(context) },
+                onDownloadUrl = { dlUrl ->
+                    com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
+                    state.query = dlUrl
+                    state.pendingAutoFetchUrl = dlUrl
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         return
     }

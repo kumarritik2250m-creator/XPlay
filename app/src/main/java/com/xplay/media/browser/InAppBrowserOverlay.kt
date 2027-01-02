@@ -94,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -209,6 +210,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     window.__xplayKeepAlive = false;
     window.__xplayEnteringPip = false;
     window.__xplayMediaActive = false;
+    window.__xplayDockedMode = false;
     window.__xplayUserPaused = false;
     var fns = window.__xplayCleanupFns || [];
     for (var i = 0; i < fns.length; i++) {
@@ -222,6 +224,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   var styleId = '__xplay_yt_ui_style';
   var pipStyleId = 'xplay-pip-style';
+  var dockedStyleId = 'xplay-docked-style';
   var remoteStyleId = '__xplay_yt_remote_css';
   var lastStyleKey = '';
 
@@ -231,6 +234,58 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     'video.html5-main-video, #movie_player video, .html5-video-container video { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; transform: none !important; object-fit: contain !important; background: #000 !important; visibility: visible !important; opacity: 1 !important; }',
     'ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-pivot-bar-renderer, .watch-below-the-player, ytm-item-section-renderer, .player-controls-content, .player-controls-top, .player-controls-middle, .player-controls-bottom, .player-controls-background, .player-controls-background-container, .ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, .ytm-autonav-toggle-button-container, .ytm-closed-captioning-button, .ytp-watermark, .branding-img-container { display: none !important; opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }'
   ].join('\n');
+
+  var DOCKED_HIDE_PLAYER_CSS = [
+    '#player-container-id, .player-container, #player, .player-size, ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-pivot-bar-renderer { display: none !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; visibility: hidden !important; pointer-events: none !important; }',
+    'ytm-app, #app, .page-container, ytm-watch, ytm-single-column-watch-next-results-renderer, #content { padding-top: 0 !important; margin-top: 0 !important; top: 0 !important; }'
+  ].join('\n');
+
+  function pauseAndMuteWebVideos(mute) {
+    try {
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) {
+        vids[i].muted = !!mute;
+        if (mute && !vids[i].paused) {
+          var orig = window.__xplayOrigPause;
+          if (orig) { orig.call(vids[i]); } else { vids[i].pause(); }
+        }
+      }
+      if (mute) {
+        var mp = document.getElementById('movie_player');
+        if (mp && typeof mp.pauseVideo === 'function') {
+          try { mp.pauseVideo(); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+  }
+
+  window.__xplaySetDockedMode = function(enabled, scrollTop) {
+    var on = !!enabled;
+    var prev = !!window.__xplayDockedMode;
+    window.__xplayDockedMode = on;
+    if (!document.head) return;
+    var existing = document.getElementById(dockedStyleId);
+    if (on) {
+      if (!existing) {
+        existing = document.createElement('style');
+        existing.id = dockedStyleId;
+        document.head.appendChild(existing);
+      }
+      if (existing.textContent !== DOCKED_HIDE_PLAYER_CSS) {
+        existing.textContent = DOCKED_HIDE_PLAYER_CSS;
+      }
+      pauseAndMuteWebVideos(true);
+      if (scrollTop || !prev) {
+        try { window.scrollTo(0, 0); } catch (e) {}
+      }
+    } else {
+      if (existing) existing.remove();
+      if (prev) {
+        pauseAndMuteWebVideos(false);
+        dispatchResizeSoon();
+      }
+    }
+  };
 
   function isWatchPage() {
     var p = (location.pathname || '').toLowerCase();
@@ -420,6 +475,9 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   function sweepAdsAndUi() {
     if (!window.__xplayAdCleanerInstalled) return;
+    if (window.__xplayDockedMode) {
+      pauseAndMuteWebVideos(true);
+    }
     injectBaseStyles(false);
     hideOpenAppButtonsByText();
 
@@ -515,7 +573,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     document.removeEventListener('fullscreenchange', onFullscreenChange);
     document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
     window.removeEventListener('yt-navigate-finish', onYtNavigateFinish);
-    [styleId, pipStyleId, remoteStyleId].forEach(function(id) {
+    [styleId, pipStyleId, dockedStyleId, remoteStyleId].forEach(function(id) {
       var el = document.getElementById(id);
       if (el) el.remove();
     });
@@ -828,11 +886,29 @@ private const val YOUTUBE_BG_PLAY_JS = """
     if (!v || v.__xplayHooked) return;
     v.__xplayHooked = true;
     v.addEventListener('play', function() {
+      if (window.__xplayDockedMode) {
+        try {
+          v.muted = true;
+          var mp = document.getElementById('movie_player');
+          if (mp && typeof mp.pauseVideo === 'function') { mp.pauseVideo(); }
+          var orig = window.__xplayOrigPause;
+          if (orig) { orig.call(v); } else { v.pause(); }
+        } catch (e) {}
+        return;
+      }
       clearResumeTimer();
       logVideoState('play', v);
       pushMeta(v, true);
     });
     v.addEventListener('playing', function() {
+      if (window.__xplayDockedMode) {
+        try {
+          v.muted = true;
+          var orig2 = window.__xplayOrigPause;
+          if (orig2) { orig2.call(v); } else { v.pause(); }
+        } catch (e) {}
+        return;
+      }
       clearResumeTimer();
       if (isWatchPath()) {
         window.__xplayMediaActive = true;
@@ -1230,8 +1306,16 @@ internal fun InAppBrowserOverlay(
     onDismiss: () -> Unit,
     onDownloadUrl: (String) -> Unit,
     onInterceptYouTubeVideo: ((url: String, videoId: String) -> Unit)? = null,
+    onLeftYouTubeWatch: (() -> Unit)? = null,
     bypassHybridVideoIds: Set<String> = emptySet(),
     pendingFallbackLoad: Pair<String, Long>? = null,
+    isDockedPlayerVisible: Boolean = false,
+    isNativeFullscreen: Boolean = false,
+    isWatchDockedCssActive: Boolean = false,
+    dockedTopHeightDp: Dp = 0.dp,
+    showBottomMiniBar: Boolean = false,
+    dockedTopContent: (@Composable (Modifier) -> Unit)? = null,
+    bottomOverlayContent: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -1240,7 +1324,9 @@ internal fun InAppBrowserOverlay(
     val scope = rememberCoroutineScope()
     val appFont = XPlayThemeValues.tokens.appFontFamily
     val currentInterceptCallback by androidx.compose.runtime.rememberUpdatedState(onInterceptYouTubeVideo)
+    val currentLeftWatchCallback by androidx.compose.runtime.rememberUpdatedState(onLeftYouTubeWatch)
     val currentBypassIds by androidx.compose.runtime.rememberUpdatedState(bypassHybridVideoIds)
+    val currentWatchDockedCss by androidx.compose.runtime.rememberUpdatedState(isWatchDockedCssActive)
     val lastInterceptedIdRef = remember { mutableStateOf<Pair<String, Long>?>(null) }
 
     val remoteConfig by (appContext as? XPlayApp)
@@ -1307,7 +1393,7 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    // Handle explicit "Open in WebView" / automatic extraction fallback URLs
+    // Handle silent fallback URL reload when switching back to WebView player
     LaunchedEffect(pendingFallbackLoad?.second, webViewRef) {
         val fallback = pendingFallbackLoad ?: return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
@@ -1318,6 +1404,16 @@ internal fun InAppBrowserOverlay(
             currentUrl = targetUrl
             wv.loadUrl(targetUrl)
         }
+    }
+
+    // Sync YouTube-only docked CSS & mute/pause guard with native ExoPlayer state
+    LaunchedEffect(isWatchDockedCssActive, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!isYouTubeHost(wv.currentMainHost)) return@LaunchedEffect
+        wv.evaluateJavascript(
+            "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode($isWatchDockedCssActive, $isWatchDockedCssActive);}",
+            null,
+        )
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -1807,28 +1903,32 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    // Single stable solid-black root Box:
-    // Child 1 (zIndex 0f): single stable WebView slot (no opaque background above toolbar).
-    // Child 2 (zIndex 10f): visible M3 dark top toolbar (#141416), hidden in PiP / fullscreen video.
-    // Child 3 (zIndex 11f): floating Download pill, hidden in PiP / fullscreen video.
+    // Single stable solid-black root Box (WebView stays mounted in ONE slot forever — zero reload/scroll loss):
+    // Child 1 (zIndex 0f): single stable WebView slot.
+    // Child 2 (zIndex 10f): visible M3 dark top toolbar (#141416), hidden in docked watch / fullscreen / PiP.
+    // Child 3 (zIndex 11f): floating Download pill or bottom NativeMiniPlayerBar.
+    // Child 4 (zIndex 12f): docked top 16:9 (or fullscreen / PiP full-bleed) Native Media3 ExoPlayer.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // Child 1: bottom layer WebView container (0.dp insets in PiP, cleared below 56.dp toolbar otherwise)
+        // Child 1: bottom layer WebView container (0.dp insets in PiP/fullscreen, below 16:9 player when docked, below 56.dp bar otherwise)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(0f)
                 .then(
-                    if (isInPipMode || customVideoView != null) {
+                    if (isInPipMode || customVideoView != null || isNativeFullscreen) {
                         Modifier
                     } else {
                         Modifier
                             .statusBarsPadding()
                             .navigationBarsPadding()
-                            .padding(top = 56.dp)
+                            .padding(
+                                top = if (isDockedPlayerVisible) dockedTopHeightDp else 56.dp,
+                                bottom = if (showBottomMiniBar) 56.dp else 0.dp,
+                            )
                     },
                 ),
         ) {
@@ -2041,14 +2141,15 @@ internal fun InAppBrowserOverlay(
                                                         val last = lastInterceptedIdRef.value
                                                         if (last == null || last.first != vid || now - last.second > 1_200L) {
                                                             lastInterceptedIdRef.value = vid to now
-                                                            XPlayWebDebugLog.log("hybrid: intercept shouldOverride id=$vid")
+                                                            XPlayWebDebugLog.log("hybrid: docked nav shouldOverride id=$vid")
                                                             wv?.evaluateJavascript(
-                                                                "(function(){var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){try{var p=window.__xplayOrigPause||v.pause;p.call(v);}catch(e){}}})();",
+                                                                "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode(true,true);}",
                                                                 null,
                                                             )
                                                             interceptCb(targetStr, vid)
                                                         }
-                                                        return true
+                                                    } else if (vid == null) {
+                                                        currentLeftWatchCallback?.invoke()
                                                     }
                                                 }
                                             }
@@ -2135,6 +2236,12 @@ internal fun InAppBrowserOverlay(
                                         // ZERO scripts/CSS/observers on non-YouTube hosts
                                         if (!yt || isMetaHost(host) || view == null) return
                                         injectYouTubeScripts(view, RemoteConfigManager.activeConfig.browser)
+                                        val vid = com.xplay.media.hybrid.YouTubeStreamResolver.extractYouTubeVideoId(url)
+                                        val shouldDockCss = currentWatchDockedCss && vid != null && !currentBypassIds.contains(vid)
+                                        view.evaluateJavascript(
+                                            "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode($shouldDockCss, false);}",
+                                            null,
+                                        )
                                     }
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -2157,6 +2264,12 @@ internal fun InAppBrowserOverlay(
                                             val yt = isYouTubeHost(url)
                                             if (!yt || isMetaHost(host) || view == null) return
                                             injectYouTubeScripts(view, RemoteConfigManager.activeConfig.browser)
+                                            val vid = com.xplay.media.hybrid.YouTubeStreamResolver.extractYouTubeVideoId(url)
+                                            val shouldDockCss = currentWatchDockedCss && vid != null && !currentBypassIds.contains(vid)
+                                            view.evaluateJavascript(
+                                                "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode($shouldDockCss, false);}",
+                                                null,
+                                            )
                                         }
                                     }
 
@@ -2164,7 +2277,7 @@ internal fun InAppBrowserOverlay(
                                         super.doUpdateVisitedHistory(view, url, isReload)
                                         if (isMetaHost(url)) {
                                             XPlayWebDebugLog.log("doUpdateVisitedHistory reload=$isReload url=$url")
-                                        } else if (!url.isNullOrBlank() && isYouTubeHost(url) && !isReload) {
+                                        } else if (!url.isNullOrBlank() && isYouTubeHost(url)) {
                                             val interceptCb = currentInterceptCallback
                                             val hybridOn = RemoteConfigManager.activeConfig.browser.hybridEnabled
                                             if (hybridOn && interceptCb != null) {
@@ -2172,21 +2285,22 @@ internal fun InAppBrowserOverlay(
                                                 if (vid != null && !currentBypassIds.contains(vid)) {
                                                     val now = System.currentTimeMillis()
                                                     val last = lastInterceptedIdRef.value
-                                                    if (last == null || last.first != vid || now - last.second > 1_200L) {
+                                                    if (isReload || last == null || last.first != vid || now - last.second > 1_200L) {
                                                         lastInterceptedIdRef.value = vid to now
-                                                        XPlayWebDebugLog.log("hybrid: intercept spa id=$vid")
+                                                        XPlayWebDebugLog.log("hybrid: docked spa id=$vid")
                                                         view?.evaluateJavascript(
-                                                            "(function(){var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){try{var p=window.__xplayOrigPause||v.pause;p.call(v);}catch(e){}}})();",
+                                                            "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode(true,true);}",
                                                             null,
                                                         )
-                                                        view?.post {
-                                                            if (view.canGoBack()) {
-                                                                view.goBack()
-                                                            }
-                                                        }
                                                         interceptCb(url, vid)
-                                                        return
                                                     }
+                                                } else if (vid == null) {
+                                                    lastInterceptedIdRef.value = null
+                                                    view?.evaluateJavascript(
+                                                        "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode(false,false);}",
+                                                        null,
+                                                    )
+                                                    currentLeftWatchCallback?.invoke()
                                                 }
                                             }
                                         }
@@ -2323,8 +2437,8 @@ internal fun InAppBrowserOverlay(
                 }
             }
 
-        // Child 2: top browser toolbar (always rendered above WebView, hidden in PiP / fullscreen video)
-        if (!isInPipMode && customVideoView == null) {
+        // Child 2: top browser toolbar (hidden in docked watch, fullscreen, or PiP)
+        if (!isInPipMode && customVideoView == null && !isDockedPlayerVisible && !isNativeFullscreen) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2335,8 +2449,8 @@ internal fun InAppBrowserOverlay(
             }
         }
 
-        // Child 3: compact floating red Download pill (ONLY on playable video/post pages, hidden in PiP)
-        if (!isInPipMode && customVideoView == null && isDownloadable && downloadPillAlpha > 0.01f) {
+        // Child 3: compact floating red Download pill (only outside docked watch/fullscreen/PiP)
+        if (!isInPipMode && customVideoView == null && !isDockedPlayerVisible && !isNativeFullscreen && isDownloadable && downloadPillAlpha > 0.01f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -2372,6 +2486,37 @@ internal fun InAppBrowserOverlay(
                     fontFamily = appFont,
                 )
             }
+        }
+
+        // Child 3b: compact YouTube-style bottom Miniplayer Bar when docked player is minimized / Audio-Only
+        if (!isInPipMode && !isNativeFullscreen && showBottomMiniBar && bottomOverlayContent != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(11f)
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+            ) {
+                bottomOverlayContent()
+            }
+        }
+
+        // Child 4: Docked top 16:9 Native Media3 ExoPlayer (or fillMaxSize in landscape fullscreen / PiP)
+        if (dockedTopContent != null && (isDockedPlayerVisible || isNativeFullscreen)) {
+            val playerSlotModifier = if (isNativeFullscreen || isInPipMode) {
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(20f)
+            } else {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(12f)
+                    .fillMaxWidth()
+                    .background(Color.Black)
+                    .statusBarsPadding()
+                    .height(dockedTopHeightDp)
+            }
+            dockedTopContent(playerSlotModifier)
         }
     }
 }
