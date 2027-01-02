@@ -4,6 +4,7 @@
     "enableYoutubeAdSkip": true,
     "enableWebPip": true,
     "userAgentStripWv": true,
+    "metaStripWvAndVersion": true,
     "youtubeAdBlockHosts": [
       "doubleclick.net",
       "googlesyndication.com",

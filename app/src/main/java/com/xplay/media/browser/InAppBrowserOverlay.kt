@@ -25,6 +25,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -117,6 +118,7 @@ import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val BrowserBaseColor = Color(0xFF0F0F0F)
 private val BrowserBarColor = Color(0xFF0F0F0F)
@@ -151,10 +153,12 @@ private object XPlayWebDebugLog {
     fun dump(): String = if (lines.isEmpty()) "(no XPlayWeb logs recorded)" else lines.joinToString("\n")
 }
 
-private val EMPTY_AD_CORS_HEADERS = mapOf(
-    "Access-Control-Allow-Origin" to "*",
+private fun buildAdBlockCorsHeaders(origin: String): Map<String, String> = mapOf(
+    "Access-Control-Allow-Origin" to origin,
+    "Access-Control-Allow-Credentials" to "true",
     "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers" to "*",
+    "Vary" to "Origin",
     "Cache-Control" to "no-store",
 )
 
@@ -1096,6 +1100,7 @@ internal fun InAppBrowserOverlay(
                 oldWv.stopLoading()
                 oldWv.setOnTouchListener(null)
                 oldWv.onScrollDirectionChanged = null
+                (oldWv.parent as? ViewGroup)?.removeView(oldWv)
                 oldWv.removeAllViews()
                 oldWv.destroy()
             }
@@ -1467,10 +1472,21 @@ internal fun InAppBrowserOverlay(
                                         showOverflowMenu = false
                                         val targetWv = webViewRef
                                         val reloadUrl = targetWv?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                        XPlayWebDebugLog.log("deepClear start url=$reloadUrl")
+                                        runCatching { WebStorage.getInstance().deleteAllData() }
                                         runCatching {
                                             targetWv?.clearCache(true)
                                             targetWv?.clearHistory()
                                             targetWv?.clearFormData()
+                                        }
+                                        // One-time Service Worker unregister on the currently open host
+                                        targetWv?.post {
+                                            runCatching {
+                                                targetWv.evaluateJavascript(
+                                                    "(function(){try{if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}}catch(e){}})();",
+                                                    null,
+                                                )
+                                            }
                                         }
                                         handledIntentFallbacks.clear()
                                         val cm = CookieManager.getInstance()
@@ -1484,7 +1500,7 @@ internal fun InAppBrowserOverlay(
                                         runCatching { cm.flush() }
                                         Toast.makeText(
                                             context,
-                                            "Browser cache & cookies cleared",
+                                            "Browser cache, cookies & storage cleared",
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     },
@@ -1532,8 +1548,33 @@ internal fun InAppBrowserOverlay(
                                     },
                                     onClick = {
                                         showOverflowMenu = false
-                                        clipboard.setText(AnnotatedString(XPlayWebDebugLog.dump()))
-                                        Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
+                                        val targetWv = webViewRef
+                                        val baseLog = XPlayWebDebugLog.dump()
+                                        if (targetWv == null) {
+                                            clipboard.setText(AnnotatedString("$baseLog\nDOM=no-webview"))
+                                            Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val nativeInfo = "native={w=${targetWv.width},h=${targetWv.height},vis=${targetWv.visibility},alpha=${targetWv.alpha},contentH=${targetWv.contentHeight}}"
+                                            val copied = AtomicBoolean(false)
+                                            fun finishCopy(domJson: String) {
+                                                if (copied.compareAndSet(false, true)) {
+                                                    clipboard.setText(AnnotatedString("$baseLog\nDOM=$domJson $nativeInfo"))
+                                                    Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                            scope.launch {
+                                                delay(500L)
+                                                finishCopy("timeout")
+                                            }
+                                            val probeJs = "(function(){try{var b=document.body,d=document.documentElement;var el=b||d;return JSON.stringify({url:location.href,readyState:document.readyState,w:window.innerWidth,h:window.innerHeight,scrollH:d?d.scrollHeight:-1,bg:el?getComputedStyle(el).backgroundColor:'',htmlLen:d&&d.outerHTML?d.outerHTML.length:-1,textLen:b&&b.innerText?b.innerText.trim().length:-1,bodyChildren:b&&b.children?b.children.length:-1,cookieLen:document.cookie?document.cookie.length:0,swCount:-1});}catch(e){return 'err:'+e;}})();"
+                                            runCatching {
+                                                targetWv.evaluateJavascript(probeJs) { result ->
+                                                    finishCopy(result ?: "null")
+                                                }
+                                            }.onFailure { err ->
+                                                finishCopy("evalError:${err.message}")
+                                            }
+                                        }
                                     },
                                 )
                             }
@@ -1578,6 +1619,12 @@ internal fun InAppBrowserOverlay(
                         factory = { ctx ->
                             val isInitialYouTube = isYouTubeHost(activeInitialUrl)
                             XPlayWebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                visibility = View.VISIBLE
+                                alpha = 1f
                                 // Keep default LAYER_TYPE_NONE so HTML5 <video> overlays render reliably on Vivo/iQOO/Android
                                 setLayerType(View.LAYER_TYPE_NONE, null)
                                 setBackgroundColor(android.graphics.Color.BLACK)
@@ -1614,10 +1661,21 @@ internal fun InAppBrowserOverlay(
                                 settings.textZoom = 100
                                 settings.setSupportMultipleWindows(false)
                                 // Match the device WebView engine version & Client Hints.
-                                // Keep unmodified stock UA on non-YouTube (Meta) hosts so UA matches Sec-CH-UA headers.
+                                // On non-YouTube (Meta) hosts, metaStripWvAndVersion toggles stripping "; wv" + "Version/4.0 "
+                                // while preserving the real Chrome/xxx token so Client Hints stay aligned.
                                 val baseUa = WebSettings.getDefaultUserAgent(ctx)
-                                settings.userAgentString = if (isInitialYouTube && initialBrowserCfg.userAgentStripWv) {
-                                    baseUa.replace("; wv", "")
+                                settings.userAgentString = if (isInitialYouTube) {
+                                    if (initialBrowserCfg.userAgentStripWv) {
+                                        baseUa.replace("; wv", "")
+                                    } else {
+                                        baseUa
+                                    }
+                                } else if (initialBrowserCfg.metaStripWvAndVersion) {
+                                    baseUa
+                                        .replace("; wv", "")
+                                        .replace("Version/4.0 ", "")
+                                        .replace(Regex("\\s{2,}"), " ")
+                                        .trim()
                                 } else {
                                     baseUa
                                 }
@@ -1640,12 +1698,21 @@ internal fun InAppBrowserOverlay(
                                     )
                                 }
 
+                                val reqWithFeature = runCatching {
+                                    val cls = Class.forName("androidx.webkit.WebViewFeature")
+                                    val field = cls.getField("REQUESTED_WITH_HEADER_ALLOW_LIST")
+                                    val featureName = field.get(null) as String
+                                    val isSupported = cls.getMethod("isFeatureSupported", String::class.java)
+                                        .invoke(null, featureName) as Boolean
+                                    if (isSupported) "supported" else "unsupported"
+                                }.getOrElse { "unavailable" }
                                 val wvPkg = runCatching {
                                     WebView.getCurrentWebViewPackage()?.let { "${it.packageName}/${it.versionName}" }
                                 }.getOrNull() ?: "unknown"
                                 XPlayWebDebugLog.log(
-                                    "init sdk=${Build.VERSION.SDK_INT} wv=$wvPkg host=$currentMainHost adBlock=$isAdBlockActive yt=$isInitialYouTube ua=${settings.userAgentString}",
+                                    "init sdk=${Build.VERSION.SDK_INT} wv=$wvPkg host=$currentMainHost adBlock=$isAdBlockActive yt=$isInitialYouTube metaStrip=${initialBrowserCfg.metaStripWvAndVersion} reqWith=$reqWithFeature ua=${settings.userAgentString}",
                                 )
+                                onResume()
 
                                 val webViewInstance = this
                                 webChromeClient = object : WebChromeClient() {
@@ -1793,12 +1860,18 @@ internal fun InAppBrowserOverlay(
                                             return null
                                         }
                                         if (isBlockedYouTubeAdUrl(reqUrl, cfg.youtubeAdBlockHosts)) {
+                                            val origin = request.requestHeaders
+                                                ?.entries
+                                                ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
+                                                ?.value
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: "https://m.youtube.com"
                                             return WebResourceResponse(
                                                 "text/plain",
                                                 "utf-8",
-                                                204,
-                                                "No Content",
-                                                EMPTY_AD_CORS_HEADERS,
+                                                200,
+                                                "OK",
+                                                buildAdBlockCorsHeaders(origin),
                                                 ByteArrayInputStream(ByteArray(0)),
                                             )
                                         }
@@ -1849,6 +1922,9 @@ internal fun InAppBrowserOverlay(
 
                                     override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                         super.doUpdateVisitedHistory(view, url, isReload)
+                                        if (isMetaHost(url)) {
+                                            XPlayWebDebugLog.log("doUpdateVisitedHistory reload=$isReload url=$url")
+                                        }
                                         syncPageStateAndInject(view, url, resetScroll = true)
                                     }
 
