@@ -236,6 +236,16 @@ class MainActivity : FragmentActivity() {
     private var currentVideoWidth = 16
     private var currentVideoHeight = 9
     private var currentVideoPlaying = false
+    private var lastPipSignature: PipParamsSignature? = null
+
+    private data class PipParamsSignature(
+        val hasNative: Boolean,
+        val width: Int,
+        val height: Int,
+        val isPlaying: Boolean,
+        val autoEnter: Boolean,
+        val audioOnly: Boolean,
+    )
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -492,6 +502,8 @@ class MainActivity : FragmentActivity() {
             !isInPictureInPictureMode
         ) {
             com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
+            // Inject #xplay-pip-style synchronously BEFORE entering PiP to eliminate cream flash and top crop
+            com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true, shouldResume = true)
             enterBrowserPipMode()
         }
     }
@@ -503,6 +515,7 @@ class MainActivity : FragmentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
             window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
             if (!com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip) {
                 com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip =
                     com.xplay.media.browser.WebMediaBridge.isPlaying.value
@@ -510,7 +523,10 @@ class MainActivity : FragmentActivity() {
             com.xplay.media.browser.WebMediaBridge.isInPipMode = true
             isInPipModeState.value = true
             if (!hasActiveVideoPlayer) {
-                updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value)
+                val shouldResume = com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip &&
+                    !com.xplay.media.browser.WebMediaBridge.userPaused
+                com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true, shouldResume = shouldResume)
+                updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value, force = true)
             }
         } else {
             com.xplay.media.browser.WebMediaBridge.isInPipMode = false
@@ -518,6 +534,9 @@ class MainActivity : FragmentActivity() {
             if (com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) {
                 // Keep foreground notification & WebView playback alive during PiP -> Audio-Only transition
                 com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+            } else if (!hasActiveVideoPlayer) {
+                // Cleanly remove #xplay-pip-style and dispatch resize on normal PiP exit
+                com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = false, shouldResume = false)
             }
         }
     }
@@ -535,7 +554,7 @@ class MainActivity : FragmentActivity() {
             return
         }
         com.xplay.media.browser.WebMediaBridge.enterAudioOnlyBackground(this)
-        updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value)
+        updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value, force = true)
         runCatching { moveTaskToBack(true) }
     }
 
@@ -545,11 +564,14 @@ class MainActivity : FragmentActivity() {
         com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
         runCatching {
             window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+            val isPlayingNow = com.xplay.media.browser.WebMediaBridge.isPlaying.value
             val params = buildPipParams(
                 width = 16,
                 height = 9,
-                isPlaying = com.xplay.media.browser.WebMediaBridge.isPlaying.value,
+                isPlaying = isPlayingNow,
             )
+            lastPipSignature = currentPipSignature(16, 9, isPlayingNow)
             enterPictureInPictureMode(params)
         }
     }
@@ -562,12 +584,35 @@ class MainActivity : FragmentActivity() {
                 height = currentVideoHeight,
                 isPlaying = currentVideoPlaying,
             )
+            lastPipSignature = currentPipSignature(currentVideoWidth, currentVideoHeight, currentVideoPlaying)
             enterPictureInPictureMode(params)
         }
     }
 
-    private fun updateActivityPipParams(width: Int, height: Int, isPlaying: Boolean) {
+    private fun currentPipSignature(width: Int, height: Int, isPlaying: Boolean): PipParamsSignature {
+        val audioOnly = com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground
+        val browserCanPip = !hasActiveVideoPlayer && !audioOnly && com.xplay.media.browser.WebMediaBridge.canEnterPip()
+        val nativeCanPip = hasActiveVideoPlayer && autoEnterPipEnabled && isPlaying
+        return PipParamsSignature(
+            hasNative = hasActiveVideoPlayer,
+            width = width,
+            height = height,
+            isPlaying = isPlaying,
+            autoEnter = !audioOnly && (nativeCanPip || browserCanPip),
+            audioOnly = audioOnly,
+        )
+    }
+
+    private fun updateActivityPipParams(
+        width: Int,
+        height: Int,
+        isPlaying: Boolean,
+        force: Boolean = false,
+    ) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val signature = currentPipSignature(width, height, isPlaying)
+        if (!force && signature == lastPipSignature) return
+        lastPipSignature = signature
         runCatching {
             setPictureInPictureParams(buildPipParams(width, height, isPlaying))
         }

@@ -63,6 +63,18 @@ object WebMediaBridge {
     @Volatile
     var userPaused: Boolean = false
 
+    @Volatile
+    private var lastServicePlaying: Boolean? = null
+
+    @Volatile
+    private var lastServiceTitle: String = ""
+
+    @Volatile
+    private var lastServiceDurationMs: Long = -1L
+
+    @Volatile
+    private var lastServicePushAtMs: Long = 0L
+
     val isBrowserActiveFlow = MutableStateFlow(false)
     val isYouTubeActiveFlow = MutableStateFlow(false)
     val isAudioOnlyBackgroundFlow = MutableStateFlow(false)
@@ -81,6 +93,30 @@ object WebMediaBridge {
             !isAudioOnlyBackground &&
             isPlaying.value
 
+    /**
+     * Immediately injects or removes `#xplay-pip-style` on the main thread
+     * (never waits for Compose recomposition) so PiP snaps cleanly to solid black full-bleed video.
+     */
+    fun applyPipStyleNow(enter: Boolean, shouldResume: Boolean) {
+        val wv = webViewRef?.get() ?: return
+        if (!isYouTubeActive) return
+        val customPipCss = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.youtubePipCss.trim()
+        val quotedCss = org.json.JSONObject.quote(customPipCss)
+        val js = "(function(){" +
+            "if($enter && $quotedCss){window.__xplayCustomPipCss=$quotedCss;}" +
+            "else if(!$enter){window.__xplayCustomPipCss='';}" +
+            "if(window.__xplaySetPip){window.__xplaySetPip($enter, $shouldResume);}" +
+            "})();"
+        val runEval = Runnable {
+            runCatching { wv.evaluateJavascript(js, null) }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runEval.run()
+        } else {
+            wv.post(runEval)
+        }
+    }
+
     fun captureSourceRectHint(): android.graphics.Rect? {
         val wv = webViewRef?.get() ?: return null
         if (!wv.isAttachedToWindow || wv.width <= 0 || wv.height <= 0) return null
@@ -96,6 +132,13 @@ object WebMediaBridge {
         }.getOrNull()
     }
 
+    private fun resetServiceDedupe() {
+        lastServicePlaying = null
+        lastServiceTitle = ""
+        lastServiceDurationMs = -1L
+        lastServicePushAtMs = 0L
+    }
+
     fun attach(webView: WebView, isYouTube: Boolean, onClose: () -> Unit) {
         webViewRef = WeakReference(webView)
         onCloseCallback = onClose
@@ -103,6 +146,7 @@ object WebMediaBridge {
         isYouTubeActive = isYouTube
         isBrowserActiveFlow.value = true
         isYouTubeActiveFlow.value = isYouTube
+        resetServiceDedupe()
         if (!isYouTube) {
             isPlaying.value = false
             wasPlayingBeforePip = false
@@ -121,6 +165,7 @@ object WebMediaBridge {
             userPaused = false
             durationMs.value = 0L
             positionMs.value = 0L
+            resetServiceDedupe()
         }
     }
 
@@ -141,6 +186,7 @@ object WebMediaBridge {
             currentChannel.value = "YouTube"
             durationMs.value = 0L
             positionMs.value = 0L
+            resetServiceDedupe()
         }
     }
 
@@ -157,6 +203,11 @@ object WebMediaBridge {
             "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true, $shouldResume);}" +
                 "else{window.__xplayKeepAlive=true;window.__xplayUserPaused=${!shouldResume};}",
         )
+        resetServiceDedupe()
+        lastServicePlaying = shouldResume
+        lastServiceTitle = currentTitle.value
+        lastServiceDurationMs = durationMs.value
+        lastServicePushAtMs = System.currentTimeMillis()
         WebMediaPlaybackService.startOrUpdate(
             context = context,
             title = currentTitle.value,
@@ -183,6 +234,7 @@ object WebMediaBridge {
         durationMsValue: Long,
         positionMsValue: Long,
     ) {
+        // State updates coming FROM JS must ONLY update state/MediaSession/PiP icon — NEVER echo play()/pause() back to JS.
         isPlaying.value = playing
         val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanTitle != null) {
@@ -200,26 +252,45 @@ object WebMediaBridge {
         }
 
         if (!isBrowserActive || !isYouTubeActive) return
+        val now = System.currentTimeMillis()
+        val stateChanged = lastServicePlaying != playing ||
+            lastServiceTitle != currentTitle.value ||
+            lastServiceDurationMs != durationMs.value
+        val shouldRefreshPosition = (isAppInBackground || shouldKeepWebAlive()) && (now - lastServicePushAtMs >= 5_000L)
+
         if (playing) {
-            WebMediaPlaybackService.startOrUpdate(
-                context = context,
-                title = currentTitle.value,
-                channel = currentChannel.value,
-                durationMs = durationMs.value,
-                positionMs = positionMs.value,
-                isPlaying = true,
-            )
+            if (stateChanged || shouldRefreshPosition) {
+                lastServicePlaying = true
+                lastServiceTitle = currentTitle.value
+                lastServiceDurationMs = durationMs.value
+                lastServicePushAtMs = now
+                WebMediaPlaybackService.startOrUpdate(
+                    context = context,
+                    title = currentTitle.value,
+                    channel = currentChannel.value,
+                    durationMs = durationMs.value,
+                    positionMs = positionMs.value,
+                    isPlaying = true,
+                )
+            }
         } else if (isAppInBackground || shouldKeepWebAlive()) {
             // Keep foreground service & notification alive during PiP / Audio-Only background
-            WebMediaPlaybackService.startOrUpdate(
-                context = context,
-                title = currentTitle.value,
-                channel = currentChannel.value,
-                durationMs = durationMs.value,
-                positionMs = positionMs.value,
-                isPlaying = false,
-            )
+            if (stateChanged) {
+                lastServicePlaying = false
+                lastServiceTitle = currentTitle.value
+                lastServiceDurationMs = durationMs.value
+                lastServicePushAtMs = now
+                WebMediaPlaybackService.startOrUpdate(
+                    context = context,
+                    title = currentTitle.value,
+                    channel = currentChannel.value,
+                    durationMs = durationMs.value,
+                    positionMs = positionMs.value,
+                    isPlaying = false,
+                )
+            }
         } else {
+            resetServiceDedupe()
             WebMediaPlaybackService.stop(context)
         }
     }

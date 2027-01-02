@@ -11,6 +11,7 @@
       "googleadservices.com"
     ],
     "youtubeCustomCss": "",
+    "youtubePipCss": "",
     "youtubeAdSkipJs": "",
     "downloadableUrlPatterns": [
       "^https?://youtu\\.be/.+",

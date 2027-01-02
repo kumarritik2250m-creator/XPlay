@@ -31,6 +31,7 @@ data class RemoteBrowserConfig(
     val metaStripWvAndVersion: Boolean = true,
     val youtubeAdBlockHosts: List<String> = DEFAULT_YOUTUBE_AD_BLOCK_HOSTS,
     val youtubeCustomCss: String = "",
+    val youtubePipCss: String = "",
     val youtubeAdSkipJs: String = "",
     val downloadableUrlPatterns: List<String> = DEFAULT_DOWNLOADABLE_URL_PATTERNS,
 ) {
@@ -166,6 +167,7 @@ class RemoteConfigManager(context: Context) {
                 metaStripWvAndVersion = browserObj.optBoolean("metaStripWvAndVersion", true),
                 youtubeAdBlockHosts = hosts,
                 youtubeCustomCss = browserObj.optString("youtubeCustomCss", "").take(MAX_SCRIPT_CHARS),
+                youtubePipCss = browserObj.optString("youtubePipCss", "").take(MAX_SCRIPT_CHARS),
                 youtubeAdSkipJs = browserObj.optString("youtubeAdSkipJs", "").take(MAX_SCRIPT_CHARS),
                 downloadableUrlPatterns = patterns,
             )

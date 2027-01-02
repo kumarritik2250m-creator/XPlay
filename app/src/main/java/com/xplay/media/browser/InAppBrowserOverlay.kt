@@ -215,9 +215,16 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   };
 
   var styleId = '__xplay_yt_ui_style';
-  var pipStyleId = '__xplay_yt_pip_style';
+  var pipStyleId = 'xplay-pip-style';
   var remoteStyleId = '__xplay_yt_remote_css';
   var lastStyleKey = '';
+
+  var DEFAULT_PIP_CSS = [
+    'html, body { margin: 0 !important; padding: 0 !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important; background: #000 !important; }',
+    '#player-container-id, .player-container, #player, #movie_player, .html5-video-player, .html5-video-container { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; transform: none !important; background: #000 !important; z-index: 2147483640 !important; }',
+    'video.html5-main-video, #movie_player video, .html5-video-container video { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; transform: none !important; object-fit: contain !important; background: #000 !important; visibility: visible !important; opacity: 1 !important; }',
+    'ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-pivot-bar-renderer, .watch-below-the-player, ytm-item-section-renderer, .player-controls-content, .player-controls-top, .player-controls-middle, .player-controls-bottom, .player-controls-background, .player-controls-background-container, .ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, .ytm-autonav-toggle-button-container, .ytm-closed-captioning-button, .ytp-watermark, .branding-img-container { display: none !important; opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }'
+  ].join('\n');
 
   function isWatchPage() {
     var p = (location.pathname || '').toLowerCase();
@@ -239,6 +246,11 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       st.removeProperty('width');
       st.removeProperty('top');
       st.removeProperty('left');
+      st.removeProperty('right');
+      st.removeProperty('bottom');
+      st.removeProperty('inset');
+      st.removeProperty('position');
+      st.removeProperty('transform');
       st.removeProperty('padding-top');
       st.removeProperty('padding-bottom');
     }
@@ -304,7 +316,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     }
   }
 
-  function applyPipFallbackStyle() {
+  function applyPipStyle() {
     if (!document.head) return;
     var existing = document.getElementById(pipStyleId);
     if (!existing) {
@@ -312,38 +324,28 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       existing.id = pipStyleId;
       document.head.appendChild(existing);
     }
-    existing.textContent = [
-      'html,body{overflow:hidden!important;background:#000!important;margin:0!important;padding:0!important;}',
-      'ytm-app > *:not(#player-container-id),ytm-mobile-topbar-renderer,ytm-pivot-bar-renderer,.watch-below-the-player,ytm-single-column-watch-next-results-renderer{display:none!important;}',
-      '#player-container-id{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:999999!important;background:#000!important;padding:0!important;margin:0!important;}',
-      '#player-container-id .player-size,#player-container-id #player,#player-container-id .player-container,#player-container-id #movie_player,#player-container-id .html5-video-player,#player-container-id .html5-video-container{width:100%!important;height:100%!important;max-height:100%!important;background:#000!important;}',
-      '#player-container-id video,.html5-main-video{width:100%!important;height:100%!important;object-fit:contain!important;visibility:visible!important;opacity:1!important;}'
-    ].join('\n');
+    var overrideCss = (typeof window.__xplayCustomPipCss === 'string' && window.__xplayCustomPipCss.trim())
+      ? window.__xplayCustomPipCss
+      : DEFAULT_PIP_CSS;
+    if (existing.textContent !== overrideCss) {
+      existing.textContent = overrideCss;
+    }
   }
 
   window.__xplaySetPip = function(enabled, shouldResume) {
     if (!document.head) return;
     var enter = !!enabled;
+    var wasPip = !!window.__xplayInPip;
     window.__xplayInPip = enter;
     window.__xplayPipActive = enter;
-    if (window.__xplaySyncKeepAlive) {
-      window.__xplaySyncKeepAlive(!!shouldResume);
-    } else {
-      window.__xplayKeepAlive = !!(enter || window.__xplayAudioOnly);
-    }
 
     var existing = document.getElementById(pipStyleId);
     if (!enter) {
       if (existing) existing.remove();
-      if (window.__xplayPipEnteredFs) {
-        window.__xplayPipEnteredFs = false;
-        try {
-          if (document.fullscreenElement && document.exitFullscreen) {
-            document.exitFullscreen().catch(function() {});
-          } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
-            document.webkitExitFullscreen();
-          }
-        } catch (e) {}
+      if (window.__xplaySyncKeepAlive) {
+        window.__xplaySyncKeepAlive(false);
+      } else {
+        window.__xplayKeepAlive = !!window.__xplayAudioOnly;
       }
       resetPlayerInlineStyles();
       injectBaseStyles(true);
@@ -355,55 +357,20 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       return;
     }
 
-    if (shouldResume) {
-      window.__xplayUserPaused = false;
-    }
-
-    // Preferred: enter HTML5 fullscreen so WebChromeClient.onShowCustomView owns the native surface
-    var enteredFs = false;
-    try {
-      if (!isFullscreenActive()) {
-        var fsBtn = document.querySelector('button.fullscreen-icon, .ytp-fullscreen-button, button[aria-label*="Full screen" i]');
-        var v = document.querySelector('video');
-        if (fsBtn && fsBtn.offsetParent !== null) {
-          fsBtn.click();
-          enteredFs = true;
-        } else if (v && v.requestFullscreen) {
-          v.requestFullscreen().catch(function() {
-            if (window.__xplayInPip) applyPipFallbackStyle();
-          });
-          enteredFs = true;
-        } else if (v && v.webkitRequestFullscreen) {
-          v.webkitRequestFullscreen();
-          enteredFs = true;
-        }
-      } else {
-        enteredFs = true;
+    if (!wasPip) {
+      window.__xplayKeepAliveTripped = false;
+      if (window.__xplayResetKeepAliveBreaker) {
+        window.__xplayResetKeepAliveBreaker();
       }
-    } catch (e) {
-      enteredFs = false;
     }
-    window.__xplayPipEnteredFs = enteredFs;
-
-    // Fallback: pin #player-container-id cleanly and hide siblings if custom view doesn't take over
-    setTimeout(function() {
-      if (window.__xplayInPip && !isFullscreenActive()) {
-        applyPipFallbackStyle();
-      }
-    }, enteredFs ? 160 : 0);
-
+    // Apply full-bleed solid-black PiP CSS immediately (no fullscreen DOM churn or delayed fallback flash)
+    applyPipStyle();
     injectBaseStyles(true);
 
-    // Resume playback if Activity transition momentarily paused the video
-    if (shouldResume && !window.__xplayUserPaused) {
-      setTimeout(function() {
-        try {
-          var v2 = document.querySelector('video');
-          if (window.__xplayKeepAlive && !window.__xplayUserPaused && v2 && v2.paused && !v2.ended) {
-            v2.play().catch(function() {});
-          }
-        } catch (e) {}
-      }, 200);
+    if (window.__xplaySyncKeepAlive) {
+      window.__xplaySyncKeepAlive(!wasPip && !!shouldResume);
+    } else {
+      window.__xplayKeepAlive = true;
     }
   };
 
@@ -559,13 +526,15 @@ private const val YOUTUBE_BG_PLAY_JS = """
   window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly);
   window.__xplayAudioOnly = !!window.__xplayAudioOnly;
   window.__xplayUserPaused = !!window.__xplayUserPaused;
+  window.__xplayKeepAliveTripped = false;
 
   // Override visibility & lifecycle events ONLY while window.__xplayKeepAlive === true on YouTube /watch
   var origHiddenDesc = null;
   var origVisDesc = null;
   var origWkHiddenDesc = null;
   var origWkVisDesc = null;
-  var keepAliveInterval = null;
+  var resumeTimer = null;
+  var autoResumeTimestamps = [];
 
   function isWatchPath() {
     var p = (location.pathname || '').toLowerCase();
@@ -574,47 +543,43 @@ private const val YOUTUBE_BG_PLAY_JS = """
   function isKeepAliveWatch() {
     return !!window.__xplayKeepAlive && isWatchPath();
   }
-
-  function ensureKeepAliveLoop() {
-    if (window.__xplayKeepAlive) {
-      if (!keepAliveInterval) {
-        keepAliveInterval = setInterval(function() {
-          if (!window.__xplayKeepAlive) {
-            clearInterval(keepAliveInterval);
-            keepAliveInterval = null;
-            return;
-          }
-          if (window.__xplayUserPaused || !isWatchPath()) return;
-          try {
-            var v = document.querySelector('video');
-            if (v && v.paused && !v.ended && v.readyState >= 2) {
-              v.play().catch(function() {});
-            }
-          } catch (e) {}
-        }, 600);
-      }
-    } else if (keepAliveInterval) {
-      clearInterval(keepAliveInterval);
-      keepAliveInterval = null;
+  function clearResumeTimer() {
+    if (resumeTimer) {
+      clearTimeout(resumeTimer);
+      resumeTimer = null;
     }
   }
+  function resetBreaker() {
+    clearResumeTimer();
+    autoResumeTimestamps = [];
+    window.__xplayKeepAliveTripped = false;
+  }
+  window.__xplayResetKeepAliveBreaker = resetBreaker;
 
   window.__xplaySyncKeepAlive = function(shouldResume) {
     window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly);
-    if (window.__xplayKeepAlive && shouldResume) {
-      window.__xplayUserPaused = false;
-      try {
-        var v = document.querySelector('video');
-        if (v && v.paused && !v.ended) {
-          v.play().catch(function() {});
-        }
-      } catch (e) {}
+    if (!window.__xplayKeepAlive) {
+      resetBreaker();
+      return;
     }
-    ensureKeepAliveLoop();
+    if (shouldResume && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped) {
+      resetBreaker();
+      clearResumeTimer();
+      resumeTimer = setTimeout(function() {
+        resumeTimer = null;
+        try {
+          var v = document.querySelector('video');
+          if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && v && v.paused && !v.ended && v.readyState >= 2) {
+            v.play().catch(function() {});
+          }
+        } catch (e) {}
+      }, 150);
+    }
   };
 
   window.__xplaySetAudioOnly = function(enabled, shouldResume) {
     window.__xplayAudioOnly = !!enabled;
+    if (enabled) resetBreaker();
     window.__xplaySyncKeepAlive(!!shouldResume);
   };
 
@@ -719,18 +684,27 @@ private const val YOUTUBE_BG_PLAY_JS = """
   }
 
   var lastVideoLogTs = {};
-  function logVideoState(eventName, v) {
+  function logVideoState(eventName, v, extra) {
     try {
       if (!window.__xplayBgPlayInstalled || !window.XPlayBridge || !window.XPlayBridge.onVideoStateLog) return;
       var now = Date.now();
       var prev = lastVideoLogTs[eventName] || 0;
-      if (now - prev < 1000 && eventName !== 'error') return;
+      var forceLog = eventName === 'error' || eventName === 'breaker' || (isKeepAliveWatch() && (eventName === 'pause' || eventName === 'play'));
+      if (!forceLog && now - prev < 1000) return;
       lastVideoLogTs[eventName] = now;
       var player = document.querySelector('#movie_player, .html5-video-player');
       var adShowing = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
       var ct = (v && isFinite(v.currentTime)) ? v.currentTime.toFixed(2) : 'NaN';
       var errCode = (v && v.error) ? (' err=' + v.error.code) : '';
-      var detail = 't=' + ct + ' paused=' + !!(v && v.paused) + ' rs=' + (v ? v.readyState : -1) + ' ad=' + adShowing + errCode;
+      var detail = 't=' + ct +
+        ' paused=' + !!(v && v.paused) +
+        ' rs=' + (v ? v.readyState : -1) +
+        ' ad=' + adShowing +
+        ' userPaused=' + !!window.__xplayUserPaused +
+        ' inPip=' + !!window.__xplayInPip +
+        ' audioOnly=' + !!window.__xplayAudioOnly +
+        errCode +
+        (extra ? (' ' + extra) : '');
       window.XPlayBridge.onVideoStateLog(eventName, detail);
     } catch (e) {}
   }
@@ -738,23 +712,44 @@ private const val YOUTUBE_BG_PLAY_JS = """
   function hookVideo(v) {
     if (!v || v.__xplayHooked) return;
     v.__xplayHooked = true;
-    v.addEventListener('play', function() { logVideoState('play', v); pushMeta(v, true); });
-    v.addEventListener('playing', function() { logVideoState('playing', v); pushMeta(v, true); });
+    v.addEventListener('play', function() {
+      clearResumeTimer();
+      logVideoState('play', v);
+      pushMeta(v, true);
+    });
+    v.addEventListener('playing', function() {
+      clearResumeTimer();
+      logVideoState('playing', v);
+      pushMeta(v, true);
+    });
     v.addEventListener('pause', function() {
       logVideoState('pause', v);
-      if (isKeepAliveWatch() && !window.__xplayUserPaused && !v.ended) {
-        setTimeout(function() {
-          if (isKeepAliveWatch() && !window.__xplayUserPaused && v.paused && !v.ended) {
-            v.play().catch(function() {});
-          }
-        }, 80);
+      if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && !v.ended && v.readyState >= 2) {
+        var now = Date.now();
+        autoResumeTimestamps = autoResumeTimestamps.filter(function(ts) { return now - ts < 3000; });
+        if (autoResumeTimestamps.length >= 3) {
+          window.__xplayKeepAliveTripped = true;
+          clearResumeTimer();
+          var stk = '';
+          try { stk = String(new Error('pause-loop').stack || '').replace(/\s+/g, ' ').slice(0, 120); } catch (e) {}
+          logVideoState('breaker', v, 'max3in3s ' + stk);
+        } else {
+          autoResumeTimestamps.push(now);
+          clearResumeTimer();
+          resumeTimer = setTimeout(function() {
+            resumeTimer = null;
+            if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && v.paused && !v.ended && v.readyState >= 2) {
+              v.play().catch(function() {});
+            }
+          }, 150);
+        }
       }
       pushMeta(v, true);
     });
     v.addEventListener('waiting', function() { logVideoState('waiting', v); });
     v.addEventListener('stalled', function() { logVideoState('stalled', v); });
     v.addEventListener('error', function() { logVideoState('error', v); });
-    v.addEventListener('ended', function() { pushMeta(v, true); });
+    v.addEventListener('ended', function() { clearResumeTimer(); pushMeta(v, true); });
     v.addEventListener('seeked', function() { pushMeta(v, true); });
     v.addEventListener('loadedmetadata', function() { pushMeta(v, true); });
     v.addEventListener('durationchange', function() { pushMeta(v, true); });
@@ -768,12 +763,11 @@ private const val YOUTUBE_BG_PLAY_JS = """
   }
 
   scanVideos();
-  ensureKeepAliveLoop();
   var scanInterval = setInterval(scanVideos, 1200);
 
   window.__xplayCleanupFns.push(function() {
     clearInterval(scanInterval);
-    if (keepAliveInterval) { clearInterval(keepAliveInterval); keepAliveInterval = null; }
+    resetBreaker();
     document.removeEventListener('visibilitychange', blockInKeepAlive, true);
     document.removeEventListener('webkitvisibilitychange', blockInKeepAlive, true);
     document.removeEventListener('pagehide', blockInKeepAlive, true);
@@ -1019,6 +1013,16 @@ private class XPlayWebView(context: Context) : WebView(context) {
         }
     }
 
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        if ((keepPlayingInBackground || WebMediaBridge.isInPipMode || WebMediaBridge.isAudioOnlyBackground) &&
+            visibility != View.VISIBLE
+        ) {
+            super.onVisibilityChanged(changedView, View.VISIBLE)
+        } else {
+            super.onVisibilityChanged(changedView, visibility)
+        }
+    }
+
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         val dy = t - oldt
@@ -1204,16 +1208,17 @@ internal fun InAppBrowserOverlay(
         }
     }
 
+    var lastAppliedPipMode by remember(initialUrl) { mutableStateOf<Boolean?>(null) }
+
     LaunchedEffect(isInPipMode, isCurrentYouTube) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (isInPipMode) {
             wv.setBackgroundColor(android.graphics.Color.BLACK)
         }
-        if (isCurrentYouTube) {
+        if (isCurrentYouTube && lastAppliedPipMode != isInPipMode) {
+            lastAppliedPipMode = isInPipMode
             val shouldResume = isInPipMode && WebMediaBridge.wasPlayingBeforePip && !WebMediaBridge.userPaused
-            wv.post {
-                wv.evaluateJavascript("if(window.__xplaySetPip){window.__xplaySetPip($isInPipMode, $shouldResume);}", null)
-            }
+            WebMediaBridge.applyPipStyleNow(enter = isInPipMode, shouldResume = shouldResume)
         }
     }
 
@@ -1255,20 +1260,18 @@ internal fun InAppBrowserOverlay(
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    val wasAudioOnly = WebMediaBridge.isAudioOnlyBackground
                     if (!WebMediaBridge.isInPipMode) {
                         WebMediaBridge.exitAudioOnlyBackground()
                     }
                     WebMediaPlaybackService.onHostResumed()
                     wv.onResume()
-                    if (onYouTube) {
-                        injectYouTubeScripts(wv, RemoteConfigManager.activeConfig.browser)
-                        if (!WebMediaBridge.isInPipMode && !WebMediaBridge.isAudioOnlyBackground) {
-                            wv.post {
-                                wv.evaluateJavascript(
-                                    "if(window.__xplaySyncKeepAlive){window.__xplaySyncKeepAlive(false);}",
-                                    null,
-                                )
-                            }
+                    if (onYouTube && wasAudioOnly && !WebMediaBridge.isInPipMode) {
+                        wv.post {
+                            wv.evaluateJavascript(
+                                "if(window.__xplaySyncKeepAlive){window.__xplaySyncKeepAlive(false);}",
+                                null,
+                            )
                         }
                     }
                 }
@@ -1281,9 +1284,16 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    // Properly clean up WebView and background service when browser overlay closes
+    // Hold solid black window background while browser overlay is mounted (restore on close),
+    // and clean up WebView and background service when browser overlay closes.
     DisposableEffect(Unit) {
+        val hostWindow = (context as? Activity)?.window
+        val prevWindowBg = hostWindow?.decorView?.background
+        hostWindow?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         onDispose {
+            if (!WebMediaBridge.isInPipMode && hostWindow != null) {
+                runCatching { hostWindow.setBackgroundDrawable(prevWindowBg) }
+            }
             scrollSettleJob?.cancel()
             customViewCallback?.let { cb -> runCatching { cb.onCustomViewHidden() } }
             customVideoView = null
@@ -1306,10 +1316,11 @@ internal fun InAppBrowserOverlay(
         }
     }
 
+    // Single stable solid-black root Box: WebView stays mounted in one node with 0.dp insets in PiP.
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (isInPipMode) Color.Black else BrowserBaseColor)
+            .background(Color.Black)
             .then(
                 if (isInPipMode) {
                     Modifier
@@ -1320,11 +1331,16 @@ internal fun InAppBrowserOverlay(
                 },
             ),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
             if (!isInPipMode && customVideoView == null) {
                 // Modern Single-Row Material 3 Dark Pill Toolbar (#0F0F0F)
                 Box(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(54.dp)
                         .background(BrowserBarColor),
@@ -1643,8 +1659,9 @@ internal fun InAppBrowserOverlay(
 
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .padding(top = if (isInPipMode || customVideoView != null) 0.dp else 54.dp),
             ) {
                 key(activeInitialUrl, webViewGeneration) {
                     AndroidView(
