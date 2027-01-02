@@ -833,20 +833,64 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 """
 
 /**
- * Clean Page Visibility API spoofing + metadata bridge (YouTube hosts ONLY).
- * - ZERO HTMLMediaElement.prototype.pause override.
+ * Clean Page Visibility API spoofing + PiP-only pause guard + metadata bridge (YouTube hosts ONLY).
+ * - Idempotent HTMLMediaElement.prototype.pause wrapper active strictly during PiP
+ *   when not user-paused, not externally paused, not ended, inside #movie_player, and no ad is showing.
  * - ZERO video.play() / mp.playVideo() auto-resume loops or setInterval watchdogs.
  * - Blocks Chromium's own post-call AUDIOFOCUS_GAIN auto-resume via __xplayPausedExternally
  *   latch so playback only resumes when the user explicitly taps Play.
  */
 private const val YOUTUBE_BG_PLAY_JS = """
 (function() {
+  if (!window.__xplayOrigPause) {
+    window.__xplayOrigPause = HTMLMediaElement.prototype.pause;
+  }
   if (window.__xplayBgPlayInstalled) return;
   window.__xplayBgPlayInstalled = true;
   window.__xplayCleanupFns = window.__xplayCleanupFns || [];
+  window.__xplayInPip = !!window.__xplayInPip;
   window.__xplayAudioOnly = !!window.__xplayAudioOnly;
   window.__xplayUserPaused = !!window.__xplayUserPaused;
   window.__xplayPausedExternally = !!window.__xplayPausedExternally;
+
+  if (!window.__xplayPauseWrapped) {
+    window.__xplayPauseWrapped = true;
+    var lastBlockedPauseLogAt = 0;
+    HTMLMediaElement.prototype.pause = function() {
+      try {
+        var inWatchPlayer = !!(this && this.closest && this.closest('#movie_player'));
+        var adShowing = !!document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting');
+        if (
+          window.__xplayInPip === true &&
+          !window.__xplayUserPaused &&
+          !window.__xplayPausedExternally &&
+          !this.ended &&
+          inWatchPlayer &&
+          !adShowing
+        ) {
+          var now = Date.now();
+          if (now - lastBlockedPauseLogAt >= 2000) {
+            lastBlockedPauseLogAt = now;
+            var stack = '';
+            try {
+              var raw = (new Error().stack || '').split('\n');
+              var frames = [];
+              for (var fi = 2; fi < raw.length && frames.length < 4; fi++) {
+                var line = raw[fi].trim().replace(/^at\s+/, '');
+                if (line) frames.push(line);
+              }
+              stack = frames.join(' | ').slice(0, 160);
+            } catch (se) {}
+            if (window.XPlayBridge && window.XPlayBridge.onVideoStateLog) {
+              window.XPlayBridge.onVideoStateLog('page-pause-blocked', stack);
+            }
+          }
+          return;
+        }
+      } catch (e) {}
+      return window.__xplayOrigPause.apply(this, arguments);
+    };
+  }
 
   var origHiddenDesc = null;
   var origVisDesc = null;
@@ -1066,7 +1110,13 @@ private const val YOUTUBE_BG_PLAY_JS = """
       var allowRecent = (now - lastUserPlayGestureAt < 1500) || (now - lastNativePlayAt < 2000);
       if ((window.__xplayPausedExternally || window.__xplayUserPaused) && !allowRecent && isWatchPath() && !isAdShowing()) {
         logVideoState('auto-resume-blocked', v);
-        try { v.pause(); } catch (err) {}
+        try {
+          if (window.__xplayOrigPause) {
+            window.__xplayOrigPause.call(v);
+          } else {
+            v.pause();
+          }
+        } catch (err) {}
         pushMeta(v, true);
         return;
       }
@@ -1132,6 +1182,10 @@ private const val YOUTUBE_BG_PLAY_JS = """
     document.removeEventListener('click', onUserPointerOrClick, true);
     window.removeEventListener('yt-navigate-finish', onNavigateClearLatch);
     window.removeEventListener('state-navigateend', onNavigateClearLatch);
+    if (window.__xplayOrigPause) {
+      try { HTMLMediaElement.prototype.pause = window.__xplayOrigPause; } catch (e) {}
+    }
+    window.__xplayPauseWrapped = false;
     try { delete document.hidden; } catch (e) {}
     try { delete document.visibilityState; } catch (e) {}
     try { delete document.webkitHidden; } catch (e) {}

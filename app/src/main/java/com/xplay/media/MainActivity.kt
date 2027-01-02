@@ -590,6 +590,7 @@ class MainActivity : FragmentActivity() {
             setPipStatusBarHidden(false)
             if (com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) {
                 // Keep foreground notification & WebView playback alive during PiP -> Audio-Only transition
+                com.xplay.media.browser.WebMediaBridge.syncInPipFlag(false)
                 com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
             } else if (!hasActiveVideoPlayer) {
                 // Remove html.xplay-pip immediately and preserve current play/pause state

@@ -107,12 +107,27 @@ object WebMediaBridge {
      * Immediately toggles `html.xplay-pip` on the main thread (never waits for Compose recomposition)
      * so PiP snaps cleanly to solid black full-bleed video without forcing video.play().
      */
+    fun syncInPipFlag(inPip: Boolean) {
+        val wv = webViewRef?.get() ?: return
+        if (!isYouTubeActive) return
+        val js = "window.__xplayInPip=$inPip;"
+        val runEval = Runnable {
+            runCatching { wv.evaluateJavascript(js, null) }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runEval.run()
+        } else {
+            wv.post(runEval)
+        }
+    }
+
     fun applyPipStyleNow(enter: Boolean) {
         val wv = webViewRef?.get() ?: return
         if (!isYouTubeActive) return
         val customPipCss = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.youtubePipCss.trim()
         val quotedCss = org.json.JSONObject.quote(customPipCss)
         val js = "(function(){" +
+            "window.__xplayInPip=$enter;" +
             "if($enter && $quotedCss){window.__xplayCustomPipCss=$quotedCss;}" +
             "else if(!$enter){window.__xplayCustomPipCss='';}" +
             "if(window.__xplaySetPip){window.__xplaySetPip($enter);}" +
@@ -333,7 +348,7 @@ object WebMediaBridge {
         val userFlag = if (fromUser) "true" else "false"
         val extLatchFlag = if (setExternalLatch) "true" else "false"
         evalVideoJs(
-            "(function(){if($userFlag){window.__xplayUserPaused=true;}if($extLatchFlag){if(window.__xplayMarkExternalPause){window.__xplayMarkExternalPause();}else{window.__xplayPausedExternally=true;}}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.pause();}})();",
+            "(function(){if($userFlag){window.__xplayUserPaused=true;}if($extLatchFlag){if(window.__xplayMarkExternalPause){window.__xplayMarkExternalPause();}else{window.__xplayPausedExternally=true;}}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){if(window.__xplayOrigPause){window.__xplayOrigPause.call(v);}else{v.pause();}}})();",
         )
         isPlaying.value = false
         pushUpdate(context, playing = false)
@@ -405,8 +420,9 @@ object WebMediaBridge {
         userPaused = true
         isAudioOnlyBackground = false
         isEnteringPip = false
+        isInPipMode = false
         logDiag("kt-close")
-        evalVideoJs("(function(){window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.pause();}})();")
+        evalVideoJs("(function(){window.__xplayInPip=false;window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){if(window.__xplayOrigPause){window.__xplayOrigPause.call(v);}else{v.pause();}}})();")
         isPlaying.value = false
         WebMediaPlaybackService.stop(context)
         onCloseCallback?.invoke()
