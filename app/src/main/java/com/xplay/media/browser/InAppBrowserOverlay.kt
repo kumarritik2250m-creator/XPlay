@@ -164,13 +164,19 @@ private fun buildAdBlockCorsHeaders(origin: String): Map<String, String> = mapOf
     "Cache-Control" to "no-store",
 )
 
+private const val AD_BREAK_URL_SUBSTRING = "/youtubei/v1/player/ad_break"
+
 private val AD_BLOCK_URL_SUBSTRINGS = listOf(
     "/pagead/",
     "/api/stats/ads",
     "/ptracking",
     "/ytcs/",
     "/adview",
+    AD_BREAK_URL_SUBSTRING,
 )
+
+private fun isAdBreakUrl(url: String): Boolean =
+    url.lowercase(Locale.US).contains(AD_BREAK_URL_SUBSTRING)
 
 private val META_PASSTHROUGH_HOSTS = listOf(
     "facebook.com",
@@ -199,6 +205,176 @@ private val NEVER_BLOCK_URL_SUBSTRINGS = listOf(
     "/api/stats/watchtime",
 )
 
+/**
+ * Lightweight document-start hook (YouTube hosts only) that strips adPlacements, playerAds,
+ * and adSlots from ytInitialPlayerResponse, fetch(/youtubei/v1/player), and XHR player responses
+ * before YouTube's player parses them — eliminating the 5–6s black ad screen.
+ */
+private const val YOUTUBE_AD_STRIP_HOOK_JS = """
+(function() {
+  if (window.__xplayAdStripHookInstalled) return;
+  window.__xplayAdStripHookInstalled = true;
+  window.__xplayCleanupFns = window.__xplayCleanupFns || [];
+
+  var AD_KEYS = ['adPlacements', 'playerAds', 'adSlots'];
+
+  function stripAdsFromObj(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    var changed = false;
+    for (var i = 0; i < AD_KEYS.length; i++) {
+      if (AD_KEYS[i] in obj) {
+        try { delete obj[AD_KEYS[i]]; changed = true; } catch (e) { obj[AD_KEYS[i]] = undefined; changed = true; }
+      }
+    }
+    return changed;
+  }
+
+  function isPlayerEndpoint(urlStr) {
+    if (!urlStr || typeof urlStr !== 'string') return false;
+    var lower = urlStr.toLowerCase();
+    return lower.indexOf('/youtubei/v1/player') !== -1 && lower.indexOf('/ad_break') === -1;
+  }
+
+  // 1. Strip existing and future assignments to window.ytInitialPlayerResponse
+  var origYtRespDesc = null;
+  var storedYtResp = window.ytInitialPlayerResponse;
+  if (storedYtResp) stripAdsFromObj(storedYtResp);
+  try {
+    origYtRespDesc = Object.getOwnPropertyDescriptor(window, 'ytInitialPlayerResponse');
+    if (!origYtRespDesc || origYtRespDesc.configurable) {
+      Object.defineProperty(window, 'ytInitialPlayerResponse', {
+        get: function() { return storedYtResp; },
+        set: function(val) {
+          if (val && typeof val === 'object') stripAdsFromObj(val);
+          storedYtResp = val;
+        },
+        configurable: true
+      });
+    }
+  } catch (e) {}
+
+  // 2. Wrap window.fetch for /youtubei/v1/player JSON responses
+  var origFetch = typeof window.fetch === 'function' ? window.fetch : null;
+  if (origFetch) {
+    window.fetch = function(input, init) {
+      var reqUrl = '';
+      try {
+        reqUrl = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+      } catch (e) {}
+      var p = origFetch.apply(this, arguments);
+      if (!isPlayerEndpoint(reqUrl)) return p;
+      return p.then(function(resp) {
+        try {
+          if (!resp || !resp.ok) return resp;
+          var ct = (resp.headers && resp.headers.get('content-type')) || '';
+          if (ct.indexOf('json') === -1) return resp;
+          return resp.clone().text().then(function(text) {
+            try {
+              var data = JSON.parse(text);
+              if (!stripAdsFromObj(data)) return resp;
+              var headers = new Headers(resp.headers);
+              headers.delete('content-length');
+              return new Response(JSON.stringify(data), {
+                status: resp.status,
+                statusText: resp.statusText,
+                headers: headers
+              });
+            } catch (e) {
+              return resp;
+            }
+          }).catch(function() { return resp; });
+        } catch (e) {
+          return resp;
+        }
+      });
+    };
+  }
+
+  // 3. Wrap XMLHttpRequest.prototype.open & responseText/response for /youtubei/v1/player
+  var origXhrOpen = (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) ? XMLHttpRequest.prototype.open : null;
+  var origRespTextDesc = (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype)
+    ? Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText')
+    : null;
+  var origRespDesc = (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype)
+    ? Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response')
+    : null;
+
+  if (origXhrOpen) {
+    XMLHttpRequest.prototype.open = function(method, url) {
+      try {
+        this.__xplayIsPlayerReq = isPlayerEndpoint(typeof url === 'string' ? url : String(url || ''));
+        this.__xplayStrippedCache = null;
+        this.__xplayStrippedLen = -1;
+      } catch (e) {}
+      return origXhrOpen.apply(this, arguments);
+    };
+  }
+
+  if (origRespTextDesc && origRespTextDesc.get && origRespTextDesc.configurable) {
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+      get: function() {
+        var raw = origRespTextDesc.get.call(this);
+        if (!this.__xplayIsPlayerReq || this.readyState !== 4 || typeof raw !== 'string' || !raw) {
+          return raw;
+        }
+        if (this.__xplayStrippedLen === raw.length && this.__xplayStrippedCache !== null) {
+          return this.__xplayStrippedCache;
+        }
+        try {
+          var parsed = JSON.parse(raw);
+          var out = stripAdsFromObj(parsed) ? JSON.stringify(parsed) : raw;
+          this.__xplayStrippedLen = raw.length;
+          this.__xplayStrippedCache = out;
+          return out;
+        } catch (e) {
+          return raw;
+        }
+      },
+      configurable: true
+    });
+  }
+
+  if (origRespDesc && origRespDesc.get && origRespDesc.configurable) {
+    Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+      get: function() {
+        var raw = origRespDesc.get.call(this);
+        if (!this.__xplayIsPlayerReq || this.readyState !== 4 || !raw) return raw;
+        if (typeof raw === 'string') {
+          try {
+            var parsed = JSON.parse(raw);
+            return stripAdsFromObj(parsed) ? JSON.stringify(parsed) : raw;
+          } catch (e) {
+            return raw;
+          }
+        }
+        if (typeof raw === 'object') {
+          stripAdsFromObj(raw);
+        }
+        return raw;
+      },
+      configurable: true
+    });
+  }
+
+  window.__xplayCleanupFns.push(function() {
+    if (origFetch) window.fetch = origFetch;
+    if (origXhrOpen && typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+      XMLHttpRequest.prototype.open = origXhrOpen;
+    }
+    if (origRespTextDesc && typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+      try { Object.defineProperty(XMLHttpRequest.prototype, 'responseText', origRespTextDesc); } catch (e) {}
+    }
+    if (origRespDesc && typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+      try { Object.defineProperty(XMLHttpRequest.prototype, 'response', origRespDesc); } catch (e) {}
+    }
+    if (origYtRespDesc) {
+      try { Object.defineProperty(window, 'ytInitialPlayerResponse', origYtRespDesc); } catch (e) {}
+    }
+    window.__xplayAdStripHookInstalled = false;
+  });
+})();
+"""
+
 private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 (function() {
   window.__xplayCleanupFns = window.__xplayCleanupFns || [];
@@ -210,6 +386,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     window.__xplayEnteringPip = false;
     window.__xplayMediaActive = false;
     window.__xplayUserPaused = false;
+    window.__xplayPausedByExternalAudio = false;
     var fns = window.__xplayCleanupFns || [];
     for (var i = 0; i < fns.length; i++) {
       try { fns[i](); } catch (e) {}
@@ -218,6 +395,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     window.__xplayAdCleanerInstalled = false;
     window.__xplayBgPlayInstalled = false;
     window.__xplayScrollWatcherInstalled = false;
+    window.__xplayAdStripHookInstalled = false;
   };
 
   var styleId = '__xplay_yt_ui_style';
@@ -285,7 +463,9 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       'ytm-promoted-sparkles-web-renderer',
       'ytm-promoted-video-renderer',
       'ytm-ad-slot-renderer',
+      'ad-slot-renderer',
       'ytm-companion-slot-renderer',
+      'ytm-companion-ad-renderer',
       'ytm-banner-promo-renderer',
       'ytm-statement-banner-renderer',
       'ytm-in-feed-ad-layout-renderer',
@@ -396,7 +576,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   };
 
   if (window.__xplayAdCleanerInstalled) {
-    injectBaseStyles(true);
+    injectBaseStyles(false);
     return;
   }
   window.__xplayAdCleanerInstalled = true;
@@ -406,6 +586,17 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   var prevMuted = null;
   var speedingAd = false;
+  var adSkipTimer = null;
+  var observedPlayer = null;
+  var playerObserver = null;
+  var skipSelectors = [
+    '.ytp-ad-skip-button',
+    '.ytp-skip-ad-button',
+    '.ytp-ad-skip-button-modern',
+    '.ytp-ad-skip-button-slot button',
+    '.ytp-ad-overlay-close-button',
+    'button[class*="skip"]'
+  ];
 
   function hideOpenAppButtonsByText() {
     var nodes = document.querySelectorAll('ytm-mobile-topbar-renderer a, ytm-mobile-topbar-renderer button, ytm-banner-promo-renderer, ytm-upsell-dialog-renderer');
@@ -418,57 +609,103 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     }
   }
 
-  function sweepAdsAndUi() {
-    if (!window.__xplayAdCleanerInstalled) return;
-    injectBaseStyles(false);
-    hideOpenAppButtonsByText();
+  function getActivePlayer() {
+    return document.querySelector('#movie_player, .html5-video-player');
+  }
 
-    var player = document.querySelector('#movie_player, .html5-video-player');
-    var isAd = !!(
+  function isAdActive(player) {
+    return !!(
       player &&
       (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))
     );
-    var video = document.querySelector('video');
-    if (isAd) {
-      var skipSelectors = [
-        '.ytp-skip-ad-button',
-        '.ytp-ad-skip-button',
-        '.ytp-ad-skip-button-modern',
-        '.ytp-ad-skip-button-slot button',
-        '.ytp-ad-overlay-close-button'
-      ];
-      for (var i = 0; i < skipSelectors.length; i++) {
-        var btn = document.querySelector(skipSelectors[i]);
+  }
+
+  function stopAdSkipLoop() {
+    if (adSkipTimer) {
+      clearInterval(adSkipTimer);
+      adSkipTimer = null;
+    }
+    if (speedingAd) {
+      var video = document.querySelector('video');
+      if (video) {
+        try { video.muted = (prevMuted !== null ? prevMuted : false); } catch (e) {}
+        try { video.playbackRate = 1; } catch (e) {}
+        if (video.style.visibility === 'hidden') video.style.removeProperty('visibility');
+        if (video.style.opacity === '0') video.style.removeProperty('opacity');
+      }
+      prevMuted = null;
+      speedingAd = false;
+    }
+  }
+
+  function skipActiveAd() {
+    if (!window.__xplayAdCleanerInstalled) {
+      stopAdSkipLoop();
+      return;
+    }
+    var player = getActivePlayer();
+    if (!isAdActive(player)) {
+      stopAdSkipLoop();
+      return;
+    }
+    for (var i = 0; i < skipSelectors.length; i++) {
+      var buttons = document.querySelectorAll(skipSelectors[i]);
+      for (var bi = 0; bi < buttons.length; bi++) {
+        var btn = buttons[bi];
         if (btn && btn.offsetParent !== null) {
           try { btn.click(); } catch (e) {}
         }
       }
-      if (video && Number.isFinite(video.duration) && video.duration > 0) {
-        if (!speedingAd) {
-          prevMuted = video.muted;
-          speedingAd = true;
-        }
-        video.muted = true;
-        try { video.playbackRate = 16; } catch (e) {}
-        try {
-          var targetTime = Math.max(0, video.duration - 0.1);
-          if (video.currentTime < targetTime) {
-            video.currentTime = targetTime;
-          }
-        } catch (e) {}
-      }
-    } else if (video) {
-      if (speedingAd || video.playbackRate !== 1) {
-        try { video.playbackRate = 1; } catch (e) {}
-      }
-      if (speedingAd) {
-        if (prevMuted !== null) video.muted = prevMuted;
-        prevMuted = null;
-        speedingAd = false;
-      }
-      if (video.style.visibility === 'hidden') video.style.removeProperty('visibility');
-      if (video.style.opacity === '0') video.style.removeProperty('opacity');
     }
+    var video = document.querySelector('video');
+    if (video) {
+      if (!speedingAd) {
+        prevMuted = video.muted;
+        speedingAd = true;
+      }
+      if (!video.muted) {
+        try { video.muted = true; } catch (e) {}
+      }
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        try {
+          if (video.currentTime < video.duration) {
+            video.currentTime = video.duration;
+          }
+        } catch (e) {
+          try { video.playbackRate = 16; } catch (e2) {}
+        }
+      } else {
+        try { video.playbackRate = 16; } catch (e) {}
+      }
+    }
+  }
+
+  function syncAdSkipState() {
+    var player = getActivePlayer();
+    if (player && player !== observedPlayer) {
+      if (playerObserver) {
+        playerObserver.disconnect();
+        playerObserver = null;
+      }
+      observedPlayer = player;
+      playerObserver = new MutationObserver(syncAdSkipState);
+      playerObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
+    }
+    if (isAdActive(player)) {
+      skipActiveAd();
+      if (!adSkipTimer) {
+        adSkipTimer = setInterval(skipActiveAd, 150);
+      }
+    } else if (adSkipTimer || speedingAd) {
+      stopAdSkipLoop();
+    }
+  }
+
+  function sweepAdsAndUi() {
+    if (!window.__xplayAdCleanerInstalled) return;
+    injectBaseStyles(false);
+    hideOpenAppButtonsByText();
+    syncAdSkipState();
   }
 
   function onFullscreenChange() {
@@ -484,6 +721,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       resetPlayerInlineStyles();
     }
     injectBaseStyles(true);
+    syncAdSkipState();
     dispatchResizeSoon();
   }
 
@@ -497,11 +735,10 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     moTimer = setTimeout(function() {
       moTimer = null;
       sweepAdsAndUi();
-    }, 180);
+    }, 220);
   }
 
   sweepAdsAndUi();
-  var sweepInterval = setInterval(sweepAdsAndUi, 250);
   var observer = null;
   if (document.documentElement) {
     observer = new MutationObserver(scheduleSweep);
@@ -509,7 +746,9 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   }
 
   window.__xplayCleanupFns.push(function() {
-    clearInterval(sweepInterval);
+    stopAdSkipLoop();
+    if (playerObserver) { playerObserver.disconnect(); playerObserver = null; }
+    observedPlayer = null;
     if (moTimer) { clearTimeout(moTimer); moTimer = null; }
     if (observer) { observer.disconnect(); observer = null; }
     document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -534,6 +773,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
   window.__xplayAudioOnly = !!window.__xplayAudioOnly;
   window.__xplayUserPaused = !!window.__xplayUserPaused;
   window.__xplayMediaActive = !!window.__xplayMediaActive;
+  window.__xplayPausedByExternalAudio = !!window.__xplayPausedByExternalAudio;
   window.__xplayKeepAliveTripped = false;
 
   // Override visibility, focus & lifecycle events when keep-alive, entering PiP, or active /watch media
@@ -553,10 +793,10 @@ private const val YOUTUBE_BG_PLAY_JS = """
     return p === '/watch' || p.indexOf('/watch/') === 0;
   }
   function isKeepAliveWatch() {
-    return !!(window.__xplayKeepAlive || window.__xplayEnteringPip) && isWatchPath();
+    return !!(window.__xplayKeepAlive || window.__xplayEnteringPip) && !window.__xplayPausedByExternalAudio && isWatchPath();
   }
   function isShieldActive() {
-    return !!(window.__xplayKeepAlive || window.__xplayEnteringPip || (isWatchPath() && window.__xplayMediaActive && !window.__xplayUserPaused));
+    return !window.__xplayPausedByExternalAudio && !!(window.__xplayKeepAlive || window.__xplayEnteringPip || (isWatchPath() && window.__xplayMediaActive && !window.__xplayUserPaused));
   }
   function clearResumeTimer() {
     if (resumeTimer) {
@@ -572,6 +812,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
   window.__xplayResetKeepAliveBreaker = resetBreaker;
 
   function resumeMedia(v) {
+    if (window.__xplayPausedByExternalAudio) return;
     try {
       var mp = document.getElementById('movie_player');
       if (mp && typeof mp.playVideo === 'function') {
@@ -586,18 +827,18 @@ private const val YOUTUBE_BG_PLAY_JS = """
 
   window.__xplaySyncKeepAlive = function(shouldResume) {
     window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly || window.__xplayEnteringPip);
-    if (!window.__xplayKeepAlive) {
+    if (!window.__xplayKeepAlive || window.__xplayPausedByExternalAudio) {
       resetBreaker();
       return;
     }
-    if (shouldResume && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped) {
+    if (shouldResume && !window.__xplayUserPaused && !window.__xplayPausedByExternalAudio && !window.__xplayKeepAliveTripped) {
       resetBreaker();
       clearResumeTimer();
       resumeTimer = setTimeout(function() {
         resumeTimer = null;
         try {
           var v = document.querySelector('video');
-          if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && v && v.paused && !v.ended && v.readyState >= 2) {
+          if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayPausedByExternalAudio && !window.__xplayKeepAliveTripped && v && v.paused && !v.ended && v.readyState >= 2) {
             resumeMedia(v);
           }
         } catch (e) {}
@@ -740,6 +981,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
         ' enteringPip=' + !!window.__xplayEnteringPip +
         ' inPip=' + !!window.__xplayInPip +
         ' audioOnly=' + !!window.__xplayAudioOnly +
+        ' pausedByExt=' + !!window.__xplayPausedByExternalAudio +
         errCode +
         (extra ? (' ' + extra) : '');
       window.XPlayBridge.onVideoStateLog(eventName, detail);
@@ -756,6 +998,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
         HTMLMediaElement.prototype.pause = function() {
           if ((window.__xplayKeepAlive || window.__xplayEnteringPip) &&
               !window.__xplayUserPaused &&
+              !window.__xplayPausedByExternalAudio &&
               !this.ended &&
               this.readyState >= 2 &&
               isWatchPath()) {
@@ -817,6 +1060,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
         }, 80);
       } else {
         window.__xplayUserPaused = false;
+        window.__xplayPausedByExternalAudio = false;
         if (isWatchPath()) window.__xplayMediaActive = true;
         resetBreaker();
       }
@@ -841,7 +1085,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
       pushMeta(v, true);
     });
     v.addEventListener('pause', function() {
-      if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && !v.ended && v.readyState >= 2) {
+      if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayPausedByExternalAudio && !window.__xplayKeepAliveTripped && !v.ended && v.readyState >= 2) {
         logVideoState('native-pause', v);
         var now = Date.now();
         autoResumeTimestamps = autoResumeTimestamps.filter(function(ts) { return now - ts < 3000; });
@@ -856,7 +1100,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
           clearResumeTimer();
           resumeTimer = setTimeout(function() {
             resumeTimer = null;
-            if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && v.paused && !v.ended && v.readyState >= 2) {
+            if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayPausedByExternalAudio && !window.__xplayKeepAliveTripped && v.paused && !v.ended && v.readyState >= 2) {
               resumeMedia(v);
             }
           }, 150);
@@ -1002,6 +1246,10 @@ private fun isBlockedYouTubeAdUrl(
     if (NEVER_BLOCK_HOSTS.any { domain -> host == domain || host.endsWith(".$domain") }) {
         return false
     }
+    // Must check /ad_break BEFORE NEVER_BLOCK_URL_SUBSTRINGS because it shares the /youtubei/v1/player prefix
+    if (isAdBreakUrl(lower)) {
+        return true
+    }
     if (NEVER_BLOCK_URL_SUBSTRINGS.any { lower.contains(it) }) {
         return false
     }
@@ -1065,9 +1313,32 @@ private fun isHttpsUrl(url: String): Boolean {
     return url.trim().startsWith("https://", ignoreCase = true)
 }
 
-private fun injectYouTubeScripts(view: WebView, config: RemoteBrowserConfig) {
-    val host = (view as? XPlayWebView)?.currentMainHost.orEmpty()
+private fun injectYouTubeScripts(
+    view: WebView,
+    config: RemoteBrowserConfig,
+    isPageStarted: Boolean = false,
+) {
+    val xwv = view as? XPlayWebView
+    val host = xwv?.currentMainHost.orEmpty()
     if (!isYouTubeHost(host) || isMetaHost(host)) return
+
+    if (isPageStarted) {
+        // Inject lightweight ad-strip hook ASAP before player parses ytInitialPlayerResponse/fetch/XHR
+        if (config.enableYoutubeAdSkip) {
+            view.evaluateJavascript(YOUTUBE_AD_STRIP_HOOK_JS, null)
+        }
+        return
+    }
+
+    val gen = xwv?.docGeneration ?: -1
+    if (xwv != null && xwv.lastInjectedDocGen == gen) {
+        return
+    }
+    xwv?.lastInjectedDocGen = gen
+
+    if (config.enableYoutubeAdSkip) {
+        view.evaluateJavascript(YOUTUBE_AD_STRIP_HOOK_JS, null)
+    }
     view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
     if (config.enableYoutubeAdSkip) {
         view.evaluateJavascript(YOUTUBE_AD_AND_UI_FIX_JS, null)
@@ -1100,6 +1371,12 @@ private class XPlayWebView(context: Context) : WebView(context) {
     var keepPlayingInBackground: Boolean = false
 
     @Volatile
+    var docGeneration: Int = 0
+
+    @Volatile
+    var lastInjectedDocGen: Int = -1
+
+    @Volatile
     var onScrollDirectionChanged: ((isScrollingDown: Boolean) -> Unit)? = null
 
     /**
@@ -1129,6 +1406,7 @@ private class XPlayWebView(context: Context) : WebView(context) {
     fun cleanupYouTubeArtifacts() {
         isAdBlockActive = false
         keepPlayingInBackground = false
+        lastInjectedDocGen = -1
         runCatching {
             evaluateJavascript("if(window.__xplayCleanup){window.__xplayCleanup();}", null)
         }
@@ -2066,22 +2344,35 @@ internal fun InAppBrowserOverlay(
                                                 ?.value
                                                 ?.takeIf { it.isNotBlank() }
                                                 ?: "https://m.youtube.com"
+                                            val isAdBreak = isAdBreakUrl(reqUrl)
+                                            val mimeType = if (isAdBreak) "application/json" else "text/plain"
+                                            val bodyBytes = if (isAdBreak) "{}".toByteArray(Charsets.UTF_8) else ByteArray(0)
                                             return WebResourceResponse(
-                                                "text/plain",
+                                                mimeType,
                                                 "utf-8",
                                                 200,
                                                 "OK",
                                                 buildAdBlockCorsHeaders(origin),
-                                                ByteArrayInputStream(ByteArray(0)),
+                                                ByteArrayInputStream(bodyBytes),
                                             )
                                         }
                                         return null
                                     }
 
-                                    private fun syncPageStateAndInject(view: WebView?, url: String?, resetScroll: Boolean) {
+                                    private fun syncPageStateAndInject(
+                                        view: WebView?,
+                                        url: String?,
+                                        resetScroll: Boolean,
+                                        isPageStarted: Boolean = false,
+                                    ) {
                                         if (url.isNullOrBlank()) return
                                         val host = extractHost(url)
-                                        (view as? XPlayWebView)?.updateNavigationHost(
+                                        val xwv = view as? XPlayWebView
+                                        if (isPageStarted && xwv != null) {
+                                            xwv.docGeneration += 1
+                                            xwv.lastInjectedDocGen = -1
+                                        }
+                                        xwv?.updateNavigationHost(
                                             url = url,
                                             stopWhenLeavingYouTube = false,
                                         )
@@ -2094,13 +2385,17 @@ internal fun InAppBrowserOverlay(
                                         WebMediaBridge.updateYouTubeFlag(yt)
                                         // ZERO scripts/CSS/observers on non-YouTube hosts
                                         if (!yt || isMetaHost(host) || view == null) return
-                                        injectYouTubeScripts(view, RemoteConfigManager.activeConfig.browser)
+                                        injectYouTubeScripts(
+                                            view = view,
+                                            config = RemoteConfigManager.activeConfig.browser,
+                                            isPageStarted = isPageStarted,
+                                        )
                                     }
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
                                         XPlayWebDebugLog.log("onPageStarted $url")
-                                        syncPageStateAndInject(view, url, resetScroll = true)
+                                        syncPageStateAndInject(view, url, resetScroll = true, isPageStarted = true)
                                     }
 
                                     override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -2116,7 +2411,11 @@ internal fun InAppBrowserOverlay(
                                             if (currentUrl != url) currentUrl = url
                                             val yt = isYouTubeHost(url)
                                             if (!yt || isMetaHost(host) || view == null) return
-                                            injectYouTubeScripts(view, RemoteConfigManager.activeConfig.browser)
+                                            injectYouTubeScripts(
+                                                view = view,
+                                                config = RemoteConfigManager.activeConfig.browser,
+                                                isPageStarted = false,
+                                            )
                                         }
                                     }
 
@@ -2125,7 +2424,7 @@ internal fun InAppBrowserOverlay(
                                         if (isMetaHost(url)) {
                                             XPlayWebDebugLog.log("doUpdateVisitedHistory reload=$isReload url=$url")
                                         }
-                                        syncPageStateAndInject(view, url, resetScroll = true)
+                                        syncPageStateAndInject(view, url, resetScroll = true, isPageStarted = false)
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -2133,7 +2432,7 @@ internal fun InAppBrowserOverlay(
                                         isPageCommitted = true
                                         XPlayWebDebugLog.log("onPageFinished $url")
                                         runCatching { CookieManager.getInstance().flush() }
-                                        syncPageStateAndInject(view, url, resetScroll = false)
+                                        syncPageStateAndInject(view, url, resetScroll = false, isPageStarted = false)
                                     }
 
                                     override fun onReceivedError(
