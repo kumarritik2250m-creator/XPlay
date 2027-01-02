@@ -104,20 +104,18 @@ object WebMediaBridge {
             isPlaying.value
 
     /**
-     * Immediately injects or removes `#xplay-pip-style` on the main thread
-     * (never waits for Compose recomposition) so PiP snaps cleanly to solid black full-bleed video.
+     * Immediately toggles `html.xplay-pip` on the main thread (never waits for Compose recomposition)
+     * so PiP snaps cleanly to solid black full-bleed video without forcing video.play().
      */
-    fun applyPipStyleNow(enter: Boolean, shouldResume: Boolean) {
+    fun applyPipStyleNow(enter: Boolean) {
         val wv = webViewRef?.get() ?: return
         if (!isYouTubeActive) return
         val customPipCss = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.youtubePipCss.trim()
         val quotedCss = org.json.JSONObject.quote(customPipCss)
-        val enteringFlag = isEnteringPip
         val js = "(function(){" +
-            "window.__xplayEnteringPip=$enteringFlag;" +
             "if($enter && $quotedCss){window.__xplayCustomPipCss=$quotedCss;}" +
             "else if(!$enter){window.__xplayCustomPipCss='';}" +
-            "if(window.__xplaySetPip){window.__xplaySetPip($enter, $shouldResume);}" +
+            "if(window.__xplaySetPip){window.__xplaySetPip($enter);}" +
             "})();"
         val runEval = Runnable {
             runCatching { wv.evaluateJavascript(js, null) }
@@ -205,19 +203,14 @@ object WebMediaBridge {
 
     fun enterAudioOnlyBackground(context: Context) {
         if (!isBrowserActive || !isYouTubeActive) return
-        val shouldResume = isPlaying.value || wasPlayingBeforePip || !userPaused
+        val currentlyPlaying = isPlaying.value
         isAudioOnlyBackground = true
         isAppInBackground = true
-        if (shouldResume) {
-            userPaused = false
-            wasPlayingBeforePip = true
-        }
         evalVideoJs(
-            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true, $shouldResume);}" +
-                "else{window.__xplayKeepAlive=true;window.__xplayUserPaused=${!shouldResume};}",
+            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true);}",
         )
         resetServiceDedupe()
-        lastServicePlaying = shouldResume
+        lastServicePlaying = currentlyPlaying
         lastServiceTitle = currentTitle.value
         lastServiceDurationMs = durationMs.value
         lastServicePushAtMs = System.currentTimeMillis()
@@ -227,7 +220,7 @@ object WebMediaBridge {
             channel = currentChannel.value,
             durationMs = durationMs.value,
             positionMs = positionMs.value,
-            isPlaying = shouldResume,
+            isPlaying = currentlyPlaying,
         )
     }
 
@@ -235,7 +228,7 @@ object WebMediaBridge {
         if (!isAudioOnlyBackground) return
         isAudioOnlyBackground = false
         evalVideoJs(
-            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false, false);}",
+            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false);}",
         )
     }
 
@@ -325,7 +318,7 @@ object WebMediaBridge {
         }
         logDiag("kt-play reason=$reason fromUser=$fromUser")
         evalVideoJs(
-            "(function(){window.__xplayUserPaused=false;window.__xplayMediaActive=true;if(window.__xplayResetKeepAliveBreaker){window.__xplayResetKeepAliveBreaker();}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();",
+            "(function(){if(window.__xplayAllowPlayFromNative){window.__xplayAllowPlayFromNative();}else{window.__xplayUserPaused=false;window.__xplayPausedExternally=false;}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();",
         )
         isPlaying.value = true
         pushUpdate(context, playing = true)
@@ -335,10 +328,10 @@ object WebMediaBridge {
         if (fromUser) {
             userPaused = true
         }
-        logDiag("kt-pause reason=$reason fromUser=$fromUser inPip=$isInPipMode entering=$isEnteringPip audioOnly=$isAudioOnlyBackground")
-        val flag = if (fromUser) "true" else "false"
+        logDiag("kt-pause reason=$reason fromUser=$fromUser inPip=$isInPipMode audioOnly=$isAudioOnlyBackground")
+        val userFlag = if (fromUser) "true" else "false"
         evalVideoJs(
-            "(function(){if($flag){window.__xplayUserPaused=true;window.__xplayMediaActive=false;}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){var orig=window.__xplayOrigPause;if(orig){orig.call(v);}else{v.pause();}}})();",
+            "(function(){if($userFlag){window.__xplayUserPaused=true;}else if(window.__xplayMarkExternalPause){window.__xplayMarkExternalPause();}else{window.__xplayPausedExternally=true;}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.pause();}})();",
         )
         isPlaying.value = false
         pushUpdate(context, playing = false)
@@ -399,7 +392,7 @@ object WebMediaBridge {
         isAudioOnlyBackground = false
         isEnteringPip = false
         logDiag("kt-close")
-        evalVideoJs("(function(){window.__xplayUserPaused=true;window.__xplayMediaActive=false;window.__xplayKeepAlive=false;window.__xplayEnteringPip=false;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){var orig=window.__xplayOrigPause;if(orig){orig.call(v);}else{v.pause();}}})();")
+        evalVideoJs("(function(){window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.pause();}})();")
         isPlaying.value = false
         WebMediaPlaybackService.stop(context)
         onCloseCallback?.invoke()
@@ -433,6 +426,8 @@ class WebMediaPlaybackService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSessionCompat? = null
     private var becomingNoisyRegistered = false
+    private var audioManager: AudioManager? = null
+    private var modeChangedListener: Any? = null
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -447,6 +442,29 @@ class WebMediaPlaybackService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val listener = AudioManager.OnModeChangedListener { mode ->
+                    if (mode == AudioManager.MODE_RINGTONE ||
+                        mode == AudioManager.MODE_IN_CALL ||
+                        mode == AudioManager.MODE_IN_COMMUNICATION
+                    ) {
+                        if (WebMediaBridge.isPlaying.value && WebMediaBridge.isYouTubeActive) {
+                            WebMediaBridge.logDiag("AudioMode=$mode -> pausing (no auto-resume)")
+                            WebMediaBridge.pause(
+                                this@WebMediaPlaybackService,
+                                fromUser = false,
+                                reason = "AUDIO_MODE_CALL",
+                            )
+                        }
+                    }
+                    // When returning to MODE_NORMAL: intentionally DO NOT auto-resume.
+                }
+                audioManager?.addOnModeChangedListener(mainExecutor, listener)
+                modeChangedListener = listener
+            }
+        }
         runCatching {
             ContextCompat.registerReceiver(
                 this,
@@ -456,8 +474,10 @@ class WebMediaPlaybackService : Service() {
             )
             becomingNoisyRegistered = true
         }
-        // Do NOT request AUDIOFOCUS_GAIN here: Chromium manages its own WebView audio focus.
-        // Requesting focus from this service would trigger AUDIOFOCUS_LOSS inside Chromium and freeze YouTube at 0:00.
+        // Do NOT call requestAudioFocus(AUDIOFOCUS_GAIN) here: Chromium manages WebView's audio focus
+        // in the same process, so a second GAIN request sends AUDIOFOCUS_LOSS to Chromium and pauses
+        // playback at 0:00–0:01. Calls/external apps are handled via OnModeChangedListener (API 31+)
+        // and the JS external-pause latch (__xplayPausedExternally), which blocks auto-resume cleanly.
         mediaSession = MediaSessionCompat(this, "XPlayWebMedia").apply {
             setCallback(
                 object : MediaSessionCompat.Callback() {
@@ -584,6 +604,14 @@ class WebMediaPlaybackService : Service() {
             runCatching { unregisterReceiver(becomingNoisyReceiver) }
             becomingNoisyRegistered = false
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val listener = modeChangedListener as? AudioManager.OnModeChangedListener
+            if (listener != null) {
+                runCatching { audioManager?.removeOnModeChangedListener(listener) }
+            }
+        }
+        modeChangedListener = null
+        audioManager = null
         releaseWakeLock()
         runCatching {
             mediaSession?.isActive = false

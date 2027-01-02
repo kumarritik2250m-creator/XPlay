@@ -546,8 +546,8 @@ class MainActivity : FragmentActivity() {
             com.xplay.media.browser.WebMediaBridge.isEnteringPip = true
             com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
             com.xplay.media.browser.WebMediaBridge.logDiag("onUserLeaveHint -> enterBrowserPipMode")
-            // Inject #xplay-pip-style and __xplayEnteringPip synchronously BEFORE entering PiP
-            com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true, shouldResume = true)
+            // Toggle html.xplay-pip synchronously BEFORE entering PiP (never force video.play())
+            com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true)
             enterBrowserPipMode()
         }
     }
@@ -561,17 +561,11 @@ class MainActivity : FragmentActivity() {
             window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
             setPipStatusBarHidden(true)
-            if (!com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip) {
-                com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip =
-                    com.xplay.media.browser.WebMediaBridge.isPlaying.value
-            }
             com.xplay.media.browser.WebMediaBridge.isInPipMode = true
             com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
             isInPipModeState.value = true
             if (!hasActiveVideoPlayer) {
-                val shouldResume = com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip &&
-                    !com.xplay.media.browser.WebMediaBridge.userPaused
-                com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true, shouldResume = shouldResume)
+                com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true)
                 updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value, force = true)
             }
         } else {
@@ -583,8 +577,8 @@ class MainActivity : FragmentActivity() {
                 // Keep foreground notification & WebView playback alive during PiP -> Audio-Only transition
                 com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
             } else if (!hasActiveVideoPlayer) {
-                // Cleanly remove #xplay-pip-style and dispatch resize on normal PiP exit
-                com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = false, shouldResume = false)
+                // Remove html.xplay-pip immediately and preserve current play/pause state
+                com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = false)
             }
         }
     }
