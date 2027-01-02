@@ -1393,11 +1393,35 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    // Handle silent fallback URL reload when switching back to WebView player
+    // If initialUrl changes to a different site/URL while the WebView instance is reused, navigate immediately
+    // (recreating cleanly across the YouTube <-> non-YouTube boundary to strictly enforce Meta isolation).
+    LaunchedEffect(initialUrl, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val reqHost = extractHost(initialUrl)
+        val liveHost = wv.currentMainHost.ifBlank { extractHost(wv.url) }
+        val reqIsYt = isYouTubeHost(initialUrl)
+        val liveIsYt = isYouTubeHost(liveHost)
+        if (reqHost.isNotEmpty() && liveHost.isNotEmpty() && reqHost != liveHost) {
+            XPlayWebDebugLog.log("initialUrl changed host=$liveHost -> $reqHost (recreate=${reqIsYt != liveIsYt})")
+            if (reqIsYt != liveIsYt) {
+                recreateWebViewForUrl(initialUrl)
+            } else {
+                currentUrl = initialUrl
+                activeInitialUrl = initialUrl
+                wv.loadUrl(initialUrl)
+            }
+        }
+    }
+
+    // Handle silent fallback URL reload strictly for matching platform (never let stale YouTube fallback hijack FB/IG)
     LaunchedEffect(pendingFallbackLoad?.second, webViewRef) {
         val fallback = pendingFallbackLoad ?: return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         val targetUrl = fallback.first
+        if (isYouTubeHost(targetUrl) != isYouTubeHost(initialUrl)) {
+            XPlayWebDebugLog.log("ignored stale cross-site fallback=$targetUrl while initial=$initialUrl")
+            return@LaunchedEffect
+        }
         if (isYouTubeHost(wv.currentMainHost) != isYouTubeHost(targetUrl)) {
             recreateWebViewForUrl(targetUrl)
         } else {
@@ -1406,12 +1430,13 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    // Sync YouTube-only docked CSS & mute/pause guard with native ExoPlayer state
-    LaunchedEffect(isWatchDockedCssActive, webViewRef) {
+    // Sync YouTube-only docked CSS & mute/pause guard with native ExoPlayer state (never runs on non-YouTube hosts)
+    LaunchedEffect(isWatchDockedCssActive, isCurrentYouTube, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!isYouTubeHost(wv.currentMainHost)) return@LaunchedEffect
+        val active = isWatchDockedCssActive && isCurrentYouTube
         wv.evaluateJavascript(
-            "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode($isWatchDockedCssActive, $isWatchDockedCssActive);}",
+            "if(window.__xplaySetDockedMode){window.__xplaySetDockedMode($active, $active);}",
             null,
         )
     }
@@ -1926,8 +1951,8 @@ internal fun InAppBrowserOverlay(
                             .statusBarsPadding()
                             .navigationBarsPadding()
                             .padding(
-                                top = if (isDockedPlayerVisible) dockedTopHeightDp else 56.dp,
-                                bottom = if (showBottomMiniBar) 56.dp else 0.dp,
+                                top = if (isCurrentYouTube && isDockedPlayerVisible) dockedTopHeightDp else 56.dp,
+                                bottom = if (isCurrentYouTube && showBottomMiniBar) 56.dp else 0.dp,
                             )
                     },
                 ),
@@ -2437,8 +2462,12 @@ internal fun InAppBrowserOverlay(
                 }
             }
 
+        val effectiveDocked = isCurrentYouTube && isDockedPlayerVisible
+        val effectiveFullscreen = isCurrentYouTube && isNativeFullscreen
+        val effectiveMiniBar = isCurrentYouTube && showBottomMiniBar
+
         // Child 2: top browser toolbar (hidden in docked watch, fullscreen, or PiP)
-        if (!isInPipMode && customVideoView == null && !isDockedPlayerVisible && !isNativeFullscreen) {
+        if (!isInPipMode && customVideoView == null && !effectiveDocked && !effectiveFullscreen) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2450,7 +2479,7 @@ internal fun InAppBrowserOverlay(
         }
 
         // Child 3: compact floating red Download pill (only outside docked watch/fullscreen/PiP)
-        if (!isInPipMode && customVideoView == null && !isDockedPlayerVisible && !isNativeFullscreen && isDownloadable && downloadPillAlpha > 0.01f) {
+        if (!isInPipMode && customVideoView == null && !effectiveDocked && !effectiveFullscreen && isDownloadable && downloadPillAlpha > 0.01f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -2489,7 +2518,7 @@ internal fun InAppBrowserOverlay(
         }
 
         // Child 3b: compact YouTube-style bottom Miniplayer Bar when docked player is minimized / Audio-Only
-        if (!isInPipMode && !isNativeFullscreen && showBottomMiniBar && bottomOverlayContent != null) {
+        if (!isInPipMode && !effectiveFullscreen && effectiveMiniBar && bottomOverlayContent != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2502,8 +2531,8 @@ internal fun InAppBrowserOverlay(
         }
 
         // Child 4: Docked top 16:9 Native Media3 ExoPlayer (or fillMaxSize in landscape fullscreen / PiP)
-        if (dockedTopContent != null && (isDockedPlayerVisible || isNativeFullscreen)) {
-            val playerSlotModifier = if (isNativeFullscreen || isInPipMode) {
+        if (dockedTopContent != null && (effectiveDocked || effectiveFullscreen)) {
+            val playerSlotModifier = if (effectiveFullscreen || isInPipMode) {
                 Modifier
                     .fillMaxSize()
                     .zIndex(20f)
