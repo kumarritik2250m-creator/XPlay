@@ -484,17 +484,38 @@ internal class AppUpdateUiState(
 
     fun checkSilentlyOnStartup() {
         if (hasAutoCheckedThisSession || isCheckingUpdate) return
-        hasAutoCheckedThisSession = true
         isCheckingUpdate = true
         scope.launch {
             val result = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)
             isCheckingUpdate = false
-            if (result is AppUpdateCheckResult.UpdateAvailable) {
-                if (dismissedTagThisSession != result.info.versionTag) {
-                    updateError = null
-                    downloadProgress = 0
-                    downloadedApkFile = null
-                    availableUpdate = result.info
+            when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    hasAutoCheckedThisSession = true
+                    val show = dismissedTagThisSession != result.info.versionTag
+                    android.util.Log.i(
+                        "XPlayUpdate",
+                        "installedVersion=${BuildConfig.VERSION_NAME} remoteLatestTag=${result.info.versionTag} shouldShowUpdate=$show",
+                    )
+                    if (show) {
+                        updateError = null
+                        downloadProgress = 0
+                        downloadedApkFile = null
+                        availableUpdate = result.info
+                    }
+                }
+                is AppUpdateCheckResult.UpToDate -> {
+                    hasAutoCheckedThisSession = true
+                    android.util.Log.i(
+                        "XPlayUpdate",
+                        "installedVersion=${BuildConfig.VERSION_NAME} upToDate=true shouldShowUpdate=false",
+                    )
+                }
+                is AppUpdateCheckResult.Error -> {
+                    // Leave hasAutoCheckedThisSession false so a later launch/navigation retries
+                    android.util.Log.w(
+                        "XPlayUpdate",
+                        "installedVersion=${BuildConfig.VERSION_NAME} startupCheck error=${result.message}",
+                    )
                 }
             }
         }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.xplay.media.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ import java.net.URL
 import java.net.UnknownHostException
 import java.util.Locale
 
+private const val UPDATE_LOG_TAG = "XPlayUpdate"
 private const val LATEST_RELEASE_URL =
     "https://api.github.com/repos/kumarritik2250m-creator/XPlay/releases/latest"
 private const val UPDATES_SUBDIR = "updates"
@@ -58,8 +60,10 @@ object AppUpdateManager {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 15_000
+                useCaches = false
                 instanceFollowRedirects = true
                 setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", "XPlay-Android/$currentVersion")
             }
 
@@ -69,11 +73,28 @@ object AppUpdateManager {
                     val bodyText = connection.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(bodyText)
                     val tagName = json.optString("tag_name").trim()
+                    val isDraft = json.optBoolean("draft", false)
+                    val isPrerelease = json.optBoolean("prerelease", false)
                     if (tagName.isEmpty()) {
+                        Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion remoteLatestTag=<empty> shouldShowUpdate=false")
                         return@withContext AppUpdateCheckResult.Error("Invalid release information.")
+                    }
+                    if (isDraft || isPrerelease) {
+                        Log.i(
+                            UPDATE_LOG_TAG,
+                            "installedVersion=$currentVersion remoteLatestTag=$tagName shouldShowUpdate=false (draft=$isDraft prerelease=$isPrerelease)",
+                        )
+                        return@withContext AppUpdateCheckResult.UpToDate(currentVersion)
                     }
 
                     val normalizedLatest = stripVersionPrefix(tagName)
+                    val normalizedCurrent = stripVersionPrefix(currentVersion)
+                    val shouldShowUpdate = compareVersions(normalizedLatest, normalizedCurrent) > 0
+                    Log.i(
+                        UPDATE_LOG_TAG,
+                        "installedVersion=$currentVersion remoteLatestTag=$tagName shouldShowUpdate=$shouldShowUpdate",
+                    )
+
                     val releaseNotes = json.optString("body").trim()
                     val htmlUrl = json.optString("html_url").trim()
                         .ifEmpty { "https://github.com/kumarritik2250m-creator/XPlay/releases" }
@@ -95,7 +116,7 @@ object AppUpdateManager {
                         }
                     }
 
-                    if (compareVersions(normalizedLatest, stripVersionPrefix(currentVersion)) > 0) {
+                    if (shouldShowUpdate) {
                         AppUpdateCheckResult.UpdateAvailable(
                             AppUpdateInfo(
                                 versionTag = tagName,
@@ -111,20 +132,30 @@ object AppUpdateManager {
                         AppUpdateCheckResult.UpToDate(currentVersion)
                     }
                 }
-                HttpURLConnection.HTTP_NOT_FOUND ->
+                HttpURLConnection.HTTP_NOT_FOUND -> {
+                    Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion HTTP 404 shouldShowUpdate=false")
                     AppUpdateCheckResult.Error("No releases published yet.")
-                HttpURLConnection.HTTP_FORBIDDEN, 429 ->
+                }
+                HttpURLConnection.HTTP_FORBIDDEN, 429 -> {
+                    Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion HTTP $status rate limited shouldShowUpdate=false")
                     AppUpdateCheckResult.Error("GitHub rate limit reached. Try again later.")
-                else ->
+                }
+                else -> {
+                    Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion HTTP $status shouldShowUpdate=false")
                     AppUpdateCheckResult.Error("Update check failed (HTTP $status).")
+                }
             }
         } catch (_: UnknownHostException) {
+            Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion no internet shouldShowUpdate=false")
             AppUpdateCheckResult.Error("No internet connection.")
         } catch (_: SocketTimeoutException) {
+            Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion timeout shouldShowUpdate=false")
             AppUpdateCheckResult.Error("Connection timed out. Try again.")
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion IO error: ${e.message}")
             AppUpdateCheckResult.Error("Could not reach GitHub. Try again.")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(UPDATE_LOG_TAG, "installedVersion=$currentVersion error: ${e.message}")
             AppUpdateCheckResult.Error("Could not check for updates.")
         } finally {
             connection?.disconnect()

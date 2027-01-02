@@ -190,6 +190,9 @@ private val NEVER_BLOCK_URL_SUBSTRINGS = listOf(
     "youtubei/v1/next",
     "/s/player/",
     "base.js",
+    "/generate_204",
+    "/api/stats/playback",
+    "/api/stats/watchtime",
 )
 
 private const val YOUTUBE_AD_AND_UI_FIX_JS = """
@@ -449,8 +452,8 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
     var player = document.querySelector('#movie_player, .html5-video-player');
     var isAd = !!(
-      (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) ||
-      document.querySelector('.ad-showing, .ad-interrupting')
+      player &&
+      (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))
     );
     var video = document.querySelector('video');
     if (isAd) {
@@ -467,25 +470,25 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
           try { btn.click(); } catch (e) {}
         }
       }
-      if (video) {
+      if (video && Number.isFinite(video.duration) && video.duration > 0) {
         if (!speedingAd) {
           prevMuted = video.muted;
           speedingAd = true;
         }
         video.muted = true;
         try { video.playbackRate = 16; } catch (e) {}
-        if (Number.isFinite(video.duration) && video.duration > 0) {
-          try {
-            var targetTime = Math.max(0, video.duration - 0.1);
-            if (video.currentTime < targetTime) {
-              video.currentTime = targetTime;
-            }
-          } catch (e) {}
-        }
+        try {
+          var targetTime = Math.max(0, video.duration - 0.1);
+          if (video.currentTime < targetTime) {
+            video.currentTime = targetTime;
+          }
+        } catch (e) {}
       }
     } else if (video) {
-      if (speedingAd) {
+      if (speedingAd || video.playbackRate !== 1) {
         try { video.playbackRate = 1; } catch (e) {}
+      }
+      if (speedingAd) {
         if (prevMuted !== null) video.muted = prevMuted;
         prevMuted = null;
         speedingAd = false;
@@ -715,12 +718,30 @@ private const val YOUTUBE_BG_PLAY_JS = """
     } catch (e) {}
   }
 
+  var lastVideoLogTs = {};
+  function logVideoState(eventName, v) {
+    try {
+      if (!window.__xplayBgPlayInstalled || !window.XPlayBridge || !window.XPlayBridge.onVideoStateLog) return;
+      var now = Date.now();
+      var prev = lastVideoLogTs[eventName] || 0;
+      if (now - prev < 1000 && eventName !== 'error') return;
+      lastVideoLogTs[eventName] = now;
+      var player = document.querySelector('#movie_player, .html5-video-player');
+      var adShowing = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+      var ct = (v && isFinite(v.currentTime)) ? v.currentTime.toFixed(2) : 'NaN';
+      var errCode = (v && v.error) ? (' err=' + v.error.code) : '';
+      var detail = 't=' + ct + ' paused=' + !!(v && v.paused) + ' rs=' + (v ? v.readyState : -1) + ' ad=' + adShowing + errCode;
+      window.XPlayBridge.onVideoStateLog(eventName, detail);
+    } catch (e) {}
+  }
+
   function hookVideo(v) {
     if (!v || v.__xplayHooked) return;
     v.__xplayHooked = true;
-    v.addEventListener('play', function() { pushMeta(v, true); });
-    v.addEventListener('playing', function() { pushMeta(v, true); });
+    v.addEventListener('play', function() { logVideoState('play', v); pushMeta(v, true); });
+    v.addEventListener('playing', function() { logVideoState('playing', v); pushMeta(v, true); });
     v.addEventListener('pause', function() {
+      logVideoState('pause', v);
       if (isKeepAliveWatch() && !window.__xplayUserPaused && !v.ended) {
         setTimeout(function() {
           if (isKeepAliveWatch() && !window.__xplayUserPaused && v.paused && !v.ended) {
@@ -730,6 +751,9 @@ private const val YOUTUBE_BG_PLAY_JS = """
       }
       pushMeta(v, true);
     });
+    v.addEventListener('waiting', function() { logVideoState('waiting', v); });
+    v.addEventListener('stalled', function() { logVideoState('stalled', v); });
+    v.addEventListener('error', function() { logVideoState('error', v); });
     v.addEventListener('ended', function() { pushMeta(v, true); });
     v.addEventListener('seeked', function() { pushMeta(v, true); });
     v.addEventListener('loadedmetadata', function() { pushMeta(v, true); });
@@ -1036,6 +1060,15 @@ private class XPlayWebJsBridge(
     @JavascriptInterface
     fun onScrollDirection(isScrollingDown: Boolean) {
         scrollDirectionListener(isScrollingDown)
+    }
+
+    @JavascriptInterface
+    fun onVideoStateLog(event: String?, detail: String?) {
+        val ev = event?.trim().orEmpty().take(24)
+        val dt = detail?.trim().orEmpty().take(160)
+        if (ev.isNotEmpty()) {
+            XPlayWebDebugLog.log("video[$ev] $dt")
+        }
     }
 }
 

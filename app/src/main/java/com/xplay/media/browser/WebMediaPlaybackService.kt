@@ -5,11 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -344,53 +344,41 @@ class WebMediaPlaybackService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSessionCompat? = null
-    private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus = false
-    private var resumeOnFocusGain = false
+    private var becomingNoisyRegistered = false
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
-                if (resumeOnFocusGain && !WebMediaBridge.userPaused && WebMediaBridge.isYouTubeActive) {
-                    resumeOnFocusGain = false
-                    WebMediaBridge.play(this, fromUser = false)
-                }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
-            -> {
-                if (WebMediaBridge.isPlaying.value && !WebMediaBridge.userPaused) {
-                    resumeOnFocusGain = true
-                    WebMediaBridge.pause(this, fromUser = false)
-                }
-            }
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
-                resumeOnFocusGain = false
-                if (WebMediaBridge.isPlaying.value) {
-                    WebMediaBridge.pause(this, fromUser = true)
-                }
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
+                WebMediaBridge.isPlaying.value
+            ) {
+                WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true)
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         ensureChannel()
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            becomingNoisyRegistered = true
+        }
+        // Do NOT request AUDIOFOCUS_GAIN here: Chromium manages its own WebView audio focus.
+        // Requesting focus from this service would trigger AUDIOFOCUS_LOSS inside Chromium and freeze YouTube at 0:00.
         mediaSession = MediaSessionCompat(this, "XPlayWebMedia").apply {
             setCallback(
                 object : MediaSessionCompat.Callback() {
                     override fun onPlay() {
-                        requestAudioFocus()
                         WebMediaBridge.play(this@WebMediaPlaybackService, fromUser = true)
                     }
 
                     override fun onPause() {
                         WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true)
-                        abandonAudioFocus()
                     }
 
                     override fun onSkipToPrevious() {
@@ -406,7 +394,6 @@ class WebMediaPlaybackService : Service() {
                     }
 
                     override fun onStop() {
-                        abandonAudioFocus()
                         releaseWakeLock()
                         WebMediaBridge.requestClose(this@WebMediaPlaybackService)
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -433,7 +420,6 @@ class WebMediaPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_CLOSE -> {
-                abandonAudioFocus()
                 releaseWakeLock()
                 WebMediaBridge.requestClose(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -441,7 +427,6 @@ class WebMediaPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
-                abandonAudioFocus()
                 releaseWakeLock()
                 WebMediaBridge.isAudioOnlyBackground = false
                 mediaSession?.isActive = false
@@ -462,17 +447,9 @@ class WebMediaPlaybackService : Service() {
         val playing = intent?.getBooleanExtra(EXTRA_IS_PLAYING, WebMediaBridge.isPlaying.value)
             ?: WebMediaBridge.isPlaying.value
 
-        if (playing) {
-            requestAudioFocus()
-            if (WebMediaBridge.isAppInBackground || WebMediaBridge.shouldKeepWebAlive()) {
-                acquireWakeLock()
-            } else {
-                releaseWakeLock()
-            }
+        if (playing && (WebMediaBridge.isAppInBackground || WebMediaBridge.shouldKeepWebAlive())) {
+            acquireWakeLock()
         } else {
-            if (!resumeOnFocusGain) {
-                abandonAudioFocus()
-            }
             releaseWakeLock()
         }
 
@@ -506,7 +483,6 @@ class WebMediaPlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        abandonAudioFocus()
         releaseWakeLock()
         WebMediaBridge.isAudioOnlyBackground = false
         mediaSession?.isActive = false
@@ -515,7 +491,10 @@ class WebMediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
-        abandonAudioFocus()
+        if (becomingNoisyRegistered) {
+            runCatching { unregisterReceiver(becomingNoisyReceiver) }
+            becomingNoisyRegistered = false
+        }
         releaseWakeLock()
         runCatching {
             mediaSession?.isActive = false
@@ -523,36 +502,6 @@ class WebMediaPlaybackService : Service() {
         }
         mediaSession = null
         super.onDestroy()
-    }
-
-    private fun requestAudioFocus() {
-        if (hasAudioFocus) return
-        val am = audioManager ?: return
-        runCatching {
-            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .build()
-                .also { audioFocusRequest = it }
-            val result = am.requestAudioFocus(req)
-            hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        if (!hasAudioFocus && audioFocusRequest == null) return
-        val am = audioManager ?: return
-        runCatching {
-            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-        }
-        hasAudioFocus = false
-        resumeOnFocusGain = false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
