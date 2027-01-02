@@ -121,6 +121,8 @@ dependencies {
 
     // AndroidX Biometric (Vault fingerprint unlock)
     implementation(libs.androidx.biometric)
+    // AndroidX WebKit (DOCUMENT_START_SCRIPT for YouTube-only ad stripping)
+    implementation(libs.androidx.webkit)
 
     // AndroidX Media3 (ExoPlayer, HLS, Session, UI)
     implementation(libs.androidx.media3.exoplayer)

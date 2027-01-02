@@ -103,6 +103,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.xplay.media.XPlayApp
 import com.xplay.media.config.RemoteAppConfig
 import com.xplay.media.config.RemoteBrowserConfig
@@ -213,13 +215,20 @@ private val NEVER_BLOCK_URL_SUBSTRINGS = listOf(
     "/api/stats/watchtime",
 )
 
+private val YOUTUBE_DOC_START_ORIGINS = setOf(
+    "https://m.youtube.com",
+    "https://www.youtube.com",
+    "https://youtube.com",
+)
+
 /**
- * Safe document-start JSON stripper (YouTube hosts ONLY).
- * - Does NOT override XMLHttpRequest.prototype.responseText.
- * - Wraps window.fetch ONLY for /youtubei/v1/player responses (excluding /ad_break).
- * - Deletes ONLY adPlacements, playerAds, and adSlots keys (never touches streamingData,
- *   videoDetails, or playbackTracking). Falls back to original untouched Response on any error.
- * - Safely hooks window.ytInitialPlayerResponse to strip those same 3 keys on initial load.
+ * Document-start ad JSON stripper (YouTube origins ONLY).
+ * - Strips ONLY adPlacements, playerAds, and adSlots keys (never touches streamingData or videoDetails).
+ * - Hooks:
+ *   a) window.ytInitialPlayerResponse via safe Object.defineProperty (try/catch)
+ *   b) window.fetch for /youtubei/v1/player (excluding /ad_break), string URL or Request object
+ *   c) XMLHttpRequest for /youtubei/v1/player (excluding /ad_break), ONLY when readyState === 4
+ *      and (responseType === '' || responseType === 'text'), with strict try/catch fallback
  */
 private const val YOUTUBE_FETCH_AD_STRIP_JS = """
 (function() {
@@ -252,7 +261,7 @@ private const val YOUTUBE_FETCH_AD_STRIP_JS = """
     return lower.indexOf('/youtubei/v1/player') !== -1 && lower.indexOf('/ad_break') === -1;
   }
 
-  // 1. Safe hook on window.ytInitialPlayerResponse
+  // a) Safe hook on window.ytInitialPlayerResponse
   var origInitialDesc = null;
   var currentInitial = window.ytInitialPlayerResponse;
   if (currentInitial && typeof currentInitial === 'object') {
@@ -274,7 +283,7 @@ private const val YOUTUBE_FETCH_AD_STRIP_JS = """
     }
   } catch (e) {}
 
-  // 2. Safe wrapper on window.fetch ONLY for /youtubei/v1/player
+  // b) Safe wrapper on window.fetch ONLY for /youtubei/v1/player (excluding /ad_break)
   var origFetch = typeof window.fetch === 'function' ? window.fetch : null;
   if (origFetch) {
     window.fetch = function(input, init) {
@@ -282,7 +291,7 @@ private const val YOUTUBE_FETCH_AD_STRIP_JS = """
       try {
         reqUrl = typeof input === 'string'
           ? input
-          : (input && input.url ? String(input.url) : '');
+          : (input && input.url ? input.url : '');
       } catch (e) {}
 
       var promise = origFetch.apply(this, arguments);
@@ -317,10 +326,85 @@ private const val YOUTUBE_FETCH_AD_STRIP_JS = """
     };
   }
 
-  window.__xplayCleanupFns.push(function() {
+  // c) Safe XMLHttpRequest hook ONLY for /youtubei/v1/player (excluding /ad_break)
+  var origXhrOpen = (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype)
+    ? XMLHttpRequest.prototype.open
+    : null;
+  var origRespTextDesc = (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype)
+    ? Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText')
+    : null;
+  var origRespDesc = (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype)
+    ? Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response')
+    : null;
+
+  function stripTextPayload(xhr, raw) {
+    if (typeof raw !== 'string' || raw.length === 0) return raw;
+    if (xhr.__xplayStrippedRaw === raw) return xhr.__xplayStrippedOut;
     try {
-      if (origFetch) window.fetch = origFetch;
+      var trimmed = raw.trimStart ? raw.trimStart() : raw.replace(/^\s+/, '');
+      if (trimmed.charAt(0) !== '{') return raw;
+      var parsed = JSON.parse(raw);
+      if (!stripAdKeys(parsed)) {
+        xhr.__xplayStrippedRaw = raw;
+        xhr.__xplayStrippedOut = raw;
+        return raw;
+      }
+      var cleaned = JSON.stringify(parsed);
+      xhr.__xplayStrippedRaw = raw;
+      xhr.__xplayStrippedOut = cleaned;
+      return cleaned;
+    } catch (e) {
+      return raw;
+    }
+  }
+
+  if (origXhrOpen && origRespTextDesc && origRespTextDesc.configurable && origRespDesc && origRespDesc.configurable) {
+    try {
+      XMLHttpRequest.prototype.open = function(method, url) {
+        try {
+          var urlStr = typeof url === 'string' ? url : (url && url.href ? url.href : String(url || ''));
+          this.__xplayIsPlayerXhr = isPlayerApiUrl(urlStr);
+          this.__xplayStrippedRaw = null;
+          this.__xplayStrippedOut = null;
+        } catch (e) {
+          this.__xplayIsPlayerXhr = false;
+        }
+        return origXhrOpen.apply(this, arguments);
+      };
+
+      Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+        get: function() {
+          var raw = origRespTextDesc.get.call(this);
+          try {
+            if (this.readyState === 4 && this.__xplayIsPlayerXhr && (this.responseType === '' || this.responseType === 'text')) {
+              return stripTextPayload(this, raw);
+            }
+          } catch (e) {}
+          return raw;
+        },
+        configurable: true
+      });
+
+      Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+        get: function() {
+          var raw = origRespDesc.get.call(this);
+          try {
+            if (this.readyState === 4 && this.__xplayIsPlayerXhr && (this.responseType === '' || this.responseType === 'text')) {
+              return stripTextPayload(this, raw);
+            }
+          } catch (e) {}
+          return raw;
+        },
+        configurable: true
+      });
     } catch (e) {}
+  }
+
+  window.__xplayCleanupFns.push(function() {
+    try { if (origFetch) window.fetch = origFetch; } catch (e) {}
+    try { if (origXhrOpen) XMLHttpRequest.prototype.open = origXhrOpen; } catch (e) {}
+    try { if (origRespTextDesc && origRespTextDesc.configurable) Object.defineProperty(XMLHttpRequest.prototype, 'responseText', origRespTextDesc); } catch (e) {}
+    try { if (origRespDesc && origRespDesc.configurable) Object.defineProperty(XMLHttpRequest.prototype, 'response', origRespDesc); } catch (e) {}
     try {
       if (origInitialDesc && origInitialDesc.configurable) {
         Object.defineProperty(window, 'ytInitialPlayerResponse', origInitialDesc);
@@ -520,17 +604,33 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   var adActiveNow = false;
   var observedPlayer = null;
+  var observedParent = null;
   var playerClassObserver = null;
+  var parentReplaceObserver = null;
   var finderObserver = null;
   var hookedAdVideo = null;
   var skipSelectors = [
     '.ytp-ad-skip-button',
     '.ytp-skip-ad-button',
-    '.ytp-ad-skip-button-modern'
+    '.ytp-ad-skip-button-modern',
+    'button[class*="skip"]'
   ];
 
-  function getPlayer() {
-    return document.querySelector('#movie_player, .html5-video-player');
+  function logAdEvent(eventName, detail) {
+    try {
+      if (window.XPlayBridge && window.XPlayBridge.onVideoStateLog) {
+        window.XPlayBridge.onVideoStateLog(eventName, detail || '');
+      }
+    } catch (e) {}
+  }
+
+  function getWatchPlayer() {
+    return document.getElementById('movie_player');
+  }
+
+  function getWatchVideo() {
+    var mp = getWatchPlayer();
+    return mp ? mp.querySelector('video') : null;
   }
 
   function isPlayerShowingAd(player) {
@@ -540,32 +640,43 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     );
   }
 
-  function handleActiveAd() {
-    var v = document.querySelector('video');
+  function handleActiveAd(player) {
+    var v = player ? player.querySelector('video') : null;
     if (v) {
-      adActiveNow = true;
       if (!v.muted) {
         try { v.muted = true; } catch (e) {}
       }
-      if (Number.isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
-        try { v.currentTime = v.duration; } catch (e) {}
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        var target = Math.max(0, v.duration - 0.05);
+        if (v.currentTime < target) {
+          try { v.currentTime = target; } catch (e) {
+            try { v.playbackRate = 16; } catch (e2) {}
+          }
+        }
+      } else {
+        try { v.playbackRate = 16; } catch (e) {}
       }
     }
+    var scope = player || document;
     for (var i = 0; i < skipSelectors.length; i++) {
-      var btn = document.querySelector(skipSelectors[i]);
-      if (btn && btn.offsetParent !== null) {
-        try { btn.click(); } catch (e) {}
+      var buttons = scope.querySelectorAll(skipSelectors[i]);
+      for (var bi = 0; bi < buttons.length; bi++) {
+        var btn = buttons[bi];
+        if (btn && btn.offsetParent !== null) {
+          try { btn.click(); } catch (e) {}
+        }
       }
     }
   }
 
   function onAdVideoDurationOrMeta() {
-    if (!isPlayerShowingAd(getPlayer())) return;
-    handleActiveAd();
+    var player = getWatchPlayer();
+    if (!isPlayerShowingAd(player)) return;
+    handleActiveAd(player);
   }
 
-  function hookAdVideoIfNeeded() {
-    var v = document.querySelector('video');
+  function hookAdVideoIfNeeded(player) {
+    var v = player ? player.querySelector('video') : null;
     if (!v || v === hookedAdVideo) return;
     if (hookedAdVideo) {
       hookedAdVideo.removeEventListener('durationchange', onAdVideoDurationOrMeta);
@@ -578,22 +689,52 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   function checkAdClassState() {
     if (!window.__xplayAdCleanerInstalled) return;
-    var player = getPlayer();
+    var player = getWatchPlayer();
+    if (player && player !== observedPlayer) {
+      attachPlayerObserver();
+      return;
+    }
     if (isPlayerShowingAd(player)) {
-      hookAdVideoIfNeeded();
-      handleActiveAd();
+      if (!adActiveNow) {
+        adActiveNow = true;
+        window.__xplayPausedExternally = false;
+        var vid = player ? player.querySelector('video') : null;
+        var durStr = (vid && Number.isFinite(vid.duration)) ? vid.duration.toFixed(1) : 'NaN';
+        logAdEvent('ad-detected', 'dur=' + durStr);
+      }
+      hookAdVideoIfNeeded(player);
+      handleActiveAd(player);
     } else if (adActiveNow) {
       adActiveNow = false;
-      var v = document.querySelector('video');
+      window.__xplayPausedExternally = false;
+      var v = getWatchVideo();
       if (v) {
         try { v.muted = false; } catch (e) {}
         try { v.playbackRate = 1; } catch (e) {}
       }
+      logAdEvent('ad-skipped', 'restored muted=false rate=1');
     }
   }
 
+  function observePlayerParent(player) {
+    var parent = player && player.parentElement;
+    if (!parent || parent === observedParent) return;
+    if (parentReplaceObserver) {
+      parentReplaceObserver.disconnect();
+      parentReplaceObserver = null;
+    }
+    observedParent = parent;
+    parentReplaceObserver = new MutationObserver(function() {
+      var cur = getWatchPlayer();
+      if (cur !== observedPlayer || (observedPlayer && !observedPlayer.isConnected)) {
+        ensurePlayerObserver();
+      }
+    });
+    parentReplaceObserver.observe(parent, { childList: true });
+  }
+
   function attachPlayerObserver() {
-    var player = getPlayer();
+    var player = getWatchPlayer();
     if (!player) return false;
     if (player !== observedPlayer) {
       if (playerClassObserver) {
@@ -603,6 +744,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       observedPlayer = player;
       playerClassObserver = new MutationObserver(checkAdClassState);
       playerClassObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
+      observePlayerParent(player);
     }
     checkAdClassState();
     return true;
@@ -646,7 +788,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     dispatchResizeSoon();
   }
 
-  function onYtNavigateFinish() {
+  function onSpaNavigate() {
     if (!isFullscreenActive() && !window.__xplayInPip) {
       resetPlayerInlineStyles();
     }
@@ -658,7 +800,8 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   document.addEventListener('fullscreenchange', onFullscreenChange, { passive: true });
   document.addEventListener('webkitfullscreenchange', onFullscreenChange, { passive: true });
-  window.addEventListener('yt-navigate-finish', onYtNavigateFinish, { passive: true });
+  window.addEventListener('yt-navigate-finish', onSpaNavigate, { passive: true });
+  window.addEventListener('state-navigateend', onSpaNavigate, { passive: true });
 
   injectBaseStyles(true);
   hideOpenAppButtonsByText();
@@ -666,6 +809,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 
   window.__xplayCleanupFns.push(function() {
     if (playerClassObserver) { playerClassObserver.disconnect(); playerClassObserver = null; }
+    if (parentReplaceObserver) { parentReplaceObserver.disconnect(); parentReplaceObserver = null; }
     if (finderObserver) { finderObserver.disconnect(); finderObserver = null; }
     if (hookedAdVideo) {
       hookedAdVideo.removeEventListener('durationchange', onAdVideoDurationOrMeta);
@@ -673,10 +817,12 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
       hookedAdVideo = null;
     }
     observedPlayer = null;
+    observedParent = null;
     adActiveNow = false;
     document.removeEventListener('fullscreenchange', onFullscreenChange);
     document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
-    window.removeEventListener('yt-navigate-finish', onYtNavigateFinish);
+    window.removeEventListener('yt-navigate-finish', onSpaNavigate);
+    window.removeEventListener('state-navigateend', onSpaNavigate);
     [styleId, remotePipStyleId, remoteStyleId].forEach(function(id) {
       var el = document.getElementById(id);
       if (el) el.remove();
@@ -718,8 +864,18 @@ private const val YOUTUBE_BG_PLAY_JS = """
     return p === '/watch' || p.indexOf('/watch/') === 0;
   }
 
+  function getWatchPlayer() {
+    return document.getElementById('movie_player');
+  }
+
+  function isWatchVideo(el) {
+    if (!el || el.tagName !== 'VIDEO') return false;
+    var mp = getWatchPlayer();
+    return !!(mp && mp.contains(el));
+  }
+
   function isAdShowing() {
-    var player = document.querySelector('#movie_player, .html5-video-player');
+    var player = getWatchPlayer();
     return !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
   }
 
@@ -856,7 +1012,6 @@ private const val YOUTUBE_BG_PLAY_JS = """
       if (!e.target || typeof e.target.closest !== 'function') return;
       var btn = e.target.closest('.ytp-play-button, .player-control-play-pause-icon, button[aria-label*="Pause" i], button[aria-label*="Play" i]');
       if (!btn) {
-        // Navigating/tapping a new video link clears external-pause latch
         var link = e.target.closest('a[href*="/watch"], a[href*="/shorts/"]');
         if (link) {
           window.__xplayUserPaused = false;
@@ -864,10 +1019,10 @@ private const val YOUTUBE_BG_PLAY_JS = """
         }
         return;
       }
-      var inPlayer = btn.closest('#movie_player, .html5-video-player, #player-container-id, .player-controls-middle');
+      var inPlayer = btn.closest('#movie_player');
       if (!inPlayer) return;
       var label = (btn.getAttribute('aria-label') || '').toLowerCase();
-      var v = document.querySelector('video');
+      var v = inPlayer.querySelector('video');
       var isPauseTap = label.indexOf('pause') !== -1 || (label.indexOf('play') === -1 && !!(v && !v.paused));
       if (isPauseTap) {
         window.__xplayUserPaused = true;
@@ -886,24 +1041,23 @@ private const val YOUTUBE_BG_PLAY_JS = """
     videoWasPlaying = false;
   }
   window.addEventListener('yt-navigate-finish', onNavigateClearLatch, { passive: true });
+  window.addEventListener('state-navigateend', onNavigateClearLatch, { passive: true });
 
-  // Capture-phase listeners catch every <video> with ZERO setInterval polling
+  // Capture-phase listeners targeting ONLY #movie_player video (never feed previews)
   function onMediaEvent(e) {
     var v = e && e.target;
-    if (!v || v.tagName !== 'VIDEO') return;
+    if (!isWatchVideo(v)) return;
     var type = e.type;
     var now = Date.now();
     var src = v.currentSrc || v.src || '';
     if (src && lastVideoSrc && src !== lastVideoSrc) {
       lastVideoSrc = src;
-      window.__xplayPausedExternally = false;
       videoWasPlaying = false;
     } else if (src && !lastVideoSrc) {
       lastVideoSrc = src;
     }
 
     if (type === 'loadstart' || type === 'emptied') {
-      window.__xplayPausedExternally = false;
       videoWasPlaying = false;
       return;
     }
@@ -911,7 +1065,6 @@ private const val YOUTUBE_BG_PLAY_JS = """
     if (type === 'play') {
       var allowRecent = (now - lastUserPlayGestureAt < 1500) || (now - lastNativePlayAt < 2000);
       if ((window.__xplayPausedExternally || window.__xplayUserPaused) && !allowRecent && isWatchPath() && !isAdShowing()) {
-        // Block Chromium's unwanted auto-resume after call / external audio focus gain
         logVideoState('auto-resume-blocked', v);
         try { v.pause(); } catch (err) {}
         pushMeta(v, true);
@@ -934,10 +1087,8 @@ private const val YOUTUBE_BG_PLAY_JS = """
     }
 
     if (type === 'pause') {
-      if (videoWasPlaying && !v.ended && v.readyState >= 2 && !isAdShowing() && !window.__xplayUserPaused) {
-        // Non-user pause (e.g. call / WhatsApp voice note / Reels / another app stole audio focus)
-        window.__xplayPausedExternally = true;
-      }
+      // Do NOT set __xplayPausedExternally here: ad transitions and buffering also fire 'pause'.
+      // __xplayPausedExternally is set ONLY by native Kotlin (call/AudioFocus loss or PiP Pause).
       videoWasPlaying = false;
       logVideoState('pause', v);
       pushMeta(v, true);
@@ -946,7 +1097,6 @@ private const val YOUTUBE_BG_PLAY_JS = """
 
     if (type === 'ended') {
       videoWasPlaying = false;
-      window.__xplayPausedExternally = false;
       pushMeta(v, true);
       return;
     }
@@ -981,6 +1131,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
     }
     document.removeEventListener('click', onUserPointerOrClick, true);
     window.removeEventListener('yt-navigate-finish', onNavigateClearLatch);
+    window.removeEventListener('state-navigateend', onNavigateClearLatch);
     try { delete document.hidden; } catch (e) {}
     try { delete document.visibilityState; } catch (e) {}
     try { delete document.webkitHidden; } catch (e) {}
@@ -1146,7 +1297,7 @@ private fun injectYouTubeScripts(
     if (!isYouTubeHost(host) || isMetaHost(host)) return
 
     if (isPageStarted) {
-        if (config.enableYoutubeAdSkip) {
+        if (config.enableYoutubeAdSkip && xwv?.docStartAdStripInstalled != true) {
             view.evaluateJavascript(YOUTUBE_FETCH_AD_STRIP_JS, null)
         }
         return
@@ -1158,7 +1309,7 @@ private fun injectYouTubeScripts(
     }
     xwv?.lastInjectedDocGen = gen
 
-    if (config.enableYoutubeAdSkip) {
+    if (config.enableYoutubeAdSkip && xwv?.docStartAdStripInstalled != true) {
         view.evaluateJavascript(YOUTUBE_FETCH_AD_STRIP_JS, null)
     }
     view.evaluateJavascript(YOUTUBE_BG_PLAY_JS, null)
@@ -1197,6 +1348,9 @@ private class XPlayWebView(context: Context) : WebView(context) {
 
     @Volatile
     var lastInjectedDocGen: Int = -1
+
+    @Volatile
+    var docStartAdStripInstalled: Boolean = false
 
     @Volatile
     var onScrollDirectionChanged: ((isScrollingDown: Boolean) -> Unit)? = null
@@ -1975,7 +2129,7 @@ internal fun InAppBrowserOverlay(
                                 cookieManager.setAcceptCookie(true)
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                                // Expose JS bridge strictly on YouTube WebView instances only
+                                // Expose JS bridge & document-start ad stripper strictly on YouTube WebView instances only
                                 if (isInitialYouTube) {
                                     addJavascriptInterface(
                                         XPlayWebJsBridge(
@@ -1986,21 +2140,36 @@ internal fun InAppBrowserOverlay(
                                         ),
                                         "XPlayBridge",
                                     )
+                                    if (initialBrowserCfg.enableYoutubeAdSkip) {
+                                        val installed = runCatching {
+                                            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                                WebViewCompat.addDocumentStartJavaScript(
+                                                    this,
+                                                    YOUTUBE_FETCH_AD_STRIP_JS,
+                                                    YOUTUBE_DOC_START_ORIGINS,
+                                                )
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }.getOrDefault(false)
+                                        docStartAdStripInstalled = installed
+                                        XPlayWebDebugLog.log("docStartAdStrip installed=$installed")
+                                    }
                                 }
 
                                 val reqWithFeature = runCatching {
-                                    val cls = Class.forName("androidx.webkit.WebViewFeature")
-                                    val field = cls.getField("REQUESTED_WITH_HEADER_ALLOW_LIST")
-                                    val featureName = field.get(null) as String
-                                    val isSupported = cls.getMethod("isFeatureSupported", String::class.java)
-                                        .invoke(null, featureName) as Boolean
-                                    if (isSupported) "supported" else "unsupported"
+                                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                                        "supported"
+                                    } else {
+                                        "unsupported"
+                                    }
                                 }.getOrElse { "unavailable" }
                                 val wvPkg = runCatching {
                                     WebView.getCurrentWebViewPackage()?.let { "${it.packageName}/${it.versionName}" }
                                 }.getOrNull() ?: "unknown"
                                 XPlayWebDebugLog.log(
-                                    "init sdk=${Build.VERSION.SDK_INT} wv=$wvPkg host=$currentMainHost adBlock=$isAdBlockActive yt=$isInitialYouTube metaStrip=${initialBrowserCfg.metaStripWvAndVersion} reqWith=$reqWithFeature ua=${settings.userAgentString}",
+                                    "init sdk=${Build.VERSION.SDK_INT} wv=$wvPkg host=$currentMainHost adBlock=$isAdBlockActive yt=$isInitialYouTube docStart=$docStartAdStripInstalled metaStrip=${initialBrowserCfg.metaStripWvAndVersion} reqWith=$reqWithFeature ua=${settings.userAgentString}",
                                 )
                                 onResume()
 

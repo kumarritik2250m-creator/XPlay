@@ -318,7 +318,7 @@ object WebMediaBridge {
         }
         logDiag("kt-play reason=$reason fromUser=$fromUser")
         evalVideoJs(
-            "(function(){if(window.__xplayAllowPlayFromNative){window.__xplayAllowPlayFromNative();}else{window.__xplayUserPaused=false;window.__xplayPausedExternally=false;}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();",
+            "(function(){if(window.__xplayAllowPlayFromNative){window.__xplayAllowPlayFromNative();}else{window.__xplayUserPaused=false;window.__xplayPausedExternally=false;}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.play().catch(function(){});}})();",
         )
         isPlaying.value = true
         pushUpdate(context, playing = true)
@@ -328,26 +328,39 @@ object WebMediaBridge {
         if (fromUser) {
             userPaused = true
         }
-        logDiag("kt-pause reason=$reason fromUser=$fromUser inPip=$isInPipMode audioOnly=$isAudioOnlyBackground")
+        val setExternalLatch = !fromUser || reason == "ACTION_PIP_PAUSE"
+        logDiag("kt-pause reason=$reason fromUser=$fromUser extLatch=$setExternalLatch inPip=$isInPipMode audioOnly=$isAudioOnlyBackground")
         val userFlag = if (fromUser) "true" else "false"
+        val extLatchFlag = if (setExternalLatch) "true" else "false"
         evalVideoJs(
-            "(function(){if($userFlag){window.__xplayUserPaused=true;}else if(window.__xplayMarkExternalPause){window.__xplayMarkExternalPause();}else{window.__xplayPausedExternally=true;}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.pause();}})();",
+            "(function(){if($userFlag){window.__xplayUserPaused=true;}if($extLatchFlag){if(window.__xplayMarkExternalPause){window.__xplayMarkExternalPause();}else{window.__xplayPausedExternally=true;}}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.pause();}})();",
         )
         isPlaying.value = false
         pushUpdate(context, playing = false)
     }
 
     fun togglePlayPause(context: Context, reason: String = "toggle") {
-        if (isPlaying.value) pause(context, fromUser = true, reason = reason) else play(context, fromUser = true, reason = reason)
+        val wasPlaying = isPlaying.value
+        val resolvedReason = if (reason == "ACTION_PIP_PLAY_PAUSE") {
+            if (wasPlaying) "ACTION_PIP_PAUSE" else "ACTION_PIP_PLAY"
+        } else {
+            reason
+        }
+        if (wasPlaying) {
+            pause(context, fromUser = true, reason = resolvedReason)
+        } else {
+            play(context, fromUser = true, reason = resolvedReason)
+        }
     }
 
     fun skipPrevious(context: Context) {
         evalVideoJs(
             """
             (function(){
-              var prev=document.querySelector('.ytp-prev-button, button[aria-label*="Previous" i], a[aria-label*="Previous" i]');
+              var mp=document.getElementById('movie_player');
+              var prev=mp?mp.querySelector('.ytp-prev-button, button[aria-label*="Previous" i], a[aria-label*="Previous" i]'):null;
               if(prev && !prev.disabled && prev.offsetParent!==null){prev.click();return;}
-              var v=document.querySelector('video');
+              var v=mp?mp.querySelector('video'):null;
               if(v){v.currentTime=Math.max(0,(v.currentTime||0)-10);}
             })();
             """.trimIndent(),
@@ -360,9 +373,10 @@ object WebMediaBridge {
         evalVideoJs(
             """
             (function(){
-              var next=document.querySelector('.ytp-next-button, button[aria-label*="Next" i], a[aria-label*="Next" i]');
+              var mp=document.getElementById('movie_player');
+              var next=mp?mp.querySelector('.ytp-next-button, button[aria-label*="Next" i], a[aria-label*="Next" i]'):null;
               if(next && !next.disabled && next.offsetParent!==null){next.click();return;}
-              var v=document.querySelector('video');
+              var v=mp?mp.querySelector('video'):null;
               if(v){
                 var maxD=isFinite(v.duration)&&v.duration>0?v.duration:(v.currentTime+10);
                 v.currentTime=Math.min(maxD,(v.currentTime||0)+10);
@@ -378,7 +392,7 @@ object WebMediaBridge {
     fun seekTo(context: Context, targetMs: Long) {
         val clampedMs = targetMs.coerceAtLeast(0L)
         val sec = clampedMs / 1000.0
-        evalVideoJs("(function(){var v=document.querySelector('video');if(v&&isFinite($sec)){v.currentTime=$sec;}})();")
+        evalVideoJs("(function(){var mp=document.getElementById('movie_player');var v=mp?mp.querySelector('video'):null;if(v&&isFinite($sec)){v.currentTime=$sec;}})();")
         positionMs.value = clampedMs
         pushUpdate(context, playing = isPlaying.value)
     }
@@ -392,7 +406,7 @@ object WebMediaBridge {
         isAudioOnlyBackground = false
         isEnteringPip = false
         logDiag("kt-close")
-        evalVideoJs("(function(){window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.pause();}})();")
+        evalVideoJs("(function(){window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.pause();}})();")
         isPlaying.value = false
         WebMediaPlaybackService.stop(context)
         onCloseCallback?.invoke()
@@ -428,6 +442,7 @@ class WebMediaPlaybackService : Service() {
     private var becomingNoisyRegistered = false
     private var audioManager: AudioManager? = null
     private var modeChangedListener: Any? = null
+    private var pausedForCallMode = false
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -451,15 +466,19 @@ class WebMediaPlaybackService : Service() {
                         mode == AudioManager.MODE_IN_COMMUNICATION
                     ) {
                         if (WebMediaBridge.isPlaying.value && WebMediaBridge.isYouTubeActive) {
-                            WebMediaBridge.logDiag("AudioMode=$mode -> pausing (no auto-resume)")
+                            pausedForCallMode = true
+                            WebMediaBridge.logDiag("AudioMode=$mode -> AUDIOFOCUS_LOSS_TRANSIENT (no auto-resume)")
                             WebMediaBridge.pause(
                                 this@WebMediaPlaybackService,
                                 fromUser = false,
-                                reason = "AUDIO_MODE_CALL",
+                                reason = "AUDIOFOCUS_LOSS_TRANSIENT",
                             )
                         }
+                    } else if (mode == AudioManager.MODE_NORMAL && pausedForCallMode) {
+                        pausedForCallMode = false
+                        // Intentionally NEVER auto-resume on AUDIOFOCUS_GAIN / call end.
+                        WebMediaBridge.logDiag("auto-resume-blocked (AUDIOFOCUS_GAIN after call)")
                     }
-                    // When returning to MODE_NORMAL: intentionally DO NOT auto-resume.
                 }
                 audioManager?.addOnModeChangedListener(mainExecutor, listener)
                 modeChangedListener = listener
