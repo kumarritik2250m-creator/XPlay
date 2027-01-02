@@ -119,9 +119,43 @@ object WebMediaBridge {
     fun syncInPipFlag(inPip: Boolean) {
         val wv = webViewRef?.get() ?: return
         if (!isYouTubeActive) return
+        val resetTap = if (inPip) "window.__xplayLastTrustedTapMs=0;" else ""
         val keepAudioOnly = if (!inPip && isAudioOnlyBackground) "window.__xplayAudioOnly=true;" else ""
-        val js = "(function(){${keepAudioOnly}window.__xplayInPip=$inPip;})();"
+        val js = "(function(){${resetTap}${keepAudioOnly}window.__xplayInPip=$inPip;})();"
         evalNow(wv, js)
+    }
+
+    fun forceResetPageFlags(source: String) {
+        val wv = webViewRef?.get() ?: return
+        if (!isYouTubeActive) return
+        logDiag("force-reset-flags source=$source inPip=$isInPipMode ktAudioOnly=$isAudioOnlyBackground")
+        evalNow(
+            wv,
+            "(function(){window.__xplayInPip=false;window.__xplayAudioOnly=false;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false);}})();",
+        )
+    }
+
+    fun clearAudioOnlyBackground(source: String) {
+        val wasAudioOnly = isAudioOnlyBackground
+        isAudioOnlyBackground = false
+        enteringAudioOnlyTransition = false
+        enteringAudioOnlyAtMs = 0L
+        val wv = webViewRef?.get()
+        if (wv != null && (wasAudioOnly || isYouTubeActive)) {
+            evalNow(
+                wv,
+                "(function(){window.__xplayAudioOnly=false;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false);}})();",
+            )
+        }
+        if (wasAudioOnly) {
+            logDiag("audio-only-cleared source=$source")
+        }
+    }
+
+    fun remainingAudioOnlyTransitionGraceMs(): Long {
+        if (!enteringAudioOnlyTransition) return 0L
+        val remaining = AUDIO_ONLY_TRANSITION_GRACE_MS - (System.currentTimeMillis() - enteringAudioOnlyAtMs)
+        return remaining.coerceAtLeast(0L)
     }
 
     private fun evalNow(wv: WebView, js: String) {
@@ -140,7 +174,11 @@ object WebMediaBridge {
         if (!isYouTubeActive) return
         val customPipCss = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.youtubePipCss.trim()
         val quotedCss = org.json.JSONObject.quote(customPipCss)
+        val resetTap = if (enter) "window.__xplayLastTrustedTapMs=0;" else ""
+        val clearAudioOnly = if (!enter && !isAudioOnlyBackground) "window.__xplayAudioOnly=false;" else ""
         val js = "(function(){" +
+            resetTap +
+            clearAudioOnly +
             "window.__xplayInPip=$enter;" +
             "if($enter && $quotedCss){window.__xplayCustomPipCss=$quotedCss;}" +
             "else if(!$enter){window.__xplayCustomPipCss='';}" +
@@ -182,20 +220,20 @@ object WebMediaBridge {
         if (!isYouTube) {
             isPlaying.value = false
             wasPlayingBeforePip = false
-            isAudioOnlyBackground = false
+            clearAudioOnlyBackground(source = "attach-non-yt")
             userPaused = false
         }
     }
 
     fun updateYouTubeFlag(isYouTube: Boolean) {
+        if (!isYouTube) {
+            clearAudioOnlyBackground(source = "leave-yt")
+        }
         isYouTubeActive = isYouTube
         isYouTubeActiveFlow.value = isYouTube
         if (!isYouTube) {
             isPlaying.value = false
             wasPlayingBeforePip = false
-            isAudioOnlyBackground = false
-            enteringAudioOnlyTransition = false
-            enteringAudioOnlyAtMs = 0L
             userPaused = false
             durationMs.value = 0L
             positionMs.value = 0L
@@ -205,15 +243,13 @@ object WebMediaBridge {
 
     fun detach(webView: WebView) {
         if (webViewRef?.get() === webView) {
+            clearAudioOnlyBackground(source = "detach")
             webViewRef = null
             onCloseCallback = null
             isBrowserActive = false
             isYouTubeActive = false
             isInPipMode = false
             isEnteringPip = false
-            isAudioOnlyBackground = false
-            enteringAudioOnlyTransition = false
-            enteringAudioOnlyAtMs = 0L
             wasPlayingBeforePip = false
             userPaused = false
             isBrowserActiveFlow.value = false
@@ -248,7 +284,7 @@ object WebMediaBridge {
         if (wv != null) {
             evalNow(
                 wv,
-                "(function(){window.__xplayAudioOnly=true;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true);}window.__xplayInPip=false;})();",
+                "(function(){window.__xplayLastTrustedTapMs=0;window.__xplayAudioOnly=true;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true);}window.__xplayInPip=false;})();",
             )
         }
         resetServiceDedupe()
@@ -267,11 +303,11 @@ object WebMediaBridge {
     }
 
     fun exitAudioOnlyBackground(source: String = "resume", force: Boolean = false) {
-        if (!isAudioOnlyBackground) return
+        val wasAudioOnly = isAudioOnlyBackground
         if (!force && enteringAudioOnlyTransition) {
-            val elapsed = System.currentTimeMillis() - enteringAudioOnlyAtMs
-            if (elapsed < AUDIO_ONLY_TRANSITION_GRACE_MS) {
-                logDiag("audio-only-exit-skipped-transition source=$source elapsedMs=$elapsed")
+            val remaining = remainingAudioOnlyTransitionGraceMs()
+            if (remaining > 0L) {
+                logDiag("audio-only-exit-skipped-transition source=$source inPip=$isInPipMode ktAudioOnly=$wasAudioOnly remainingMs=$remaining")
                 return
             }
             enteringAudioOnlyTransition = false
@@ -280,9 +316,12 @@ object WebMediaBridge {
         enteringAudioOnlyTransition = false
         enteringAudioOnlyAtMs = 0L
         isAudioOnlyBackground = false
-        logDiag("audio-only-exit source=$source force=$force")
+        if (wasAudioOnly) {
+            logDiag("audio-only-exit source=$source force=$force inPip=$isInPipMode ktAudioOnly=$wasAudioOnly")
+        }
+        // Always reset page flag unconditionally even when Kotlin's isAudioOnlyBackground was already false
         val wv = webViewRef?.get()
-        if (wv != null) {
+        if (wv != null && (wasAudioOnly || isYouTubeActive)) {
             evalNow(
                 wv,
                 "(function(){window.__xplayAudioOnly=false;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false);}})();",
@@ -621,7 +660,7 @@ class WebMediaPlaybackService : Service() {
             }
             ACTION_STOP -> {
                 releaseWakeLock()
-                WebMediaBridge.isAudioOnlyBackground = false
+                WebMediaBridge.clearAudioOnlyBackground(source = "service-stop")
                 mediaSession?.isActive = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -677,7 +716,7 @@ class WebMediaPlaybackService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         releaseWakeLock()
-        WebMediaBridge.isAudioOnlyBackground = false
+        WebMediaBridge.clearAudioOnlyBackground(source = "task-removed")
         mediaSession?.isActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

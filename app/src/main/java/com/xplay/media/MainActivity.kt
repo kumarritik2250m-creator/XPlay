@@ -434,11 +434,30 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val audioOnlyGraceRecheckRunnable = Runnable {
+        if (!isInPictureInPictureMode &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        ) {
+            com.xplay.media.browser.WebMediaBridge.logDiag(
+                "audio-only-grace-recheck resumed=true inPip=false ktAudioOnly=${com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground}",
+            )
+            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground(source = "grace-recheck")
+            com.xplay.media.browser.WebMediaBridge.forceResetPageFlags(source = "grace-recheck")
+        }
+    }
+
+    private fun cancelAudioOnlyGraceRecheck() {
+        mainHandler.removeCallbacks(audioOnlyGraceRecheckRunnable)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(com.xplay.media.browser.WebMediaPlaybackService.EXTRA_RESUME_FROM_AUDIO_ONLY, false)) {
+            cancelAudioOnlyGraceRecheck()
             com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground(source = "notif-body", force = true)
+            com.xplay.media.browser.WebMediaBridge.forceResetPageFlags(source = "notif-body")
             intent.removeExtra(com.xplay.media.browser.WebMediaPlaybackService.EXTRA_RESUME_FROM_AUDIO_ONLY)
         }
         handleIncomingViewIntent(intent)
@@ -513,7 +532,18 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         if (!isInPictureInPictureMode) {
+            val remainingGrace = com.xplay.media.browser.WebMediaBridge.remainingAudioOnlyTransitionGraceMs()
+            com.xplay.media.browser.WebMediaBridge.logDiag(
+                "MainActivity.onResume inPip=false ktAudioOnly=${com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground} graceMs=$remainingGrace",
+            )
             com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground(source = "activity-onResume")
+            if (remainingGrace > 0L) {
+                cancelAudioOnlyGraceRecheck()
+                mainHandler.postDelayed(audioOnlyGraceRecheckRunnable, remainingGrace + 50L)
+            } else {
+                cancelAudioOnlyGraceRecheck()
+                com.xplay.media.browser.WebMediaBridge.forceResetPageFlags(source = "activity-onResume")
+            }
         }
         com.xplay.media.browser.WebMediaPlaybackService.onHostResumed()
         repository.refreshPermissionStatus(triggerScanIfGranted = true)
@@ -522,6 +552,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        cancelAudioOnlyGraceRecheck()
         com.xplay.media.browser.WebMediaBridge.onHostStopped()
         val keepWebAlive = com.xplay.media.browser.WebMediaBridge.shouldKeepWebAlive()
         if (keepWebAlive) {
@@ -591,16 +622,24 @@ class MainActivity : FragmentActivity() {
             setPipStatusBarHidden(false)
             if (com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) {
                 // Keep foreground notification & WebView playback alive during PiP -> Audio-Only transition
+                com.xplay.media.browser.WebMediaBridge.logDiag(
+                    "pip-exit inPip=false audioOnly=true ktAudioOnly=true (transition)",
+                )
                 com.xplay.media.browser.WebMediaBridge.syncInPipFlag(false)
                 com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
             } else if (!hasActiveVideoPlayer) {
-                // Remove html.xplay-pip immediately and preserve current play/pause state
+                // Remove html.xplay-pip immediately and force-reset both JS flags
+                com.xplay.media.browser.WebMediaBridge.logDiag(
+                    "pip-exit inPip=false audioOnly=false ktAudioOnly=false",
+                )
                 com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = false)
+                com.xplay.media.browser.WebMediaBridge.forceResetPageFlags(source = "pip-exit")
             }
         }
     }
 
     override fun onDestroy() {
+        cancelAudioOnlyGraceRecheck()
         pipParamsDebounceJob?.cancel()
         pipParamsDebounceJob = null
         vaultManager.clearTempDecryptedFiles()

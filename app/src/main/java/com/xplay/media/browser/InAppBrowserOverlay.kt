@@ -560,6 +560,7 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
   // Instant reversible html.xplay-pip class toggle — NEVER calls video.play()
   window.__xplaySetPip = function(enabled) {
     var enter = !!enabled;
+    if (enter) window.__xplayLastTrustedTapMs = 0;
     window.__xplayInPip = enter;
     injectBaseStyles(false);
     var root = document.documentElement;
@@ -852,6 +853,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
   window.__xplayAudioOnly = !!window.__xplayAudioOnly;
   window.__xplayUserPaused = !!window.__xplayUserPaused;
   window.__xplayPausedExternally = !!window.__xplayPausedExternally;
+  window.__xplayLastTrustedTapMs = window.__xplayLastTrustedTapMs || 0;
 
   if (!window.__xplayPauseWrapped) {
     window.__xplayPauseWrapped = true;
@@ -869,6 +871,16 @@ private const val YOUTUBE_BG_PLAY_JS = """
           !adShowing
         ) {
           var now = Date.now();
+          var trustedAgeMs = now - (window.__xplayLastTrustedTapMs || 0);
+          if (trustedAgeMs <= 1500) {
+            if (window.XPlayBridge && window.XPlayBridge.onVideoStateLog) {
+              window.XPlayBridge.onVideoStateLog(
+                'pause-allowed-trusted-tap',
+                'trustedAgeMs=' + trustedAgeMs + ' inPip=' + !!window.__xplayInPip + ' audioOnly=' + !!window.__xplayAudioOnly
+              );
+            }
+            return window.__xplayOrigPause.apply(this, arguments);
+          }
           if (now - lastBlockedPauseLogAt >= 2000) {
             lastBlockedPauseLogAt = now;
             var stack = '';
@@ -879,10 +891,13 @@ private const val YOUTUBE_BG_PLAY_JS = """
                 var line = raw[fi].trim().replace(/^at\s+/, '');
                 if (line) frames.push(line);
               }
-              stack = frames.join(' | ').slice(0, 160);
+              stack = frames.join(' | ');
             } catch (se) {}
             if (window.XPlayBridge && window.XPlayBridge.onVideoStateLog) {
-              window.XPlayBridge.onVideoStateLog('page-pause-blocked', stack);
+              var prefix = 'inPip=' + !!window.__xplayInPip +
+                ' audioOnly=' + !!window.__xplayAudioOnly +
+                ' trustedAgeMs=' + trustedAgeMs + ' ';
+              window.XPlayBridge.onVideoStateLog('page-pause-blocked', (prefix + stack).slice(0, 160));
             }
           }
           return;
@@ -958,6 +973,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
   }
 
   window.__xplaySetAudioOnly = function(enabled) {
+    if (!!enabled) window.__xplayLastTrustedTapMs = 0;
     window.__xplayAudioOnly = !!enabled;
   };
 
@@ -1046,6 +1062,21 @@ private const val YOUTUBE_BG_PLAY_JS = """
         (extra ? (' ' + extra) : '');
       window.XPlayBridge.onVideoStateLog(eventName, detail);
     } catch (e) {}
+  }
+
+  function onAnyTrustedTap(e) {
+    try {
+      if (e && e.isTrusted === true) {
+        window.__xplayLastTrustedTapMs = Date.now();
+      }
+    } catch (err) {}
+  }
+  var trustedTapEvents = ['pointerdown', 'touchstart', 'click'];
+  if (!window.__xplayTrustedTapListenerInstalled) {
+    window.__xplayTrustedTapListenerInstalled = true;
+    for (var ti = 0; ti < trustedTapEvents.length; ti++) {
+      document.addEventListener(trustedTapEvents[ti], onAnyTrustedTap, true);
+    }
   }
 
   // Track trusted user gestures so manual Play/Pause works on the very first tap
@@ -1179,6 +1210,10 @@ private const val YOUTUBE_BG_PLAY_JS = """
     for (var mci = 0; mci < mediaEvents.length; mci++) {
       document.removeEventListener(mediaEvents[mci], onMediaEvent, true);
     }
+    for (var tci = 0; tci < trustedTapEvents.length; tci++) {
+      document.removeEventListener(trustedTapEvents[tci], onAnyTrustedTap, true);
+    }
+    window.__xplayTrustedTapListenerInstalled = false;
     document.removeEventListener('click', onUserPointerOrClick, true);
     window.removeEventListener('yt-navigate-finish', onNavigateClearLatch);
     window.removeEventListener('state-navigateend', onNavigateClearLatch);
@@ -1517,10 +1552,15 @@ private class XPlayWebJsBridge(
 
     @JavascriptInterface
     fun onVideoStateLog(event: String?, detail: String?) {
-        val ev = event?.trim().orEmpty().take(24)
+        val ev = event?.trim().orEmpty().take(28)
         val dt = detail?.trim().orEmpty().take(160)
         if (ev.isNotEmpty()) {
-            XPlayWebDebugLog.log("video[$ev] $dt")
+            val prefix = if (ev == "page-pause-blocked") {
+                "ktAudioOnly=${WebMediaBridge.isAudioOnlyBackground} "
+            } else {
+                ""
+            }
+            XPlayWebDebugLog.log("video[$ev] $prefix$dt")
         }
     }
 }
@@ -1712,7 +1752,11 @@ internal fun InAppBrowserOverlay(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (!WebMediaBridge.isInPipMode) {
+                        val remainingGrace = WebMediaBridge.remainingAudioOnlyTransitionGraceMs()
                         WebMediaBridge.exitAudioOnlyBackground(source = "overlay-ON_RESUME")
+                        if (remainingGrace == 0L) {
+                            WebMediaBridge.forceResetPageFlags(source = "overlay-ON_RESUME")
+                        }
                     }
                     WebMediaPlaybackService.onHostResumed()
                     wv.onResume()
