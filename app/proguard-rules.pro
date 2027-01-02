@@ -86,3 +86,11 @@
 -dontwarn org.schabi.newpipe.extractor.**
 -dontwarn javax.script.**
 -dontwarn org.w3c.dom.**
+
+# NewPipeExtractor / Rhino / Jsoup optional JVM & annotation classes
+-dontwarn jdk.dynalink.**
+-dontwarn org.jspecify.annotations.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.jsoup.**
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.schabi.newpipe.extractor.** { *; }
