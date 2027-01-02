@@ -51,6 +51,16 @@ object WebMediaBridge {
     var isInPipMode: Boolean = false
 
     @Volatile
+    var isEnteringPip: Boolean = false
+
+    @Volatile
+    var debugLogSink: ((String) -> Unit)? = null
+
+    fun logDiag(msg: String) {
+        debugLogSink?.invoke(msg)
+    }
+
+    @Volatile
     var isAudioOnlyBackground: Boolean = false
         set(value) {
             field = value
@@ -84,7 +94,7 @@ object WebMediaBridge {
     val durationMs = MutableStateFlow(0L)
     val positionMs = MutableStateFlow(0L)
 
-    fun shouldKeepWebAlive(): Boolean = isInPipMode || isAudioOnlyBackground
+    fun shouldKeepWebAlive(): Boolean = isEnteringPip || isInPipMode || isAudioOnlyBackground
 
     fun canEnterPip(): Boolean =
         com.xplay.media.config.RemoteConfigManager.activeConfig.browser.enableWebPip &&
@@ -102,7 +112,9 @@ object WebMediaBridge {
         if (!isYouTubeActive) return
         val customPipCss = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.youtubePipCss.trim()
         val quotedCss = org.json.JSONObject.quote(customPipCss)
+        val enteringFlag = isEnteringPip
         val js = "(function(){" +
+            "window.__xplayEnteringPip=$enteringFlag;" +
             "if($enter && $quotedCss){window.__xplayCustomPipCss=$quotedCss;}" +
             "else if(!$enter){window.__xplayCustomPipCss='';}" +
             "if(window.__xplaySetPip){window.__xplaySetPip($enter, $shouldResume);}" +
@@ -176,6 +188,7 @@ object WebMediaBridge {
             isBrowserActive = false
             isYouTubeActive = false
             isInPipMode = false
+            isEnteringPip = false
             isAudioOnlyBackground = false
             wasPlayingBeforePip = false
             userPaused = false
@@ -306,31 +319,33 @@ object WebMediaBridge {
         )
     }
 
-    fun play(context: Context, fromUser: Boolean = true) {
+    fun play(context: Context, fromUser: Boolean = true, reason: String = "play") {
         if (fromUser) {
             userPaused = false
         }
+        logDiag("kt-play reason=$reason fromUser=$fromUser")
         evalVideoJs(
-            "(function(){window.__xplayUserPaused=false;var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();",
+            "(function(){window.__xplayUserPaused=false;window.__xplayMediaActive=true;if(window.__xplayResetKeepAliveBreaker){window.__xplayResetKeepAliveBreaker();}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=document.querySelector('video');if(v){v.play().catch(function(){});}})();",
         )
         isPlaying.value = true
         pushUpdate(context, playing = true)
     }
 
-    fun pause(context: Context, fromUser: Boolean = true) {
+    fun pause(context: Context, fromUser: Boolean = true, reason: String = "pause") {
         if (fromUser) {
             userPaused = true
         }
+        logDiag("kt-pause reason=$reason fromUser=$fromUser inPip=$isInPipMode entering=$isEnteringPip audioOnly=$isAudioOnlyBackground")
         val flag = if (fromUser) "true" else "false"
         evalVideoJs(
-            "(function(){if($flag){window.__xplayUserPaused=true;}var v=document.querySelector('video');if(v){v.pause();}})();",
+            "(function(){if($flag){window.__xplayUserPaused=true;window.__xplayMediaActive=false;}var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){var orig=window.__xplayOrigPause;if(orig){orig.call(v);}else{v.pause();}}})();",
         )
         isPlaying.value = false
         pushUpdate(context, playing = false)
     }
 
-    fun togglePlayPause(context: Context) {
-        if (isPlaying.value) pause(context, fromUser = true) else play(context, fromUser = true)
+    fun togglePlayPause(context: Context, reason: String = "toggle") {
+        if (isPlaying.value) pause(context, fromUser = true, reason = reason) else play(context, fromUser = true, reason = reason)
     }
 
     fun skipPrevious(context: Context) {
@@ -382,7 +397,9 @@ object WebMediaBridge {
     fun requestClose(context: Context) {
         userPaused = true
         isAudioOnlyBackground = false
-        evalVideoJs("(function(){window.__xplayUserPaused=true;window.__xplayKeepAlive=false;var v=document.querySelector('video');if(v){v.pause();}})();")
+        isEnteringPip = false
+        logDiag("kt-close")
+        evalVideoJs("(function(){window.__xplayUserPaused=true;window.__xplayMediaActive=false;window.__xplayKeepAlive=false;window.__xplayEnteringPip=false;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){var orig=window.__xplayOrigPause;if(orig){orig.call(v);}else{v.pause();}}})();")
         isPlaying.value = false
         WebMediaPlaybackService.stop(context)
         onCloseCallback?.invoke()
@@ -422,7 +439,7 @@ class WebMediaPlaybackService : Service() {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
                 WebMediaBridge.isPlaying.value
             ) {
-                WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true)
+                WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true, reason = "ACTION_AUDIO_BECOMING_NOISY")
             }
         }
     }
@@ -445,11 +462,11 @@ class WebMediaPlaybackService : Service() {
             setCallback(
                 object : MediaSessionCompat.Callback() {
                     override fun onPlay() {
-                        WebMediaBridge.play(this@WebMediaPlaybackService, fromUser = true)
+                        WebMediaBridge.play(this@WebMediaPlaybackService, fromUser = true, reason = "MediaSession.onPlay")
                     }
 
                     override fun onPause() {
-                        WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true)
+                        WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true, reason = "MediaSession.onPause")
                     }
 
                     override fun onSkipToPrevious() {
@@ -465,6 +482,7 @@ class WebMediaPlaybackService : Service() {
                     }
 
                     override fun onStop() {
+                        WebMediaBridge.logDiag("MediaSession.onStop")
                         releaseWakeLock()
                         WebMediaBridge.requestClose(this@WebMediaPlaybackService)
                         stopForeground(STOP_FOREGROUND_REMOVE)

@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -252,13 +254,23 @@ class MainActivity : FragmentActivity() {
             val action = intent?.action ?: return
             if (!hasActiveVideoPlayer && com.xplay.media.browser.WebMediaBridge.isBrowserActive) {
                 when (action) {
-                    ACTION_PIP_REWIND -> com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, -10_000L)
-                    ACTION_PIP_PLAY_PAUSE -> {
-                        com.xplay.media.browser.WebMediaBridge.togglePlayPause(this@MainActivity)
-                        updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value)
+                    ACTION_PIP_REWIND -> {
+                        com.xplay.media.browser.WebMediaBridge.logDiag("pip-action=REWIND")
+                        com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, -10_000L)
                     }
-                    ACTION_PIP_FORWARD -> com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, 10_000L)
-                    ACTION_PIP_AUDIO_ONLY -> enterAudioOnlyFromPip()
+                    ACTION_PIP_PLAY_PAUSE -> {
+                        com.xplay.media.browser.WebMediaBridge.logDiag("pip-action=PLAY_PAUSE")
+                        com.xplay.media.browser.WebMediaBridge.togglePlayPause(this@MainActivity, reason = "ACTION_PIP_PLAY_PAUSE")
+                        updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value, force = true)
+                    }
+                    ACTION_PIP_FORWARD -> {
+                        com.xplay.media.browser.WebMediaBridge.logDiag("pip-action=FORWARD")
+                        com.xplay.media.browser.WebMediaBridge.seekRelative(this@MainActivity, 10_000L)
+                    }
+                    ACTION_PIP_AUDIO_ONLY -> {
+                        com.xplay.media.browser.WebMediaBridge.logDiag("pip-action=AUDIO_ONLY")
+                        enterAudioOnlyFromPip()
+                    }
                 }
                 return
             }
@@ -469,7 +481,21 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (com.xplay.media.browser.WebMediaBridge.shouldKeepWebAlive()) {
+            com.xplay.media.browser.WebMediaBridge.logDiag(
+                "MainActivity.onPause keepAlive=true entering=${com.xplay.media.browser.WebMediaBridge.isEnteringPip} inPip=${com.xplay.media.browser.WebMediaBridge.isInPipMode} audioOnly=${com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground}",
+            )
+        }
         com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && com.xplay.media.browser.WebMediaBridge.shouldKeepWebAlive()) {
+            com.xplay.media.browser.WebMediaBridge.logDiag(
+                "MainActivity.onWindowFocusChanged hasFocus=false entering=${com.xplay.media.browser.WebMediaBridge.isEnteringPip} inPip=${com.xplay.media.browser.WebMediaBridge.isInPipMode} audioOnly=${com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground}",
+            )
+        }
     }
 
     override fun onResume() {
@@ -485,9 +511,25 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         val keepWebAlive = com.xplay.media.browser.WebMediaBridge.shouldKeepWebAlive()
+        if (keepWebAlive) {
+            com.xplay.media.browser.WebMediaBridge.logDiag(
+                "MainActivity.onStop keepAlive=true entering=${com.xplay.media.browser.WebMediaBridge.isEnteringPip} inPip=${com.xplay.media.browser.WebMediaBridge.isInPipMode} audioOnly=${com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground}",
+            )
+        }
         if (vaultAutoLockEnabled && !isChangingConfigurations && !hasActiveVideoPlayer && !isInPictureInPictureMode && !keepWebAlive) {
             vaultUnlockModeState.value = VaultUnlockMode.LOCKED
             vaultManager.clearTempDecryptedFiles()
+        }
+    }
+
+    private fun setPipStatusBarHidden(hidden: Boolean) {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (hidden) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
         }
     }
 
@@ -501,8 +543,10 @@ class MainActivity : FragmentActivity() {
             com.xplay.media.browser.WebMediaBridge.canEnterPip() &&
             !isInPictureInPictureMode
         ) {
+            com.xplay.media.browser.WebMediaBridge.isEnteringPip = true
             com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
-            // Inject #xplay-pip-style synchronously BEFORE entering PiP to eliminate cream flash and top crop
+            com.xplay.media.browser.WebMediaBridge.logDiag("onUserLeaveHint -> enterBrowserPipMode")
+            // Inject #xplay-pip-style and __xplayEnteringPip synchronously BEFORE entering PiP
             com.xplay.media.browser.WebMediaBridge.applyPipStyleNow(enter = true, shouldResume = true)
             enterBrowserPipMode()
         }
@@ -516,11 +560,13 @@ class MainActivity : FragmentActivity() {
         if (isInPictureInPictureMode) {
             window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+            setPipStatusBarHidden(true)
             if (!com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip) {
                 com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip =
                     com.xplay.media.browser.WebMediaBridge.isPlaying.value
             }
             com.xplay.media.browser.WebMediaBridge.isInPipMode = true
+            com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
             isInPipModeState.value = true
             if (!hasActiveVideoPlayer) {
                 val shouldResume = com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip &&
@@ -529,8 +575,10 @@ class MainActivity : FragmentActivity() {
                 updateActivityPipParams(16, 9, com.xplay.media.browser.WebMediaBridge.isPlaying.value, force = true)
             }
         } else {
+            com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
             com.xplay.media.browser.WebMediaBridge.isInPipMode = false
             isInPipModeState.value = false
+            setPipStatusBarHidden(false)
             if (com.xplay.media.browser.WebMediaBridge.isAudioOnlyBackground) {
                 // Keep foreground notification & WebView playback alive during PiP -> Audio-Only transition
                 com.xplay.media.browser.WebMediaPlaybackService.onHostPaused(this)
@@ -559,12 +607,20 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun enterBrowserPipMode() {
-        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
-        if (!com.xplay.media.browser.WebMediaBridge.canEnterPip()) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
+            return
+        }
+        if (!com.xplay.media.browser.WebMediaBridge.canEnterPip()) {
+            com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
+            return
+        }
+        com.xplay.media.browser.WebMediaBridge.isEnteringPip = true
         com.xplay.media.browser.WebMediaBridge.wasPlayingBeforePip = true
         runCatching {
             window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+            setPipStatusBarHidden(true)
             val isPlayingNow = com.xplay.media.browser.WebMediaBridge.isPlaying.value
             val params = buildPipParams(
                 width = 16,
@@ -572,7 +628,15 @@ class MainActivity : FragmentActivity() {
                 isPlaying = isPlayingNow,
             )
             lastPipSignature = currentPipSignature(16, 9, isPlayingNow)
-            enterPictureInPictureMode(params)
+            val entered = enterPictureInPictureMode(params)
+            if (!entered) {
+                com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
+                setPipStatusBarHidden(false)
+            }
+        }.onFailure { err ->
+            com.xplay.media.browser.WebMediaBridge.isEnteringPip = false
+            setPipStatusBarHidden(false)
+            com.xplay.media.browser.WebMediaBridge.logDiag("enterBrowserPipMode failed: ${err.message}")
         }
     }
 

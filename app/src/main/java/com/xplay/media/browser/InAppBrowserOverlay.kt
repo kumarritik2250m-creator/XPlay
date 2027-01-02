@@ -97,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -121,10 +122,11 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 private val BrowserBaseColor = Color(0xFF0F0F0F)
-private val BrowserBarColor = Color(0xFF0F0F0F)
-private val BrowserPillColor = Color(0xFF1F2024)
+private val BrowserBarColor = Color(0xFF141416)
+private val BrowserPillColor = Color(0xFF242428)
 private val BrowserMenuColor = Color(0xFF1C1D23)
 private val BrowserAccentRed = Color(0xFFE50914)
+private val BrowserUrlText = Color(0xFFE5E7EB)
 private val BrowserMutedIcon = Color(0xFFB0B3BE)
 
 private const val WEB_LOG_TAG = "XPlayWeb"
@@ -166,6 +168,8 @@ private val AD_BLOCK_URL_SUBSTRINGS = listOf(
     "/pagead/",
     "/api/stats/ads",
     "/ptracking",
+    "/ytcs/",
+    "/adview",
 )
 
 private val META_PASSTHROUGH_HOSTS = listOf(
@@ -203,6 +207,8 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
     window.__xplayPipActive = false;
     window.__xplayAudioOnly = false;
     window.__xplayKeepAlive = false;
+    window.__xplayEnteringPip = false;
+    window.__xplayMediaActive = false;
     window.__xplayUserPaused = false;
     var fns = window.__xplayCleanupFns || [];
     for (var i = 0; i < fns.length; i++) {
@@ -523,25 +529,34 @@ private const val YOUTUBE_BG_PLAY_JS = """
   if (window.__xplayBgPlayInstalled) return;
   window.__xplayBgPlayInstalled = true;
   window.__xplayCleanupFns = window.__xplayCleanupFns || [];
-  window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly);
+  window.__xplayEnteringPip = !!window.__xplayEnteringPip;
+  window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly || window.__xplayEnteringPip);
   window.__xplayAudioOnly = !!window.__xplayAudioOnly;
   window.__xplayUserPaused = !!window.__xplayUserPaused;
+  window.__xplayMediaActive = !!window.__xplayMediaActive;
   window.__xplayKeepAliveTripped = false;
 
-  // Override visibility & lifecycle events ONLY while window.__xplayKeepAlive === true on YouTube /watch
+  // Override visibility, focus & lifecycle events when keep-alive, entering PiP, or active /watch media
   var origHiddenDesc = null;
   var origVisDesc = null;
   var origWkHiddenDesc = null;
   var origWkVisDesc = null;
+  var origHasFocus = null;
+  var origPause = null;
   var resumeTimer = null;
+  var userPauseFallbackTimer = null;
   var autoResumeTimestamps = [];
+  var lastBlockedPauseLogAt = 0;
 
   function isWatchPath() {
     var p = (location.pathname || '').toLowerCase();
     return p === '/watch' || p.indexOf('/watch/') === 0;
   }
   function isKeepAliveWatch() {
-    return !!window.__xplayKeepAlive && isWatchPath();
+    return !!(window.__xplayKeepAlive || window.__xplayEnteringPip) && isWatchPath();
+  }
+  function isShieldActive() {
+    return !!(window.__xplayKeepAlive || window.__xplayEnteringPip || (isWatchPath() && window.__xplayMediaActive && !window.__xplayUserPaused));
   }
   function clearResumeTimer() {
     if (resumeTimer) {
@@ -556,8 +571,21 @@ private const val YOUTUBE_BG_PLAY_JS = """
   }
   window.__xplayResetKeepAliveBreaker = resetBreaker;
 
+  function resumeMedia(v) {
+    try {
+      var mp = document.getElementById('movie_player');
+      if (mp && typeof mp.playVideo === 'function') {
+        try { mp.playVideo(); } catch (e) {}
+      }
+      if (v && v.paused && !v.ended && v.readyState >= 2 && typeof v.play === 'function') {
+        var pr = v.play();
+        if (pr && typeof pr.catch === 'function') { pr.catch(function() {}); }
+      }
+    } catch (e) {}
+  }
+
   window.__xplaySyncKeepAlive = function(shouldResume) {
-    window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly);
+    window.__xplayKeepAlive = !!(window.__xplayInPip || window.__xplayAudioOnly || window.__xplayEnteringPip);
     if (!window.__xplayKeepAlive) {
       resetBreaker();
       return;
@@ -570,7 +598,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
         try {
           var v = document.querySelector('video');
           if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && v && v.paused && !v.ended && v.readyState >= 2) {
-            v.play().catch(function() {});
+            resumeMedia(v);
           }
         } catch (e) {}
       }, 150);
@@ -591,44 +619,51 @@ private const val YOUTUBE_BG_PLAY_JS = """
 
     Object.defineProperty(document, 'hidden', {
       get: function() {
-        if (isKeepAliveWatch()) return false;
+        if (isShieldActive()) return false;
         return origHiddenDesc && origHiddenDesc.get ? origHiddenDesc.get.call(document) : false;
       },
       configurable: true
     });
     Object.defineProperty(document, 'visibilityState', {
       get: function() {
-        if (isKeepAliveWatch()) return 'visible';
+        if (isShieldActive()) return 'visible';
         return origVisDesc && origVisDesc.get ? origVisDesc.get.call(document) : 'visible';
       },
       configurable: true
     });
     Object.defineProperty(document, 'webkitHidden', {
       get: function() {
-        if (isKeepAliveWatch()) return false;
+        if (isShieldActive()) return false;
         return origWkHiddenDesc && origWkHiddenDesc.get ? origWkHiddenDesc.get.call(document) : false;
       },
       configurable: true
     });
     Object.defineProperty(document, 'webkitVisibilityState', {
       get: function() {
-        if (isKeepAliveWatch()) return 'visible';
+        if (isShieldActive()) return 'visible';
         return origWkVisDesc && origWkVisDesc.get ? origWkVisDesc.get.call(document) : 'visible';
       },
       configurable: true
     });
+    if (typeof document.hasFocus === 'function') {
+      origHasFocus = document.hasFocus;
+      document.hasFocus = function() {
+        if (isShieldActive()) return true;
+        return origHasFocus.call(document);
+      };
+    }
   } catch (e) {}
 
-  var blockInKeepAlive = function(e) {
-    if (isKeepAliveWatch()) {
+  var blockLifecycleEvent = function(e) {
+    if (isShieldActive()) {
       e.stopImmediatePropagation();
     }
   };
-  document.addEventListener('visibilitychange', blockInKeepAlive, true);
-  document.addEventListener('webkitvisibilitychange', blockInKeepAlive, true);
-  document.addEventListener('pagehide', blockInKeepAlive, true);
-  window.addEventListener('pagehide', blockInKeepAlive, true);
-  window.addEventListener('blur', blockInKeepAlive, true);
+  var shieldedEvents = ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'blur', 'freeze'];
+  for (var si = 0; si < shieldedEvents.length; si++) {
+    document.addEventListener(shieldedEvents[si], blockLifecycleEvent, true);
+    window.addEventListener(shieldedEvents[si], blockLifecycleEvent, true);
+  }
 
   function readTitle() {
     var selectors = [
@@ -689,7 +724,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
       if (!window.__xplayBgPlayInstalled || !window.XPlayBridge || !window.XPlayBridge.onVideoStateLog) return;
       var now = Date.now();
       var prev = lastVideoLogTs[eventName] || 0;
-      var forceLog = eventName === 'error' || eventName === 'breaker' || (isKeepAliveWatch() && (eventName === 'pause' || eventName === 'play'));
+      var forceLog = eventName === 'error' || eventName === 'breaker' || eventName === 'js-pause-blocked' || eventName === 'native-pause' || (isKeepAliveWatch() && (eventName === 'pause' || eventName === 'play'));
       if (!forceLog && now - prev < 1000) return;
       lastVideoLogTs[eventName] = now;
       var player = document.querySelector('#movie_player, .html5-video-player');
@@ -701,6 +736,8 @@ private const val YOUTUBE_BG_PLAY_JS = """
         ' rs=' + (v ? v.readyState : -1) +
         ' ad=' + adShowing +
         ' userPaused=' + !!window.__xplayUserPaused +
+        ' mediaActive=' + !!window.__xplayMediaActive +
+        ' enteringPip=' + !!window.__xplayEnteringPip +
         ' inPip=' + !!window.__xplayInPip +
         ' audioOnly=' + !!window.__xplayAudioOnly +
         errCode +
@@ -708,6 +745,84 @@ private const val YOUTUBE_BG_PLAY_JS = """
       window.XPlayBridge.onVideoStateLog(eventName, detail);
     } catch (e) {}
   }
+
+  // Idempotently wrap HTMLMediaElement.prototype.pause (YouTube-only) to block non-user JS heartbeat pauses during PiP/Audio-Only
+  try {
+    if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.pause === 'function') {
+      origPause = window.__xplayOrigPause || HTMLMediaElement.prototype.pause;
+      window.__xplayOrigPause = origPause;
+      if (!window.__xplayPauseWrapped) {
+        window.__xplayPauseWrapped = true;
+        HTMLMediaElement.prototype.pause = function() {
+          if ((window.__xplayKeepAlive || window.__xplayEnteringPip) &&
+              !window.__xplayUserPaused &&
+              !this.ended &&
+              this.readyState >= 2 &&
+              isWatchPath()) {
+            var now = Date.now();
+            if (now - lastBlockedPauseLogAt >= 2000) {
+              lastBlockedPauseLogAt = now;
+              var frame = '';
+              try {
+                var lines = String(new Error('pause').stack || '').split('\n');
+                for (var li = 1; li < lines.length; li++) {
+                  var cleaned = lines[li].trim();
+                  if (cleaned && cleaned.indexOf('__xplay') === -1) {
+                    frame = cleaned.slice(0, 120);
+                    break;
+                  }
+                }
+              } catch (e) {}
+              logVideoState('js-pause-blocked', this, frame);
+            }
+            return;
+          }
+          return origPause.apply(this, arguments);
+        };
+      }
+    }
+  } catch (e) {}
+
+  // Detect real trusted user clicks on YouTube play/pause controls
+  function onUserControlClick(e) {
+    try {
+      if (!e || !e.isTrusted || !e.target || typeof e.target.closest !== 'function') return;
+      var btn = e.target.closest('.ytp-play-button, .player-control-play-pause-icon, button[aria-label*="Pause" i], button[aria-label*="Play" i]');
+      if (!btn) return;
+      var inPlayer = btn.closest('#movie_player, .html5-video-player, #player-container-id, .player-controls-middle');
+      if (!inPlayer) return;
+      var label = (btn.getAttribute('aria-label') || '').toLowerCase();
+      var v = document.querySelector('video');
+      var isPauseTap = label.indexOf('pause') !== -1 || (label.indexOf('play') === -1 && !!(v && !v.paused));
+      if (isPauseTap) {
+        window.__xplayUserPaused = true;
+        window.__xplayMediaActive = false;
+        clearResumeTimer();
+        if (userPauseFallbackTimer) clearTimeout(userPauseFallbackTimer);
+        userPauseFallbackTimer = setTimeout(function() {
+          userPauseFallbackTimer = null;
+          try {
+            if (!window.__xplayUserPaused) return;
+            var vid = document.querySelector('video');
+            if (vid && !vid.paused && !vid.ended) {
+              var mp = document.getElementById('movie_player');
+              if (mp && typeof mp.pauseVideo === 'function') {
+                try { mp.pauseVideo(); } catch (err) {}
+              }
+              if (window.__xplayOrigPause) {
+                window.__xplayOrigPause.call(vid);
+              }
+            }
+          } catch (err) {}
+        }, 80);
+      } else {
+        window.__xplayUserPaused = false;
+        if (isWatchPath()) window.__xplayMediaActive = true;
+        resetBreaker();
+      }
+    } catch (err) {}
+  }
+  document.addEventListener('click', onUserControlClick, true);
 
   function hookVideo(v) {
     if (!v || v.__xplayHooked) return;
@@ -719,12 +834,15 @@ private const val YOUTUBE_BG_PLAY_JS = """
     });
     v.addEventListener('playing', function() {
       clearResumeTimer();
+      if (isWatchPath()) {
+        window.__xplayMediaActive = true;
+      }
       logVideoState('playing', v);
       pushMeta(v, true);
     });
     v.addEventListener('pause', function() {
-      logVideoState('pause', v);
       if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && !v.ended && v.readyState >= 2) {
+        logVideoState('native-pause', v);
         var now = Date.now();
         autoResumeTimestamps = autoResumeTimestamps.filter(function(ts) { return now - ts < 3000; });
         if (autoResumeTimestamps.length >= 3) {
@@ -739,17 +857,23 @@ private const val YOUTUBE_BG_PLAY_JS = """
           resumeTimer = setTimeout(function() {
             resumeTimer = null;
             if (isKeepAliveWatch() && !window.__xplayUserPaused && !window.__xplayKeepAliveTripped && v.paused && !v.ended && v.readyState >= 2) {
-              v.play().catch(function() {});
+              resumeMedia(v);
             }
           }, 150);
         }
+      } else {
+        logVideoState('pause', v);
       }
       pushMeta(v, true);
     });
     v.addEventListener('waiting', function() { logVideoState('waiting', v); });
     v.addEventListener('stalled', function() { logVideoState('stalled', v); });
     v.addEventListener('error', function() { logVideoState('error', v); });
-    v.addEventListener('ended', function() { clearResumeTimer(); pushMeta(v, true); });
+    v.addEventListener('ended', function() {
+      window.__xplayMediaActive = false;
+      clearResumeTimer();
+      pushMeta(v, true);
+    });
     v.addEventListener('seeked', function() { pushMeta(v, true); });
     v.addEventListener('loadedmetadata', function() { pushMeta(v, true); });
     v.addEventListener('durationchange', function() { pushMeta(v, true); });
@@ -767,16 +891,33 @@ private const val YOUTUBE_BG_PLAY_JS = """
 
   window.__xplayCleanupFns.push(function() {
     clearInterval(scanInterval);
+    if (userPauseFallbackTimer) { clearTimeout(userPauseFallbackTimer); userPauseFallbackTimer = null; }
     resetBreaker();
-    document.removeEventListener('visibilitychange', blockInKeepAlive, true);
-    document.removeEventListener('webkitvisibilitychange', blockInKeepAlive, true);
-    document.removeEventListener('pagehide', blockInKeepAlive, true);
-    window.removeEventListener('pagehide', blockInKeepAlive, true);
-    window.removeEventListener('blur', blockInKeepAlive, true);
+    for (var ci = 0; ci < shieldedEvents.length; ci++) {
+      document.removeEventListener(shieldedEvents[ci], blockLifecycleEvent, true);
+      window.removeEventListener(shieldedEvents[ci], blockLifecycleEvent, true);
+    }
+    document.removeEventListener('click', onUserControlClick, true);
+    try {
+      if (window.__xplayOrigPause && typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype) {
+        HTMLMediaElement.prototype.pause = window.__xplayOrigPause;
+      }
+    } catch (e) {}
+    window.__xplayPauseWrapped = false;
+    try { delete window.__xplayOrigPause; } catch (e) { window.__xplayOrigPause = null; }
+    try {
+      if (origHasFocus) {
+        document.hasFocus = origHasFocus;
+      } else {
+        delete document.hasFocus;
+      }
+    } catch (e) {}
     try { delete document.hidden; } catch (e) {}
     try { delete document.visibilityState; } catch (e) {}
     try { delete document.webkitHidden; } catch (e) {}
     try { delete document.webkitVisibilityState; } catch (e) {}
+    window.__xplayMediaActive = false;
+    window.__xplayEnteringPip = false;
   });
 })();
 """
@@ -1004,7 +1145,7 @@ private class XPlayWebView(context: Context) : WebView(context) {
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
-        if ((keepPlayingInBackground || WebMediaBridge.isInPipMode || WebMediaBridge.isAudioOnlyBackground) &&
+        if ((keepPlayingInBackground || WebMediaBridge.shouldKeepWebAlive()) &&
             visibility != View.VISIBLE
         ) {
             super.onWindowVisibilityChanged(View.VISIBLE)
@@ -1014,7 +1155,7 @@ private class XPlayWebView(context: Context) : WebView(context) {
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
-        if ((keepPlayingInBackground || WebMediaBridge.isInPipMode || WebMediaBridge.isAudioOnlyBackground) &&
+        if ((keepPlayingInBackground || WebMediaBridge.shouldKeepWebAlive()) &&
             visibility != View.VISIBLE
         ) {
             super.onVisibilityChanged(changedView, View.VISIBLE)
@@ -1285,12 +1426,17 @@ internal fun InAppBrowserOverlay(
     }
 
     // Hold solid black window background while browser overlay is mounted (restore on close),
-    // and clean up WebView and background service when browser overlay closes.
+    // wire WebMediaBridge diagnostic logs, and clean up WebView and background service on close.
     DisposableEffect(Unit) {
+        val logSink: (String) -> Unit = { msg -> XPlayWebDebugLog.log(msg) }
+        WebMediaBridge.debugLogSink = logSink
         val hostWindow = (context as? Activity)?.window
         val prevWindowBg = hostWindow?.decorView?.background
         hostWindow?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         onDispose {
+            if (WebMediaBridge.debugLogSink === logSink) {
+                WebMediaBridge.debugLogSink = null
+            }
             if (!WebMediaBridge.isInPipMode && hostWindow != null) {
                 runCatching { hostWindow.setBackgroundDrawable(prevWindowBg) }
             }
@@ -1316,354 +1462,358 @@ internal fun InAppBrowserOverlay(
         }
     }
 
-    // Single stable solid-black root Box: WebView stays mounted in one node with 0.dp insets in PiP.
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .then(
-                if (isInPipMode) {
-                    Modifier
-                } else {
-                    Modifier
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                },
-            ),
-    ) {
-        Box(
+    val browserToolbar: @Composable () -> Unit = {
+        // Modern Single-Row Material 3 Dark Pill Toolbar (#141416 container, #242428 URL pill)
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
+                .fillMaxWidth()
+                .background(BrowserBarColor)
+                .statusBarsPadding(),
         ) {
-            if (!isInPipMode && customVideoView == null) {
-                // Modern Single-Row Material 3 Dark Pill Toolbar (#0F0F0F)
-                Box(
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+            ) {
+                Row(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .background(BrowserBarColor),
+                        .fillMaxSize()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    IconButton(onClick = { handleBackOrClose() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    // Center URL Pill Capsule (#242428, CircleShape, 38.dp height)
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 4.dp),
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(BrowserPillColor)
+                            .padding(start = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        IconButton(onClick = { handleBackOrClose() }) {
+                        if (isHttpsUrl(currentUrl)) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = PrimaryWhite,
-                                modifier = Modifier.size(22.dp),
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Secure HTTPS",
+                                tint = BrowserMutedIcon,
+                                modifier = Modifier.size(14.dp),
                             )
                         }
-
-                        // Center URL Pill Capsule (#1F2024, CircleShape, 38.dp height)
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(BrowserPillColor)
-                                .padding(start = 12.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            if (isHttpsUrl(currentUrl)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "Secure HTTPS",
-                                    tint = BrowserMutedIcon,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                            Text(
-                                text = displayHost(currentUrl),
-                                color = PrimaryWhite,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontFamily = appFont,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = {
-                                    if (isLoading) webViewRef?.stopLoading() else webViewRef?.reload()
-                                },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                                    contentDescription = if (isLoading) "Stop loading" else "Reload page",
-                                    tint = BrowserMutedIcon,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        Box {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                modifier = Modifier.width(38.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Browser options",
-                                    tint = PrimaryWhite,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                                modifier = Modifier.background(BrowserMenuColor),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Open in Browser",
-                                            color = PrimaryWhite,
-                                            fontFamily = appFont,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                            contentDescription = "Open in Browser",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                },
-                                            )
-                                        }
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Copy Link",
-                                            color = PrimaryWhite,
-                                            fontFamily = appFont,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = "Copy Link",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
-                                        clipboard.setText(AnnotatedString(target))
-                                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Share",
-                                            color = PrimaryWhite,
-                                            fontFamily = appFont,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Share,
-                                            contentDescription = "Share link",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
-                                        runCatching {
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, target)
-                                            }
-                                            context.startActivity(Intent.createChooser(shareIntent, "Share link"))
-                                        }
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Clear Browser Cache & Cookies",
-                                            color = PrimaryWhite,
-                                            fontFamily = appFont,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteSweep,
-                                            contentDescription = "Clear browser cache and cookies",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val targetWv = webViewRef
-                                        val reloadUrl = targetWv?.url?.takeIf { it.isNotBlank() } ?: currentUrl
-                                        XPlayWebDebugLog.log("deepClear start url=$reloadUrl")
-                                        runCatching { WebStorage.getInstance().deleteAllData() }
-                                        runCatching {
-                                            targetWv?.clearCache(true)
-                                            targetWv?.clearHistory()
-                                            targetWv?.clearFormData()
-                                        }
-                                        // One-time Service Worker unregister on the currently open host
-                                        targetWv?.post {
-                                            runCatching {
-                                                targetWv.evaluateJavascript(
-                                                    "(function(){try{if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}}catch(e){}})();",
-                                                    null,
-                                                )
-                                            }
-                                        }
-                                        handledIntentFallbacks.clear()
-                                        val cm = CookieManager.getInstance()
-                                        cm.removeAllCookies {
-                                            runCatching { cm.flush() }
-                                            targetWv?.post {
-                                                isPageCommitted = false
-                                                targetWv.loadUrl(reloadUrl)
-                                            }
-                                        }
-                                        runCatching { cm.flush() }
-                                        Toast.makeText(
-                                            context,
-                                            "Browser cache, cookies & storage cleared",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    },
-                                )
-                                if (isCurrentYouTube) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Background Audio",
-                                                color = PrimaryWhite,
-                                                fontFamily = appFont,
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Headphones,
-                                                contentDescription = "Play in background audio mode",
-                                                tint = TextSecondary,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            XPlayWebDebugLog.log("Background Audio selected from menu")
-                                            WebMediaBridge.enterAudioOnlyBackground(appContext)
-                                            runCatching { (context as? Activity)?.moveTaskToBack(true) }
-                                        },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Copy Debug Log",
-                                            color = PrimaryWhite,
-                                            fontFamily = appFont,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.BugReport,
-                                            contentDescription = "Copy browser debug log",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val targetWv = webViewRef
-                                        val baseLog = XPlayWebDebugLog.dump()
-                                        if (targetWv == null) {
-                                            clipboard.setText(AnnotatedString("$baseLog\nDOM=no-webview"))
-                                            Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            val nativeInfo = "native={w=${targetWv.width},h=${targetWv.height},vis=${targetWv.visibility},alpha=${targetWv.alpha},contentH=${targetWv.contentHeight}}"
-                                            val copied = AtomicBoolean(false)
-                                            fun finishCopy(domJson: String) {
-                                                if (copied.compareAndSet(false, true)) {
-                                                    clipboard.setText(AnnotatedString("$baseLog\nDOM=$domJson $nativeInfo"))
-                                                    Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                            scope.launch {
-                                                delay(500L)
-                                                finishCopy("timeout")
-                                            }
-                                            val probeJs = "(function(){try{var b=document.body,d=document.documentElement;var el=b||d;return JSON.stringify({url:location.href,readyState:document.readyState,w:window.innerWidth,h:window.innerHeight,scrollH:d?d.scrollHeight:-1,bg:el?getComputedStyle(el).backgroundColor:'',htmlLen:d&&d.outerHTML?d.outerHTML.length:-1,textLen:b&&b.innerText?b.innerText.trim().length:-1,bodyChildren:b&&b.children?b.children.length:-1,cookieLen:document.cookie?document.cookie.length:0,swCount:-1});}catch(e){return 'err:'+e;}})();"
-                                            runCatching {
-                                                targetWv.evaluateJavascript(probeJs) { result ->
-                                                    finishCopy(result ?: "null")
-                                                }
-                                            }.onFailure { err ->
-                                                finishCopy("evalError:${err.message}")
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        }
-
+                        Text(
+                            text = displayHost(currentUrl),
+                            color = BrowserUrlText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = appFont,
+                            modifier = Modifier.weight(1f),
+                        )
                         IconButton(
-                            onClick = onDismiss,
+                            onClick = {
+                                if (isLoading) webViewRef?.stopLoading() else webViewRef?.reload()
+                            },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                contentDescription = if (isLoading) "Stop loading" else "Reload page",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
                             modifier = Modifier.width(38.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close browser",
-                                tint = PrimaryWhite,
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Browser options",
+                                tint = Color.White,
                                 modifier = Modifier.size(21.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            modifier = Modifier.background(BrowserMenuColor),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Open in Browser",
+                                        color = PrimaryWhite,
+                                        fontFamily = appFont,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open in Browser",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Copy Link",
+                                        color = PrimaryWhite,
+                                        fontFamily = appFont,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy Link",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                    clipboard.setText(AnnotatedString(target))
+                                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Share",
+                                        color = PrimaryWhite,
+                                        fontFamily = appFont,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share link",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val target = webViewRef?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                    runCatching {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, target)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Clear Browser Cache & Cookies",
+                                        color = PrimaryWhite,
+                                        fontFamily = appFont,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteSweep,
+                                        contentDescription = "Clear browser cache and cookies",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val targetWv = webViewRef
+                                    val reloadUrl = targetWv?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                                    XPlayWebDebugLog.log("deepClear start url=$reloadUrl")
+                                    runCatching { WebStorage.getInstance().deleteAllData() }
+                                    runCatching {
+                                        targetWv?.clearCache(true)
+                                        targetWv?.clearHistory()
+                                        targetWv?.clearFormData()
+                                    }
+                                    // One-time Service Worker unregister on the currently open host
+                                    targetWv?.post {
+                                        runCatching {
+                                            targetWv.evaluateJavascript(
+                                                "(function(){try{if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}}catch(e){}})();",
+                                                null,
+                                            )
+                                        }
+                                    }
+                                    handledIntentFallbacks.clear()
+                                    val cm = CookieManager.getInstance()
+                                    cm.removeAllCookies {
+                                        runCatching { cm.flush() }
+                                        targetWv?.post {
+                                            isPageCommitted = false
+                                            targetWv.loadUrl(reloadUrl)
+                                        }
+                                    }
+                                    runCatching { cm.flush() }
+                                    Toast.makeText(
+                                        context,
+                                        "Browser cache, cookies & storage cleared",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
+                            if (isCurrentYouTube) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Background Audio",
+                                            color = PrimaryWhite,
+                                            fontFamily = appFont,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Headphones,
+                                            contentDescription = "Play in background audio mode",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        XPlayWebDebugLog.log("Background Audio selected from menu")
+                                        WebMediaBridge.enterAudioOnlyBackground(appContext)
+                                        runCatching { (context as? Activity)?.moveTaskToBack(true) }
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Copy Debug Log",
+                                        color = PrimaryWhite,
+                                        fontFamily = appFont,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BugReport,
+                                        contentDescription = "Copy browser debug log",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val targetWv = webViewRef
+                                    val baseLog = XPlayWebDebugLog.dump()
+                                    if (targetWv == null) {
+                                        clipboard.setText(AnnotatedString("$baseLog\nDOM=no-webview"))
+                                        Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val nativeInfo = "native={w=${targetWv.width},h=${targetWv.height},vis=${targetWv.visibility},alpha=${targetWv.alpha},contentH=${targetWv.contentHeight}}"
+                                        val copied = AtomicBoolean(false)
+                                        fun finishCopy(domJson: String) {
+                                            if (copied.compareAndSet(false, true)) {
+                                                clipboard.setText(AnnotatedString("$baseLog\nDOM=$domJson $nativeInfo"))
+                                                Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        scope.launch {
+                                            delay(500L)
+                                            finishCopy("timeout")
+                                        }
+                                        val probeJs = "(function(){try{var b=document.body,d=document.documentElement;var el=b||d;return JSON.stringify({url:location.href,readyState:document.readyState,w:window.innerWidth,h:window.innerHeight,scrollH:d?d.scrollHeight:-1,bg:el?getComputedStyle(el).backgroundColor:'',htmlLen:d&&d.outerHTML?d.outerHTML.length:-1,textLen:b&&b.innerText?b.innerText.trim().length:-1,bodyChildren:b&&b.children?b.children.length:-1,cookieLen:document.cookie?document.cookie.length:0,swCount:-1});}catch(e){return 'err:'+e;}})();"
+                                        runCatching {
+                                            targetWv.evaluateJavascript(probeJs) { result ->
+                                                finishCopy(result ?: "null")
+                                            }
+                                        }.onFailure { err ->
+                                            finishCopy("evalError:${err.message}")
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
 
-                    // Razor-thin 2.dp XPlay red loading bar flush along bottom edge of toolbar
-                    if (isLoading) {
-                        LinearProgressIndicator(
-                            progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
-                            color = BrowserAccentRed,
-                            trackColor = Color.Transparent,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(2.dp),
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.width(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close browser",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }
-            }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .padding(top = if (isInPipMode || customVideoView != null) 0.dp else 54.dp),
-            ) {
-                key(activeInitialUrl, webViewGeneration) {
+                // Razor-thin 2.dp XPlay red loading bar flush along bottom edge of toolbar
+                if (isLoading) {
+                    LinearProgressIndicator(
+                        progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
+                        color = BrowserAccentRed,
+                        trackColor = Color.Transparent,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(2.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    // Single stable solid-black root Box:
+    // Child 1 (zIndex 0f): single stable WebView slot (no opaque background above toolbar).
+    // Child 2 (zIndex 10f): visible M3 dark top toolbar (#141416), hidden in PiP / fullscreen video.
+    // Child 3 (zIndex 11f): floating Download pill, hidden in PiP / fullscreen video.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        // Child 1: bottom layer WebView container (0.dp insets in PiP, cleared below 56.dp toolbar otherwise)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(0f)
+                .then(
+                    if (isInPipMode || customVideoView != null) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(top = 56.dp)
+                    },
+                ),
+        ) {
+            key(activeInitialUrl, webViewGeneration) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
@@ -2107,13 +2257,26 @@ internal fun InAppBrowserOverlay(
                     )
                 }
             }
+
+        // Child 2: top browser toolbar (always rendered above WebView, hidden in PiP / fullscreen video)
+        if (!isInPipMode && customVideoView == null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(10f)
+                    .fillMaxWidth(),
+            ) {
+                browserToolbar()
+            }
         }
 
-        // Compact floating red Download pill (ONLY on playable video/post pages, tightened to minimize overlap)
+        // Child 3: compact floating red Download pill (ONLY on playable video/post pages, hidden in PiP)
         if (!isInPipMode && customVideoView == null && isDownloadable && downloadPillAlpha > 0.01f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .zIndex(11f)
+                    .navigationBarsPadding()
                     .padding(end = 12.dp, bottom = 68.dp)
                     .graphicsLayer {
                         alpha = downloadPillAlpha
