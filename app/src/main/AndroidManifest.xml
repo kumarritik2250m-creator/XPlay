@@ -97,7 +97,7 @@
         <!-- Hybrid Native YouTube Media3 ExoPlayer Service (PiP & Background Audio) -->
         <service
             android:name=".hybrid.NativePlayerService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />

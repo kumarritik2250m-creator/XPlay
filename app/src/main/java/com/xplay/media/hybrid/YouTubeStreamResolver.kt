@@ -76,20 +76,30 @@ object YouTubeStreamResolver {
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    private val initLock = Any()
     private val initialized = AtomicBoolean(false)
     private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{6,15}$""")
 
     private val STANDARD_HEIGHTS = listOf(1080, 720, 480, 360)
 
-    private fun ensureInitialized() {
-        if (initialized.compareAndSet(false, true)) {
-            runCatching {
-                NewPipe.init(HttpUrlConnectionDownloader, Localization.DEFAULT)
+    private fun ensureInitialized(): Boolean {
+        if (initialized.get()) return true
+        synchronized(initLock) {
+            if (initialized.get()) return true
+            return try {
+                val existing = runCatching { NewPipe.getDownloader() }.getOrNull()
+                if (existing == null) {
+                    NewPipe.init(HttpUrlConnectionDownloader, Localization.DEFAULT)
+                }
+                initialized.set(true)
                 XPlayWebDebugLog.log("hybrid: NewPipeExtractor initialized")
-            }.onFailure { err ->
+                true
+            } catch (err: Throwable) {
                 initialized.set(false)
-                XPlayWebDebugLog.log("hybrid: NewPipe init failed: ${err.message}")
+                val frame = err.stackTrace.firstOrNull()?.toString().orEmpty()
+                XPlayWebDebugLog.log("hybrid: NewPipe init FAIL ${err::class.java.simpleName}: ${err.message} @ $frame")
                 Log.e(TAG, "NewPipe init failed", err)
+                false
             }
         }
     }
@@ -135,7 +145,9 @@ object YouTubeStreamResolver {
         val watchUrl = canonicalWatchUrl(videoId)
 
         XPlayWebDebugLog.log("hybrid: resolve start id=$videoId hints=${clientHints.ifBlank { "-" }}")
-        ensureInitialized()
+        if (!ensureInitialized()) {
+            return@withContext Result.failure(IllegalStateException("NewPipeExtractor failed to initialize"))
+        }
 
         try {
             val resolved = withTimeout(RESOLVE_TIMEOUT_MS) {
@@ -147,9 +159,10 @@ object YouTubeStreamResolver {
             )
             Result.success(resolved)
         } catch (err: Throwable) {
-            val msg = err.message ?: err::class.java.simpleName
-            XPlayWebDebugLog.log("hybrid: resolve FAIL id=$videoId err=${msg.take(140)}")
-            Log.w(TAG, "Native stream resolution failed for $videoId", err)
+            val topFrame = err.stackTrace.firstOrNull()?.let { " @ ${it.fileName}:${it.lineNumber}" }.orEmpty()
+            val msg = "${err::class.java.simpleName}: ${err.message ?: "error"}$topFrame"
+            XPlayWebDebugLog.log("hybrid: resolve FAIL id=$videoId err=${msg.take(180)}")
+            Log.w(TAG, "Native stream resolution failed for $videoId: $msg", err)
             Result.failure(err)
         }
     }

@@ -1869,15 +1869,16 @@ internal fun InAppBrowserOverlay(
                                     showOverflowMenu = false
                                     val targetWv = webViewRef
                                     val baseLog = XPlayWebDebugLog.dump()
+                                    val lastCrash = com.xplay.media.crash.LastCrashRecorder.readLastCrash(appContext)
                                     if (targetWv == null) {
-                                        clipboard.setText(AnnotatedString("$baseLog\nDOM=no-webview"))
+                                        clipboard.setText(AnnotatedString("$baseLog\nDOM=no-webview\nLAST_CRASH=$lastCrash"))
                                         Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
                                     } else {
                                         val nativeInfo = "native={w=${targetWv.width},h=${targetWv.height},vis=${targetWv.visibility},alpha=${targetWv.alpha},contentH=${targetWv.contentHeight}}"
                                         val copied = AtomicBoolean(false)
                                         fun finishCopy(domJson: String) {
                                             if (copied.compareAndSet(false, true)) {
-                                                clipboard.setText(AnnotatedString("$baseLog\nDOM=$domJson $nativeInfo"))
+                                                clipboard.setText(AnnotatedString("$baseLog\nDOM=$domJson $nativeInfo\nLAST_CRASH=$lastCrash"))
                                                 Toast.makeText(context, "Debug log copied", Toast.LENGTH_SHORT).show()
                                             }
                                         }

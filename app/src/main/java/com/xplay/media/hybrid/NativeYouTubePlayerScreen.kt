@@ -244,8 +244,8 @@ internal fun NativeYouTubePlayerScreen(
             .background(Color.Black)
             .onSizeChanged { containerSize = it },
     ) {
-        // Stable ExoPlayer surface (zero controls, zero padding in PiP)
-        val activePlayer = NativePlayerBridge.player
+        // Stable ExoPlayer surface (collect playerFlow reactively so PlayerView binds as soon as service attaches)
+        val activePlayer by NativePlayerBridge.playerFlow.collectAsStateWithLifecycle()
         if (activePlayer != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),

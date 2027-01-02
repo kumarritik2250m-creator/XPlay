@@ -672,8 +672,11 @@ class MainActivity : FragmentActivity() {
             if (!entered) {
                 setPipStatusBarHidden(false)
             }
-        }.onFailure {
+        }.onFailure { err ->
             setPipStatusBarHidden(false)
+            com.xplay.media.browser.XPlayWebDebugLog.log(
+                "hybrid: enterNativeHybridPip FAIL ${err::class.java.simpleName}: ${err.message}",
+            )
         }
     }
 

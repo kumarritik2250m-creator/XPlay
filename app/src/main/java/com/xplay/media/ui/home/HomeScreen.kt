@@ -1765,6 +1765,9 @@ internal fun HomeSearchOverlay(
                     null
                 },
                 onLeftYouTubeWatch = {
+                    if (isInPipMode || com.xplay.media.hybrid.NativePlayerBridge.isInPipMode.value) {
+                        return@InAppBrowserOverlay
+                    }
                     if (nativeIsActive && !nativeIsMinimized && !nativeIsAudioOnly && !nativeIsFullscreen) {
                         com.xplay.media.hybrid.NativePlayerBridge.minimizeToMiniplayer()
                     } else if (nativeIsResolving) {

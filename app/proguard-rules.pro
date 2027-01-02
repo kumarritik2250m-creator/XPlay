@@ -94,3 +94,11 @@
 -dontwarn org.jsoup.**
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.schabi.newpipe.extractor.** { *; }
+
+# Guard full Media3, NewPipe, Gson & org.json packages against R8 reflection stripping
+-keep class androidx.media3.** { *; }
+-keep class org.schabi.newpipe.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class org.json.** { *; }
+-dontwarn com.google.gson.**
+-dontwarn org.json.**

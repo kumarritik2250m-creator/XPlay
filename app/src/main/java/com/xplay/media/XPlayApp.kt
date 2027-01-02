@@ -52,6 +52,8 @@ class XPlayApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // Record fatal crashes synchronously before chaining to Android's default handler.
+        com.xplay.media.crash.LastCrashRecorder.install(this)
         // Fetch offline-first remote config once on startup off the main thread.
         remoteConfigManager.refreshOnceAsync()
         // Initialize bundled yt-dlp + FFmpeg binaries safely off the main thread.
