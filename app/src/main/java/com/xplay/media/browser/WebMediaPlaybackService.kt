@@ -68,6 +68,15 @@ object WebMediaBridge {
         }
 
     @Volatile
+    var enteringAudioOnlyTransition: Boolean = false
+        private set
+
+    @Volatile
+    private var enteringAudioOnlyAtMs: Long = 0L
+
+    private const val AUDIO_ONLY_TRANSITION_GRACE_MS = 1200L
+
+    @Volatile
     var wasPlayingBeforePip: Boolean = false
 
     @Volatile
@@ -110,7 +119,12 @@ object WebMediaBridge {
     fun syncInPipFlag(inPip: Boolean) {
         val wv = webViewRef?.get() ?: return
         if (!isYouTubeActive) return
-        val js = "window.__xplayInPip=$inPip;"
+        val keepAudioOnly = if (!inPip && isAudioOnlyBackground) "window.__xplayAudioOnly=true;" else ""
+        val js = "(function(){${keepAudioOnly}window.__xplayInPip=$inPip;})();"
+        evalNow(wv, js)
+    }
+
+    private fun evalNow(wv: WebView, js: String) {
         val runEval = Runnable {
             runCatching { wv.evaluateJavascript(js, null) }
         }
@@ -132,14 +146,7 @@ object WebMediaBridge {
             "else if(!$enter){window.__xplayCustomPipCss='';}" +
             "if(window.__xplaySetPip){window.__xplaySetPip($enter);}" +
             "})();"
-        val runEval = Runnable {
-            runCatching { wv.evaluateJavascript(js, null) }
-        }
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            runEval.run()
-        } else {
-            wv.post(runEval)
-        }
+        evalNow(wv, js)
     }
 
     fun captureSourceRectHint(): android.graphics.Rect? {
@@ -187,6 +194,8 @@ object WebMediaBridge {
             isPlaying.value = false
             wasPlayingBeforePip = false
             isAudioOnlyBackground = false
+            enteringAudioOnlyTransition = false
+            enteringAudioOnlyAtMs = 0L
             userPaused = false
             durationMs.value = 0L
             positionMs.value = 0L
@@ -203,6 +212,8 @@ object WebMediaBridge {
             isInPipMode = false
             isEnteringPip = false
             isAudioOnlyBackground = false
+            enteringAudioOnlyTransition = false
+            enteringAudioOnlyAtMs = 0L
             wasPlayingBeforePip = false
             userPaused = false
             isBrowserActiveFlow.value = false
@@ -216,14 +227,30 @@ object WebMediaBridge {
         }
     }
 
+    fun onHostStopped() {
+        if (enteringAudioOnlyTransition) {
+            enteringAudioOnlyTransition = false
+            enteringAudioOnlyAtMs = 0L
+        }
+    }
+
     fun enterAudioOnlyBackground(context: Context) {
         if (!isBrowserActive || !isYouTubeActive) return
         val currentlyPlaying = isPlaying.value
+        val wasInPip = isInPipMode
+        enteringAudioOnlyTransition = true
+        enteringAudioOnlyAtMs = System.currentTimeMillis()
+        // Set audio-only flags BEFORE __xplayInPip becomes false so there is zero gap where both are false
         isAudioOnlyBackground = true
         isAppInBackground = true
-        evalVideoJs(
-            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true);}",
-        )
+        logDiag("audio-only-enter inPip=$wasInPip playing=$currentlyPlaying")
+        val wv = webViewRef?.get()
+        if (wv != null) {
+            evalNow(
+                wv,
+                "(function(){window.__xplayAudioOnly=true;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(true);}window.__xplayInPip=false;})();",
+            )
+        }
         resetServiceDedupe()
         lastServicePlaying = currentlyPlaying
         lastServiceTitle = currentTitle.value
@@ -239,12 +266,28 @@ object WebMediaBridge {
         )
     }
 
-    fun exitAudioOnlyBackground() {
+    fun exitAudioOnlyBackground(source: String = "resume", force: Boolean = false) {
         if (!isAudioOnlyBackground) return
+        if (!force && enteringAudioOnlyTransition) {
+            val elapsed = System.currentTimeMillis() - enteringAudioOnlyAtMs
+            if (elapsed < AUDIO_ONLY_TRANSITION_GRACE_MS) {
+                logDiag("audio-only-exit-skipped-transition source=$source elapsedMs=$elapsed")
+                return
+            }
+            enteringAudioOnlyTransition = false
+            enteringAudioOnlyAtMs = 0L
+        }
+        enteringAudioOnlyTransition = false
+        enteringAudioOnlyAtMs = 0L
         isAudioOnlyBackground = false
-        evalVideoJs(
-            "if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false);}",
-        )
+        logDiag("audio-only-exit source=$source force=$force")
+        val wv = webViewRef?.get()
+        if (wv != null) {
+            evalNow(
+                wv,
+                "(function(){window.__xplayAudioOnly=false;if(window.__xplaySetAudioOnly){window.__xplaySetAudioOnly(false);}})();",
+            )
+        }
     }
 
     fun onMetadataEvent(
@@ -331,9 +374,10 @@ object WebMediaBridge {
         if (fromUser) {
             userPaused = false
         }
-        logDiag("kt-play reason=$reason fromUser=$fromUser")
+        val keepAudioOnly = isAudioOnlyBackground
+        logDiag("kt-play reason=$reason fromUser=$fromUser inPip=$isInPipMode audioOnly=$keepAudioOnly")
         evalVideoJs(
-            "(function(){if(window.__xplayAllowPlayFromNative){window.__xplayAllowPlayFromNative();}else{window.__xplayUserPaused=false;window.__xplayPausedExternally=false;}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.play().catch(function(){});}})();",
+            "(function(){if(window.__xplayAllowPlayFromNative){window.__xplayAllowPlayFromNative();}window.__xplayUserPaused=false;window.__xplayPausedExternally=false;if($keepAudioOnly){window.__xplayAudioOnly=true;}var mp=document.getElementById('movie_player');if(mp&&mp.playVideo){try{mp.playVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){v.play().catch(function(){});}})();",
         )
         isPlaying.value = true
         pushUpdate(context, playing = true)
@@ -343,7 +387,7 @@ object WebMediaBridge {
         if (fromUser) {
             userPaused = true
         }
-        val setExternalLatch = !fromUser || reason == "ACTION_PIP_PAUSE"
+        val setExternalLatch = !fromUser || reason == "pip" || reason == "ACTION_PIP_PAUSE"
         logDiag("kt-pause reason=$reason fromUser=$fromUser extLatch=$setExternalLatch inPip=$isInPipMode audioOnly=$isAudioOnlyBackground")
         val userFlag = if (fromUser) "true" else "false"
         val extLatchFlag = if (setExternalLatch) "true" else "false"
@@ -356,10 +400,10 @@ object WebMediaBridge {
 
     fun togglePlayPause(context: Context, reason: String = "toggle") {
         val wasPlaying = isPlaying.value
-        val resolvedReason = if (reason == "ACTION_PIP_PLAY_PAUSE") {
-            if (wasPlaying) "ACTION_PIP_PAUSE" else "ACTION_PIP_PLAY"
-        } else {
-            reason
+        val resolvedReason = when (reason) {
+            "ACTION_PIP_PLAY_PAUSE" -> "pip"
+            "ACTION_TOGGLE_PLAY_PAUSE" -> "notif"
+            else -> reason
         }
         if (wasPlaying) {
             pause(context, fromUser = true, reason = resolvedReason)
@@ -417,12 +461,17 @@ object WebMediaBridge {
     }
 
     fun requestClose(context: Context) {
+        val wasInPip = isInPipMode
+        val wasAudioOnly = isAudioOnlyBackground
         userPaused = true
         isAudioOnlyBackground = false
+        enteringAudioOnlyTransition = false
+        enteringAudioOnlyAtMs = 0L
         isEnteringPip = false
         isInPipMode = false
+        logDiag("kt-pause reason=close inPip=$wasInPip audioOnly=$wasAudioOnly")
         logDiag("kt-close")
-        evalVideoJs("(function(){window.__xplayInPip=false;window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){if(window.__xplayOrigPause){window.__xplayOrigPause.call(v);}else{v.pause();}}})();")
+        evalVideoJs("(function(){window.__xplayInPip=false;window.__xplayAudioOnly=false;window.__xplayUserPaused=true;var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=mp?mp.querySelector('video'):null;if(v){if(window.__xplayOrigPause){window.__xplayOrigPause.call(v);}else{v.pause();}}})();")
         isPlaying.value = false
         WebMediaPlaybackService.stop(context)
         onCloseCallback?.invoke()
@@ -465,7 +514,7 @@ class WebMediaPlaybackService : Service() {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
                 WebMediaBridge.isPlaying.value
             ) {
-                WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true, reason = "ACTION_AUDIO_BECOMING_NOISY")
+                WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true, reason = "noisy")
             }
         }
     }
@@ -487,7 +536,7 @@ class WebMediaPlaybackService : Service() {
                             WebMediaBridge.pause(
                                 this@WebMediaPlaybackService,
                                 fromUser = false,
-                                reason = "AUDIOFOCUS_LOSS_TRANSIENT",
+                                reason = "audiofocus",
                             )
                         }
                     } else if (mode == AudioManager.MODE_NORMAL && pausedForCallMode) {
@@ -517,11 +566,11 @@ class WebMediaPlaybackService : Service() {
             setCallback(
                 object : MediaSessionCompat.Callback() {
                     override fun onPlay() {
-                        WebMediaBridge.play(this@WebMediaPlaybackService, fromUser = true, reason = "MediaSession.onPlay")
+                        WebMediaBridge.play(this@WebMediaPlaybackService, fromUser = true, reason = "notif")
                     }
 
                     override fun onPause() {
-                        WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true, reason = "MediaSession.onPause")
+                        WebMediaBridge.pause(this@WebMediaPlaybackService, fromUser = true, reason = "notif")
                     }
 
                     override fun onSkipToPrevious() {
@@ -552,7 +601,7 @@ class WebMediaPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_TOGGLE_PLAY_PAUSE -> {
-                WebMediaBridge.togglePlayPause(this)
+                WebMediaBridge.togglePlayPause(this, reason = "notif")
                 return START_NOT_STICKY
             }
             ACTION_PREV -> {

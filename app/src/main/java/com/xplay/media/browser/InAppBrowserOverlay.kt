@@ -833,8 +833,8 @@ private const val YOUTUBE_AD_AND_UI_FIX_JS = """
 """
 
 /**
- * Clean Page Visibility API spoofing + PiP-only pause guard + metadata bridge (YouTube hosts ONLY).
- * - Idempotent HTMLMediaElement.prototype.pause wrapper active strictly during PiP
+ * Clean Page Visibility API spoofing + PiP/Audio-Only pause guard + metadata bridge (YouTube hosts ONLY).
+ * - Idempotent HTMLMediaElement.prototype.pause wrapper active strictly during PiP or Audio-Only background
  *   when not user-paused, not externally paused, not ended, inside #movie_player, and no ad is showing.
  * - ZERO video.play() / mp.playVideo() auto-resume loops or setInterval watchdogs.
  * - Blocks Chromium's own post-call AUDIOFOCUS_GAIN auto-resume via __xplayPausedExternally
@@ -861,7 +861,7 @@ private const val YOUTUBE_BG_PLAY_JS = """
         var inWatchPlayer = !!(this && this.closest && this.closest('#movie_player'));
         var adShowing = !!document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting');
         if (
-          window.__xplayInPip === true &&
+          (window.__xplayInPip === true || window.__xplayAudioOnly === true) &&
           !window.__xplayUserPaused &&
           !window.__xplayPausedExternally &&
           !this.ended &&
@@ -1698,7 +1698,10 @@ internal fun InAppBrowserOverlay(
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP,
                 -> {
-                    if (keepAlive || onYouTube) {
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        WebMediaBridge.onHostStopped()
+                    }
+                    if (keepAlive || onYouTube || WebMediaBridge.isAudioOnlyBackground) {
                         // NEVER call webView.onPause() or pauseTimers() while in PiP / Audio-Only / YouTube background
                         if (onYouTube) {
                             WebMediaPlaybackService.onHostPaused(appContext)
@@ -1709,7 +1712,7 @@ internal fun InAppBrowserOverlay(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (!WebMediaBridge.isInPipMode) {
-                        WebMediaBridge.exitAudioOnlyBackground()
+                        WebMediaBridge.exitAudioOnlyBackground(source = "overlay-ON_RESUME")
                     }
                     WebMediaPlaybackService.onHostResumed()
                     wv.onResume()

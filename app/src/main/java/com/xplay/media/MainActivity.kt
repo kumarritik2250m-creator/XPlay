@@ -438,7 +438,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(com.xplay.media.browser.WebMediaPlaybackService.EXTRA_RESUME_FROM_AUDIO_ONLY, false)) {
-            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground()
+            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground(source = "notif-body", force = true)
             intent.removeExtra(com.xplay.media.browser.WebMediaPlaybackService.EXTRA_RESUME_FROM_AUDIO_ONLY)
         }
         handleIncomingViewIntent(intent)
@@ -513,7 +513,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         if (!isInPictureInPictureMode) {
-            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground()
+            com.xplay.media.browser.WebMediaBridge.exitAudioOnlyBackground(source = "activity-onResume")
         }
         com.xplay.media.browser.WebMediaPlaybackService.onHostResumed()
         repository.refreshPermissionStatus(triggerScanIfGranted = true)
@@ -522,6 +522,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        com.xplay.media.browser.WebMediaBridge.onHostStopped()
         val keepWebAlive = com.xplay.media.browser.WebMediaBridge.shouldKeepWebAlive()
         if (keepWebAlive) {
             com.xplay.media.browser.WebMediaBridge.logDiag(
