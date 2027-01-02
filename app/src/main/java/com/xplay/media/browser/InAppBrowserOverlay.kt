@@ -136,7 +136,7 @@ private const val WEB_LOG_TAG = "XPlayWeb"
  * UA/engine info, adblock state, redirects, HTTP/SSL errors, and console messages
  * so users can copy diagnostics directly from the browser overflow menu.
  */
-private object XPlayWebDebugLog {
+internal object XPlayWebDebugLog {
     private const val MAX_LINES = 60
     private val lines = ArrayDeque<String>(MAX_LINES)
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -1229,6 +1229,9 @@ internal fun InAppBrowserOverlay(
     isInPipMode: Boolean = false,
     onDismiss: () -> Unit,
     onDownloadUrl: (String) -> Unit,
+    onInterceptYouTubeVideo: ((url: String, videoId: String) -> Unit)? = null,
+    bypassHybridVideoIds: Set<String> = emptySet(),
+    pendingFallbackLoad: Pair<String, Long>? = null,
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -1236,6 +1239,9 @@ internal fun InAppBrowserOverlay(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val appFont = XPlayThemeValues.tokens.appFontFamily
+    val currentInterceptCallback by androidx.compose.runtime.rememberUpdatedState(onInterceptYouTubeVideo)
+    val currentBypassIds by androidx.compose.runtime.rememberUpdatedState(bypassHybridVideoIds)
+    val lastInterceptedIdRef = remember { mutableStateOf<Pair<String, Long>?>(null) }
 
     val remoteConfig by (appContext as? XPlayApp)
         ?.remoteConfigManager?.config
@@ -1298,6 +1304,19 @@ internal fun InAppBrowserOverlay(
         if (!initialUrlLoadedForGen) {
             initialUrlLoadedForGen = true
             wv.loadUrl(activeInitialUrl)
+        }
+    }
+
+    // Handle explicit "Open in WebView" / automatic extraction fallback URLs
+    LaunchedEffect(pendingFallbackLoad?.second, webViewRef) {
+        val fallback = pendingFallbackLoad ?: return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        val targetUrl = fallback.first
+        if (isYouTubeHost(wv.currentMainHost) != isYouTubeHost(targetUrl)) {
+            recreateWebViewForUrl(targetUrl)
+        } else {
+            currentUrl = targetUrl
+            wv.loadUrl(targetUrl)
         }
     }
 
@@ -2012,6 +2031,27 @@ internal fun InAppBrowserOverlay(
                                                 wv.post { recreateWebViewForUrl(targetStr) }
                                                 return true
                                             }
+                                            if (nextIsYouTube && !isMetaHost(targetStr)) {
+                                                val interceptCb = currentInterceptCallback
+                                                val hybridOn = RemoteConfigManager.activeConfig.browser.hybridEnabled
+                                                if (hybridOn && interceptCb != null) {
+                                                    val vid = com.xplay.media.hybrid.YouTubeStreamResolver.extractYouTubeVideoId(targetStr)
+                                                    if (vid != null && !currentBypassIds.contains(vid)) {
+                                                        val now = System.currentTimeMillis()
+                                                        val last = lastInterceptedIdRef.value
+                                                        if (last == null || last.first != vid || now - last.second > 1_200L) {
+                                                            lastInterceptedIdRef.value = vid to now
+                                                            XPlayWebDebugLog.log("hybrid: intercept shouldOverride id=$vid")
+                                                            wv?.evaluateJavascript(
+                                                                "(function(){var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){try{var p=window.__xplayOrigPause||v.pause;p.call(v);}catch(e){}}})();",
+                                                                null,
+                                                            )
+                                                            interceptCb(targetStr, vid)
+                                                        }
+                                                        return true
+                                                    }
+                                                }
+                                            }
                                             wv?.updateNavigationHost(
                                                 url = targetStr,
                                                 stopWhenLeavingYouTube = true,
@@ -2124,6 +2164,31 @@ internal fun InAppBrowserOverlay(
                                         super.doUpdateVisitedHistory(view, url, isReload)
                                         if (isMetaHost(url)) {
                                             XPlayWebDebugLog.log("doUpdateVisitedHistory reload=$isReload url=$url")
+                                        } else if (!url.isNullOrBlank() && isYouTubeHost(url) && !isReload) {
+                                            val interceptCb = currentInterceptCallback
+                                            val hybridOn = RemoteConfigManager.activeConfig.browser.hybridEnabled
+                                            if (hybridOn && interceptCb != null) {
+                                                val vid = com.xplay.media.hybrid.YouTubeStreamResolver.extractYouTubeVideoId(url)
+                                                if (vid != null && !currentBypassIds.contains(vid)) {
+                                                    val now = System.currentTimeMillis()
+                                                    val last = lastInterceptedIdRef.value
+                                                    if (last == null || last.first != vid || now - last.second > 1_200L) {
+                                                        lastInterceptedIdRef.value = vid to now
+                                                        XPlayWebDebugLog.log("hybrid: intercept spa id=$vid")
+                                                        view?.evaluateJavascript(
+                                                            "(function(){var mp=document.getElementById('movie_player');if(mp&&mp.pauseVideo){try{mp.pauseVideo();}catch(e){}}var v=document.querySelector('video');if(v){try{var p=window.__xplayOrigPause||v.pause;p.call(v);}catch(e){}}})();",
+                                                            null,
+                                                        )
+                                                        view?.post {
+                                                            if (view.canGoBack()) {
+                                                                view.goBack()
+                                                            }
+                                                        }
+                                                        interceptCb(url, vid)
+                                                        return
+                                                    }
+                                                }
+                                            }
                                         }
                                         syncPageStateAndInject(view, url, resetScroll = true)
                                     }

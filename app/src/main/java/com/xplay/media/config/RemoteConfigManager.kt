@@ -34,6 +34,9 @@ data class RemoteBrowserConfig(
     val youtubePipCss: String = "",
     val youtubeAdSkipJs: String = "",
     val downloadableUrlPatterns: List<String> = DEFAULT_DOWNLOADABLE_URL_PATTERNS,
+    val hybridEnabled: Boolean = true,
+    val hybridClientHints: String = "",
+    val sponsorBlockEnabled: Boolean = true,
 ) {
     companion object {
         val DEFAULT_YOUTUBE_AD_BLOCK_HOSTS = listOf(
@@ -170,6 +173,9 @@ class RemoteConfigManager(context: Context) {
                 youtubePipCss = browserObj.optString("youtubePipCss", "").take(MAX_SCRIPT_CHARS),
                 youtubeAdSkipJs = browserObj.optString("youtubeAdSkipJs", "").take(MAX_SCRIPT_CHARS),
                 downloadableUrlPatterns = patterns,
+                hybridEnabled = browserObj.optBoolean("hybridEnabled", true),
+                hybridClientHints = browserObj.optString("hybridClientHints", "").trim().take(256),
+                sponsorBlockEnabled = browserObj.optBoolean("sponsorBlockEnabled", true),
             )
         } else {
             RemoteBrowserConfig()

@@ -73,3 +73,16 @@
 
 # Offline-first Remote Config models
 -keep class com.xplay.media.config.** { *; }
+
+# NewPipeExtractor (native YouTube stream extraction) & transitive Rhino/nanojson/jsoup/protobuf
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keep class com.grack.nanojson.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class com.google.protobuf.** { *; }
+-keep class com.xplay.media.hybrid.** { *; }
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn org.schabi.newpipe.extractor.**
+-dontwarn javax.script.**
+-dontwarn org.w3c.dom.**

@@ -19,7 +19,10 @@
       "^https?://fb\\.watch/.+",
       "^https?://([a-z0-9-]+\\.)?facebook\\.com/(reel/|reels/|watch|videos/|.*/videos/|share/r/|share/v/)",
       "^https?://([a-z0-9-]+\\.)?instagram\\.com/(reel/|reels/|p/|tv/)"
-    ]
+    ],
+    "hybridEnabled": true,
+    "hybridClientHints": "",
+    "sponsorBlockEnabled": true
   },
   "ui": {
     "announcementBannerText": "",

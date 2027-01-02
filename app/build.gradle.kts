@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 12
-        versionName = "1.4.6"
+        versionName = "1.4.6-hybrid.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -122,14 +122,18 @@ dependencies {
     // AndroidX Biometric (Vault fingerprint unlock)
     implementation(libs.androidx.biometric)
 
-    // AndroidX Media3 (ExoPlayer, HLS, Session, UI)
+    // AndroidX Media3 (ExoPlayer, DASH, HLS, Session, UI)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.dash)
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
     implementation(libs.jellyfin.media3.ffmpeg.decoder)
     implementation("androidx.media:media:1.7.0")
+
+    // NewPipeExtractor (native YouTube stream extraction)
+    implementation(libs.newpipe.extractor)
 
     // Room DB + KSP
     implementation(libs.androidx.room.runtime)

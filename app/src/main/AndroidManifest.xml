@@ -94,6 +94,16 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Hybrid Native YouTube Media3 ExoPlayer Service (PiP & Background Audio) -->
+        <service
+            android:name=".hybrid.NativePlayerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
         <!-- Media button receiver for Bluetooth/headset/notification playback resumption -->
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"

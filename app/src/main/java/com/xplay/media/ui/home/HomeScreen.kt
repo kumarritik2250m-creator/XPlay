@@ -4,6 +4,7 @@ package com.xplay.media.ui.home
 
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -1672,19 +1673,112 @@ internal fun HomeSearchOverlay(
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var activeBrowserUrl by remember { mutableStateOf<String?>(null) }
+    var bypassHybridVideoIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingFallbackLoad by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var fallbackSeq by remember { mutableStateOf(0L) }
+    var hybridResolveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    val nativeUiVisible by com.xplay.media.hybrid.NativePlayerBridge.isUiVisible.collectAsStateWithLifecycle()
+    val nativeFallbackEvent by com.xplay.media.hybrid.NativePlayerBridge.fallbackEvent.collectAsStateWithLifecycle()
+
+    LaunchedEffect(nativeFallbackEvent?.id) {
+        val evt = nativeFallbackEvent ?: return@LaunchedEffect
+        com.xplay.media.hybrid.NativePlayerBridge.consumeFallbackEvent()
+        if (evt.videoId.isNotBlank()) {
+            bypassHybridVideoIds = bypassHybridVideoIds + evt.videoId
+        }
+        fallbackSeq++
+        if (activeBrowserUrl == null) {
+            activeBrowserUrl = evt.url
+        } else {
+            pendingFallbackLoad = evt.url to fallbackSeq
+        }
+        if (evt.reason != "manual") {
+            Toast.makeText(context, "Playing in WebView", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val openBrowserUrl = activeBrowserUrl
-    if (openBrowserUrl != null) {
-        InAppBrowserOverlay(
-            initialUrl = openBrowserUrl,
-            isInPipMode = isInPipMode,
-            onDismiss = { activeBrowserUrl = null },
-            onDownloadUrl = { grabbedUrl ->
-                activeBrowserUrl = null
-                state.query = grabbedUrl
-                state.pendingAutoFetchUrl = grabbedUrl
-            },
-        )
+    if (openBrowserUrl != null || nativeUiVisible) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (openBrowserUrl != null) {
+                InAppBrowserOverlay(
+                    initialUrl = openBrowserUrl,
+                    isInPipMode = isInPipMode && !nativeUiVisible,
+                    onDismiss = {
+                        hybridResolveJob?.cancel()
+                        com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
+                        activeBrowserUrl = null
+                    },
+                    onDownloadUrl = { grabbedUrl ->
+                        activeBrowserUrl = null
+                        state.query = grabbedUrl
+                        state.pendingAutoFetchUrl = grabbedUrl
+                    },
+                    onInterceptYouTubeVideo = { interceptedUrl, videoId ->
+                        hybridResolveJob?.cancel()
+                        com.xplay.media.hybrid.NativePlayerBridge.setResolving(interceptedUrl, true)
+                        val hints = com.xplay.media.config.RemoteConfigManager.activeConfig.browser.hybridClientHints
+                        hybridResolveJob = scope.launch {
+                            val result = com.xplay.media.hybrid.YouTubeStreamResolver.resolve(
+                                url = interceptedUrl,
+                                clientHints = hints,
+                            )
+                            result.onSuccess { resolved ->
+                                com.xplay.media.hybrid.NativePlayerBridge.startStream(context, resolved)
+                            }.onFailure { err ->
+                                com.xplay.media.hybrid.NativePlayerBridge.setResolving(null, false)
+                                bypassHybridVideoIds = bypassHybridVideoIds + videoId
+                                fallbackSeq++
+                                pendingFallbackLoad = interceptedUrl to fallbackSeq
+                                Toast.makeText(
+                                    context,
+                                    "Playing in WebView",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                    bypassHybridVideoIds = bypassHybridVideoIds,
+                    pendingFallbackLoad = pendingFallbackLoad,
+                )
+            }
+
+            if (nativeUiVisible) {
+                com.xplay.media.hybrid.NativeYouTubePlayerScreen(
+                    isInPipMode = isInPipMode,
+                    onBack = {
+                        hybridResolveJob?.cancel()
+                        com.xplay.media.hybrid.NativePlayerBridge.dismissUiOnlyOrStop()
+                    },
+                    onEnterPip = {
+                        (context as? com.xplay.media.MainActivity)?.enterNativeHybridPip()
+                    },
+                    onEnterAudioOnly = {
+                        com.xplay.media.hybrid.NativePlayerBridge.enterAudioOnlyMode(context)
+                    },
+                    onOpenInWebView = { url, videoId ->
+                        hybridResolveJob?.cancel()
+                        if (videoId.isNotBlank()) {
+                            bypassHybridVideoIds = bypassHybridVideoIds + videoId
+                        }
+                        com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
+                        fallbackSeq++
+                        if (activeBrowserUrl == null) {
+                            activeBrowserUrl = url
+                        } else {
+                            pendingFallbackLoad = url to fallbackSeq
+                        }
+                    },
+                    onDownloadUrl = { dlUrl ->
+                        com.xplay.media.hybrid.NativePlayerBridge.stopAndRelease()
+                        activeBrowserUrl = null
+                        state.query = dlUrl
+                        state.pendingAutoFetchUrl = dlUrl
+                    },
+                )
+            }
+        }
         return
     }
 
